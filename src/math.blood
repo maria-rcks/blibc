@@ -22,7 +22,7 @@ priv const INF: u64 = 0x7ff0000000000000
 @inline(never) fn too_big(neg: bool) -> f64 needs { Raw } { set_errno(ERANGE); Raw.hide(real(if neg { 0xfe00000000000000 } else { 0x7e00000000000000 })) * real(0x7e00000000000000) }
 @inline(never) fn too_small(neg: bool) -> f64 needs { Raw } { set_errno(ERANGE); Raw.hide(real(if neg { 0x9000000000000000 } else { 0x1000000000000000 })) * real(0x1000000000000000) }
 @inline(never) fn pole(neg: bool) -> f64 needs { Raw } { set_errno(ERANGE); (if neg { -1.0 } else { 1.0 }) / Raw.hide(0.0) }
-@inline(never) fn no_answer(x: f64) -> f64 needs { Raw } { if (bits(x) & 0x7fffffffffffffff) > INF { return x + x }; set_errno(33); let d = Raw.hide(x - x); d / d }
+@inline(never) fn no_answer(x: f64) -> f64 needs { Raw } { if (bits(x) & 0x7fffffffffffffff) > INF { return twice(x) }; set_errno(33); let d = Raw.hide(x - x); d / d }
 
 /// The flag of a result too small to keep all its bits.
 @inline(always) fn underflow() needs { Raw } { Raw.used(Raw.hide(real(0x0010000000000000)) * real(0x0010000000000000)) }
@@ -77,7 +77,7 @@ priv const INF: u64 = 0x7ff0000000000000
 }
 @export("blc_exp") pub fn c_exp(x: f64) -> f64 needs { Raw } {
     let b = bits(x)
-    if (b & 0x7ff0000000000000) == INF { return if b == 0xfff0000000000000 { 0.0 } else { 1.0 + x } }
+    if (b & 0x7ff0000000000000) == INF { return at_ends(x, 0.0) }
     exp_core(x, 0.0, 0)
 }
 
@@ -355,7 +355,7 @@ priv const INF: u64 = 0x7ff0000000000000
 @export("blc_atan") pub fn c_atan(x: f64) -> f64 needs { Raw } {
     let a = size_bits(x)
     if a >= 0x4410000000000000 {
-        if a > INF { return x + x }
+        if a > INF { return twice(x) }
         return if x < 0.0 { -1.57079632679489655800e+00 } else { 1.57079632679489655800e+00 }
     }
     if a < 0x3e40000000000000 { return tiny(x) }
@@ -415,7 +415,7 @@ priv const INF: u64 = 0x7ff0000000000000
 @export("blc_atan2pi") pub fn c_atan2pi(y: f64, x: f64) -> f64 needs { Raw } { angle(y, x, true) }
 @export("blc_atanpi") pub fn c_atanpi(x: f64) -> f64 needs { Raw } {
     let a = size_bits(x)
-    if a >= 0x4410000000000000 { return if a > INF { x + x } else if x < 0.0 { -0.5 } else { 0.5 } }
+    if a >= 0x4410000000000000 { return if a > INF { twice(x) } else if sign_bit(x) != 0 { -0.5 } else { 0.5 } }
     if a < 0x3e00000000000000 { return tiny_times(x, PER_PI, PER_PI_LOW) }
     let (h, l) = atan_parts(real(a), 0.0)
     let (s, t) = quick_sum(h, l)

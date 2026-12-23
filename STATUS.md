@@ -28,7 +28,7 @@ A program that calls one of these starts and gets an answer, but not what it get
 | Names | What they answer | When it matters |
 |---|---|---|
 | `getpwnam`, `getgrnam`, `getpwuid`, `getgrouplist` and the like | only what `/etc/passwd` and `/etc/group` say. `/etc/nsswitch.conf` counts for host names alone, and its plugins are never loaded | **users and groups from LDAP, SSSD or systemd don't exist** |
-| `innetgr`, `setnetgrent`, `getnetgrent`, `getnetgrent_r`, `endnetgrent` | every netgroup is empty, also one that is in `/etc/netgroup` | **a rule that lets in everybody but a netgroup lets that netgroup in too.** Don't use blibc where access depends on netgroups |
+| `innetgr`, `setnetgrent`, `getnetgrent`, `getnetgrent_r`, `endnetgrent` | the netgroups of `/etc/netgroup`, where `/etc/nsswitch.conf` says `files` or nothing. One from LDAP, SSSD or NIS is empty | **a rule that lets in everybody but such a netgroup lets that netgroup in too.** Don't use blibc where access depends on one |
 | `ruserok`, `ruserok_af` | always no. `.rhosts` and `/etc/hosts.equiv` aren't read | logging in by the name of a machine. Refusing is the safe answer |
 | `gettext` and its relatives, `catopen`, `catgets`, `catclose` | the message as it is in the program | translated programs speak English |
 | `mtrace`, `muntrace`, `monstartup`, `_mcleanup`, `malloc_info`, `mallopt` | nothing is traced, counted or set. `mallopt` says so with 0 | measuring a program with glibc's own tools |
@@ -55,12 +55,12 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 33 of 33 and 37 of 37 lines give the same output and exit code as on glibc |
+| Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 34 of 34 and 37 of 37 lines give the same output and exit code as on glibc |
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
 | T3 Code 0.1.17 in a container (`check/t3code.sh`): its server, pairing, search, git, terminals and database; its native modules (ONNX, koffi, ffi-rs, node-pty, tree-sitter, speech); Claude Code, Codex and OpenCode start; one whole turn of Claude in a thread, against a stand-in for its API | the same as on glibc |
 | Debian's lines once more, each program with a `malloc` of its own (`FOREIGN=1 check/debian.sh`) | the library never mixes up whose memory is whose |
 | Complex numbers, all three types (`check/cplx.sh`): 60,552 special answers beside glibc's, 14,400 random numbers for each function against MPC | special answers as glibc, but for 52 where glibc's are less exact. `double`: `cexp`, `csin`, `ccosh` and the like are wrong by 1.9 units in the last place at most (glibc 2.6), `ctan` and `ctanh` by 4.4 (4.9), `clog`, `csqrt` and the arc functions by 1.1 (4.0) |
-| The mathematics once more, built by an LLVM made eager to do both sides of a branch (`check/order.sh`) | the same values and exception flags. Before this check 2,166 special values depended on LLVM's choices |
+| The mathematics once more, built by an LLVM made eager to do both sides of a branch (`check/order.sh`) | the same values and exception flags, with LLVM 18, 19 and 20. Before this check 2,166 special values depended on LLVM's choices, and 48 on its version |
 | `_Float128`, `jnl` and `ynl` (`check/quads.sh`): 141,384 special values in four rounding modes beside glibc, and random numbers against MPFR and MPC | every one of 32,385 random answers is rounded as it should be. glibc rounds 8,072 of them wrongly. Two to six times as fast as glibc for most functions, slower for `sqrtf128`, `erfcf128`, `lroundf128`, `jnl` and `ynl` |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 

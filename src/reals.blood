@@ -10,9 +10,9 @@ namespace libc;
 // --- rounding: with the bits below the point
 
 /// The number without its fraction, and whether there was one.
-@inline(always) @overflow(wrap) fn chop(x: f64) -> (f64, bool) {
+@inline(always) @overflow(wrap) fn chop(x: f64) -> (f64, bool) needs { Raw } {
     let e = (bits(x) >> 52) & 0x7ff
-    if e >= 1075 { return (if size_bits(x) > INF { x + x } else { x }, false) }
+    if e >= 1075 { return (if size_bits(x) > INF { twice(x) } else { x }, false) }
     if e < 1023 { return (real(sign_bit(x)), size_bits(x) != 0) }
     let below = 0xfffffffffffffu64 >> (e - 1023)
     (real(bits(x) - (bits(x) & below)), (bits(x) & below) != 0)
@@ -28,7 +28,7 @@ namespace libc;
 }
 /// To the nearest by the rounding the program has set, usually to even.
 @export("blc_rint") pub fn c_rint(x: f64) -> f64 needs { Raw } {
-    if size_bits(x) >= 0x4330000000000000 { return if size_bits(x) > INF { x + x } else { x } }
+    if size_bits(x) >= 0x4330000000000000 { return if size_bits(x) > INF { twice(x) } else { x } }
     let big = real(0x4330000000000000 | sign_bit(x))
     real(size_bits(x + big - big) | sign_bit(x))
 }
@@ -41,12 +41,12 @@ namespace libc;
     let (w, more) = chop(x)
     Raw.st64(whole, bits(w))
     if size_bits(x) > INF { return w }
-    if more { real(bits(x - w) | sign_bit(x)) } else { real(sign_bit(x)) }
+    if more { real(bits(Raw.hide(x) - w) | sign_bit(x)) } else { real(sign_bit(x)) }
 }
 @export("blc_frexp") @overflow(wrap) pub fn c_frexp(x: f64, exponent: u64) -> f64 needs { Raw } {
     let b = bits(x)
     let e = (b >> 52) & 0x7ff
-    if e == 0x7ff || (b << 1) == 0 { Raw.st32(exponent, 0); return x + x }
+    if e == 0x7ff || (b << 1) == 0 { Raw.st32(exponent, 0); return twice(x) }
     let less: u32 = 1022
     if e == 0 { b = bits(Raw.hide(x) * 18014398509481984.0); e = (b >> 52) & 0x7ff; less = 1076 }
     Raw.st32(exponent, e.to_u32() - less)
@@ -55,7 +55,7 @@ namespace libc;
 @export("blc_scalbn") @overflow(wrap) pub fn c_scalbn(x: f64, n: i32) -> f64 needs { Raw } {
     let b = bits(x)
     let e = ((b >> 52) & 0x7ff).to_i64()
-    if e == 0x7ff || (b << 1) == 0 { return x + x }
+    if e == 0x7ff || (b << 1) == 0 { return twice(x) }
     let want = e + n.to_i64()
     if e != 0 && want > 0 && want < 0x7ff { return real((b & 0x800fffffffffffff) | (want.to_u64() << 52)) }
     if e == 0 { b = bits(Raw.hide(x) * 18014398509481984.0); want = ((b >> 52) & 0x7ff).to_i64() - 54 + n.to_i64() }

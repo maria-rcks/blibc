@@ -41,8 +41,8 @@ fn exp_both(x: f64, y: f64) -> Pair needs { Raw } {
         let (h, l, k) = pair_exp(capped(x), 0.0)
         return cplx(put_times(h, l, k, c), put_times(h, l, k, s))
     }
-    if y == 0.0 { return cplx(if is_whole_nan(x) { x + x } else if x < 0.0 { 0.0 } else { x }, y) }
-    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if y == 0.0 { return cplx(if is_whole_nan(x) { twice(x) } else if sign_bit(x) != 0 { 0.0 } else { x }, y) }
+    if is_whole_nan(x) { return cplx(twice(x), no_number(x, y)) }
     if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
     if x < 0.0 { if !is_fine(y) { return cplx(0.0, signed_as(0.0, y)) }; let (s, c) = cis(y); return cplx(signed_as(0.0, c), signed_as(0.0, s)) }
     if !is_fine(y) { return cplx(x, y - y) }
@@ -58,8 +58,8 @@ fn sinh_both(x: f64, y: f64) -> Pair needs { Raw } {
         let (h, l, k) = half_exp(x)
         return cplx(put_times(h, l, k, signed_as(c, if c < 0.0 { flip(x) } else { x })), put_times(h, l, k, s))
     }
-    if y == 0.0 { return cplx(x + x, y) }
-    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if y == 0.0 { return cplx(twice(x), y) }
+    if is_whole_nan(x) { return cplx(twice(x), no_number(x, y)) }
     if x == 0.0 { return cplx(x, no_number(0.0, y)) }
     if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
     if !is_fine(y) { return cplx(endless(), y - y) }
@@ -74,7 +74,7 @@ fn cosh_both(x: f64, y: f64) -> Pair needs { Raw } {
         return cplx(put_times(h, l, k, c), put_times(h, l, k, signed_as(s, if sign_bit(x) != 0 { flip(s) } else { s })))
     }
     if y == 0.0 { return cplx(x * x, if is_whole_nan(x) { y } else { signed_as(0.0, if x < 0.0 { flip(y) } else { y }) }) }
-    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if is_whole_nan(x) { return cplx(twice(x), no_number(x, y)) }
     if x == 0.0 { return cplx(no_number(0.0, y), 0.0) }
     if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
     if !is_fine(y) { return cplx(endless(), y - y) }
@@ -98,7 +98,7 @@ fn tanh_both(x: f64, y: f64) -> Pair needs { Raw } {
         return cplx(sh * ch / den, if y == 0.0 { y } else { s * c / den })
     }
     if is_endless(x) { if is_fine(y) && sized(y) > 1.0 { let (s, c) = cis(y); return cplx(signed_as(1.0, x), signed_as(0.0, if (sign_bit(s) ^ sign_bit(c)) != 0 { -1.0 } else { 1.0 })) }; return cplx(signed_as(1.0, x), signed_as(0.0, y)) }
-    if y == 0.0 { return cplx(x + x, y) }
+    if y == 0.0 { return cplx(twice(x), y) }
     if x == 0.0 { return cplx(x, no_number(0.0, y)) }
     let n = no_number(x, y)
     cplx(n, n)

@@ -149,7 +149,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_expm1") pub fn c_expm1(x: f64) -> f64 needs { Raw } {
     if size_bits(x) < 0x3c90000000000000 { return tiny(x) }
-    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    if size_bits(x) >= INF { return at_ends(x, -1.0) }
     expm1_from(x, x, 0.0, 709.782712893384)
 }
 /// x itself, with the flag of an underflow if it is that small.
@@ -179,8 +179,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if abstop - 0x3c9 >= 0x3f {
         if abstop - 0x3c9 >= 0x80000000 { return 1.0 + x }
         if abstop >= 0x409 {
-            if bits(x) == 0xfff0000000000000 { return 0.0 }
-            if abstop >= 0x7ff { return 1.0 + x }
+            if abstop >= 0x7ff { return at_ends(x, 0.0) }
             if (bits(x) >> 63) == 0 { return too_big(false) }
             if x <= -1075.0 { return too_small(false) }
         }
@@ -201,7 +200,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @overflow(wrap) fn exp2_top(tmp: f64, sbits: u64) -> f64 needs { Raw } { let s = real(sbits - (1u64 << 52)); 2.0 * (s + s * tmp) }
 @export("blc_exp10") pub fn c_exp10(x: f64) -> f64 needs { Raw } {
-    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { 0.0 } else { x + x } }
+    if size_bits(x) >= INF { return at_ends(x, 0.0) }
     if x > 308.2547155599167 { return too_big(false) }
     if x < -324.0 { return too_small(false) }
     let (h, l) = two_mul(x, LN10)
@@ -209,7 +208,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_exp2m1") pub fn c_exp2m1(x: f64) -> f64 needs { Raw } {
     if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN2, LN2_LOW) }
-    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    if size_bits(x) >= INF { return at_ends(x, -1.0) }
     if x >= 1024.0 { return too_big(false) }
     // so large that the 1 doesn't show
     if x > 70.0 { return c_exp2(x) }
@@ -227,7 +226,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_exp10m1") pub fn c_exp10m1(x: f64) -> f64 needs { Raw } {
     if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN10, LN10_LOW) }
-    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    if size_bits(x) >= INF { return at_ends(x, -1.0) }
     if x > 308.2547155599167 { return too_big(false) }
     if x > 21.0 { return c_exp10(x) }
     if x < -18.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
@@ -242,7 +241,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 /// What the three have in common at the ends: done, and the answer.
 @inline(always) fn log1p_end(x: f64) -> (bool, f64) needs { Raw } {
     if x <= -1.0 { return (true, if x == -1.0 { pole(true) } else { no_answer(x) }) }
-    if size_bits(x) >= INF { return (true, x + x) }
+    if size_bits(x) >= INF { return (true, twice(x)) }
     (false, 0.0)
 }
 @export("blc_log1p") pub fn c_log1p(x: f64) -> f64 needs { Raw } {
@@ -281,7 +280,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
         let z = x * x
         return x + x * z * (0.16666666666666666 + z * (0.008333333333333333 + z * (0.0001984126984126984 + z * (2.7557319223985893e-06 + z * (2.505210838544172e-08 + z * (1.6059043836821613e-10 + z * (7.647163731819816e-13 + z * 2.8114572543455206e-15)))))))
     }
-    if size_bits(x) >= INF { return x + x }
+    if size_bits(x) >= INF { return twice(x) }
     let r: f64 = 0.0
     if a < 40.0 { let (h, l, q, e) = both_exps(a); let (s, t) = pair_add(h, l, 0.0 - q, 0.0 - e); r = 0.5 * (s + t) }
     else if a > 710.4758600739439 { return too_big(x < 0.0) }
@@ -308,7 +307,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
         let z = x * x
         return x - x * z * (0.3333333333333333 + z * (0.03333333333333333 + z * (0.0011904761904761906 + z * (2.2045855379188714e-05 + z * (2.505210838544172e-07 + z * (1.9270852604185937e-09 + z * (1.0706029224547743e-11 + z * (4.498331606952833e-14 + z * 1.4797143443923793e-16)))))))) / (1.0 + z * (0.5 + z * (0.041666666666666664 + z * (0.001388888888888889 + z * (2.48015873015873e-05 + z * (2.755731922398589e-07 + z * (2.08767569878681e-09 + z * (1.1470745597729725e-11 + z * 4.779477332387385e-14))))))))
     }
-    if is_nan(x) { return x + x }
+    if is_nan(x) { return twice(x) }
     let r: f64 = 1.0
     if a < 22.0 {
         // 1 - 2 / (e^2a + 1)
@@ -327,7 +326,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 @inline(always) fn log_twice(a: f64) -> f64 needs { Raw } { let (h, l) = pair_log(a, 0.0); let (s, e) = pair_add(h, l, LN2, LN2_LOW); s + e }
 @export("blc_asinh") pub fn c_asinh(x: f64) -> f64 needs { Raw } {
     let a = sized(x)
-    if size_bits(x) >= INF { return x + x }
+    if size_bits(x) >= INF { return twice(x) }
     let r: f64 = 0.0
     if a < 0.0009765625 {
         if size_bits(x) < 0x3e40000000000000 { return tiny(x) }
@@ -346,7 +345,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_acosh") pub fn c_acosh(x: f64) -> f64 needs { Raw } {
     if !(x >= 1.0) { return no_answer(x) }
-    if size_bits(x) >= INF { return x + x }
+    if size_bits(x) >= INF { return twice(x) }
     if x > 268435456.0 { return log_twice(x) }
     if x == 1.0 { return 0.0 }
     // x^2 - 1 is t * (2 + t)
@@ -437,8 +436,8 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if neg { 0.0 - r } else { r }
 }
 @export("blc_pown") pub fn c_pown(x: f64, n: i64) -> f64 needs { Raw } {
-    if n == 0 { return if is_loud(x) { x + x } else { 1.0 } }
-    if is_nan(x) { return x + x }
+    if n == 0 { return if is_loud(x) { twice(x) } else { 1.0 } }
+    if is_nan(x) { return twice(x) }
     let neg = sign_bit(x) != 0 && (n & 1) != 0
     let a = sized(x)
     if a == 0.0 || size_bits(a) == INF {
@@ -451,8 +450,8 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_compoundn") pub fn c_compoundn(x: f64, n: i64) -> f64 needs { Raw } {
     if x < -1.0 { return no_answer(x) }
-    if n == 0 { return if is_loud(x) { x + x } else { 1.0 } }
-    if is_nan(x) { return x + x }
+    if n == 0 { return if is_loud(x) { twice(x) } else { 1.0 } }
+    if is_nan(x) { return twice(x) }
     if x == -1.0 { return if n < 0 { pole(false) } else { 0.0 } }
     if size_bits(x) == INF { return if n < 0 { 0.0 } else { x } }
     if x == 0.0 { return 1.0 }
@@ -461,7 +460,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
 }
 @export("blc_rootn") pub fn c_rootn(x: f64, n: i64) -> f64 needs { Raw } {
     if n == 0 { return no_answer(real(INF)) }
-    if is_nan(x) { return x + x }
+    if is_nan(x) { return twice(x) }
     let odd = (n & 1) != 0
     let neg = sign_bit(x) != 0 && odd
     let a = sized(x)

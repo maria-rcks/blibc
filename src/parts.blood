@@ -16,6 +16,12 @@ namespace libc;
 /// flags show where they shouldn't. It can't move what goes through `hide`.
 @inline(always) fn sum_here(x: f64, y: f64) -> f64 needs { Raw } { Raw.hide(x) + y }
 @inline(always) fn Wide.sum_here(x: Wide, y: Wide) -> Wide needs { Raw } { Raw.w_hide(x).add(y) }
+@inline(always) fn twice(x: f64) -> f64 needs { Raw } { sum_here(x, x) }
+@inline(always) fn twice32(x: f32) -> f32 needs { Raw } { twice(x.to_f64()).to_f32() }
+/// The answer of functions like e^x for what is no number or infinite: `low` for -infinity. The sign is asked for by its bit, since newer
+/// LLVMs make a comparison with -infinity out of the whole number's, and the instruction for that tells of every NaN.
+@inline(always) fn at_ends(x: f64, low: f64) -> f64 needs { Raw } { if is_nan(x) { twice(x) } else if sign_bit(x) != 0 { low } else { x } }
+@inline(always) fn at_ends32(x: f32, low: f32) -> f32 needs { Raw } { if is_nan32(x) { twice32(x) } else if (bits32(x) >> 31) != 0 { low } else { x } }
 /// A double made into a float, with the error a float's range brings.
 @inline(always) @overflow(wrap) fn to_float(x: f64) -> f32 needs { Raw } {
     let r = x.to_f32()
@@ -205,8 +211,8 @@ fn wide_to_width(x: Wide, how: i32, width: u32, unsigned: bool, tell: bool) -> W
 }
 @export("blc_setpayloadl") pub fn wide_setpayload(to: u64, move x: Wide) -> i32 needs { Raw } { wide_payload(to, x, 0xc000000000000000, 0) }
 @export("blc_setpayloadsigl") pub fn wide_setpayloadsig(to: u64, move x: Wide) -> i32 needs { Raw } { wide_payload(to, x, WHOLE, 1) }
-@export("blc_canonicalize") pub fn c_canonicalize(to: u64, from: u64) -> i32 needs { Raw } { let x = real(Raw.ld64(from)); Raw.st64(to, bits(if is_nan(x) { x + x } else { x })); 0 }
-@export("blc_canonicalizef") pub fn c_canonicalizef(to: u64, from: u64) -> i32 needs { Raw } { let x = real32(Raw.ld32(from)); Raw.st32(to, bits32(if is_nan32(x) { x + x } else { x })); 0 }
+@export("blc_canonicalize") pub fn c_canonicalize(to: u64, from: u64) -> i32 needs { Raw } { let x = real(Raw.ld64(from)); Raw.st64(to, bits(if is_nan(x) { twice(x) } else { x })); 0 }
+@export("blc_canonicalizef") pub fn c_canonicalizef(to: u64, from: u64) -> i32 needs { Raw } { let x = real32(Raw.ld32(from)); Raw.st32(to, bits32(if is_nan32(x) { twice32(x) } else { x })); 0 }
 /// The x87 has patterns that stand for no number: those are refused.
 @export("blc_canonicalizel") @overflow(wrap) pub fn wide_canonicalize(to: u64, from: u64) -> i32 needs { Raw } {
     let x = ld_wide(from)

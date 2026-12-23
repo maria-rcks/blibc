@@ -38,7 +38,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let a = size32(x)
     if a < 0x32800000 { return tiny32(x) }
     if a >= 0x42b00000 {
-        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if a >= 0x7f800000 { return at_ends32(x, -1.0) }
         if x > 88.72283172607422 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
@@ -47,7 +47,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_exp2m1f") pub fn c_exp2m1f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x42c00000 {
-        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if a >= 0x7f800000 { return at_ends32(x, -1.0) }
         if x >= 128.0 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
@@ -57,7 +57,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_exp10m1f") pub fn c_exp10m1f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x42180000 {
-        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if a >= 0x7f800000 { return at_ends32(x, -1.0) }
         if x > 38.53184127807617 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
@@ -69,7 +69,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_exp10f") pub fn c_exp10f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x42180000 {
-        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { 0.0 } else { x + x } }
+        if a >= 0x7f800000 { return at_ends32(x, 0.0) }
         if x > 38.53184127807617 { return too_big32(false) }
         if x < -45.15450668334961 { return too_small32(false) }
     }
@@ -81,14 +81,14 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a < 0x38000000 { return tiny32(x) }
-    if a >= 0x41102cb4 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
+    if a >= 0x41102cb4 { return if a > 0x7f800000 { twice32(x) } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
     let m = power_less_one(Raw.from32(x) * (2.0 * PER_E))
     (m / (m + 2.0)).to_f32()
 }
 @export("blc_sinhf") pub fn c_sinhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a < 0x39000000 { return tiny32(x) }
-    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x + x } else { too_big32(x < 0.0) } }
+    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { twice32(x) } else { too_big32(x < 0.0) } }
     let z = Raw.from32(x) * PER_E
     let (s, p) = power_parts(z)
     let (t, q) = power_parts(0.0 - z)
@@ -96,7 +96,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 @export("blc_coshf") pub fn c_coshf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x * x } else { too_big32(false) } }
+    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { real32(bits32(twice32(x)) & 0x7fffffff) } else { too_big32(false) } }
     let z = Raw.from32(x) * PER_E
     let (s, p) = power_parts(z)
     let (t, q) = power_parts(0.0 - z)
@@ -110,7 +110,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 /// The logarithm of 1 + x, for x over -1 and finite.
 @inline(always) fn ln_next(x: f64) -> f64 needs { Raw } { if sized(x) < 0.0001220703125 { x - x * x * (0.5 - x * 0.3333333333333333) } else { ln_of(1.0 + x) } }
-@inline(always) fn log1p_ends(x: f32) -> f32 needs { Raw } { if x == -1.0 { pole(true).to_f32() } else if x < -1.0 { no_answer(Raw.from32(x)).to_f32() } else { x + x } }
+@inline(always) fn log1p_ends(x: f32) -> f32 needs { Raw } { if x == -1.0 { pole(true).to_f32() } else if x < -1.0 { no_answer(Raw.from32(x)).to_f32() } else { twice32(x) } }
 @export("blc_log1pf") pub fn c_log1pf(x: f32) -> f32 needs { Raw } {
     if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
     if size32(x) < 0x31800000 { return tiny32(x) }
@@ -126,13 +126,13 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 @export("blc_acoshf") pub fn c_acoshf(x: f32) -> f32 needs { Raw } {
     if !(x >= 1.0) { return no_answer(Raw.from32(x)).to_f32() }
-    if size32(x) >= 0x7f800000 { return x + x }
+    if size32(x) >= 0x7f800000 { return twice32(x) }
     let z = Raw.from32(x)
     ln_of(z + std.f64.sqrt(z * z - 1.0)).to_f32()
 }
 @export("blc_asinhf") pub fn c_asinhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a >= 0x7f800000 { return x + x }
+    if a >= 0x7f800000 { return twice32(x) }
     let z = Raw.from32(real32(a))
     if a < 0x3c800000 {
         if a < 0x39000000 { return tiny32(x) }
@@ -200,8 +200,8 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     from + turned(t, if steep != left { -1.0 } else { 1.0 })
 }
 @inline(always) fn atan_any(z: f64) -> f64 needs { Raw } { turned(angle_from(sized(z), 1.0, false), z) }
-@export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x7f800000 { return x + x }; if a < 0x38000000 { return tiny32(x) }; atan_any(Raw.from32(x)).to_f32() }
-@export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x7f800000 { return x + x }; judged_small(x, atan_any(Raw.from32(x)) * PER_PI) }
+@export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x7f800000 { return twice32(x) }; if a < 0x38000000 { return tiny32(x) }; atan_any(Raw.from32(x)).to_f32() }
+@export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x7f800000 { return twice32(x) }; judged_small(x, atan_any(Raw.from32(x)) * PER_PI) }
 /// The angle of a point, for both parts finite and not 0.
 @inline(always) fn angle_of(y: f64, x: f64) -> f64 needs { Raw } { turned(angle_from(sized(y), sized(x), x < 0.0), y) }
 @inline(always) fn plain_point(y: f32, x: f32) -> bool { size32(y) - 1 < 0x7f7fffff && size32(x) - 1 < 0x7f7fffff }
@@ -264,7 +264,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let a = size32(x)
     if a < 0x3f000000 { return judged_small(x, erf_inner(Raw.from32(x))) }
     let sign = bits32(x) & 0x80000000
-    if a >= 0x40800000 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | sign) } else { real32(0x3f800000 | sign) - real32(0x32000000 | sign) * Raw.hide(1.0).to_f32() } }
+    if a >= 0x40800000 { return if a > 0x7f800000 { twice32(x) } else if a == 0x7f800000 { real32(0x3f800000 | sign) } else { real32(0x3f800000 | sign) - real32(0x32000000 | sign) * Raw.hide(1.0).to_f32() } }
     let z = Raw.from32(real32(a))
     let i = (z * 8.0).to_i64()
     let r = row_of(Raw.f_erf() + ((i - 4) * 56).to_u64(), z - (i.to_f64() + 0.5) * 0.125).to_f32()
@@ -275,7 +275,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     if a < 0x3f000000 { return (1.0 - erf_inner(Raw.from32(x))).to_f32() }
     let left = x < 0.0
     if a >= 0x41240000 || (left && a >= 0x40800000) {
-        if a > 0x7f800000 { return x + x }
+        if a > 0x7f800000 { return twice32(x) }
         if left { return if a == 0x7f800000 { 2.0 } else { Raw.hide(2.0).to_f32() - real32(0x32800000) } }
         return if a == 0x7f800000 { 0.0 } else { too_small32(false) }
     }

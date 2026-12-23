@@ -42,7 +42,7 @@ namespace libc;
 }
 /// The exponent of a number that is neither 0 nor infinite.
 @inline(always) @overflow(wrap) fn exponent(x: f64) -> i64 { let (_, e) = unpack(size_bits(x)); e - 1023 }
-@export("blc_logb") pub fn c_logb(x: f64) -> f64 needs { Raw } { if size_bits(x) >= INF { x * x } else if x == 0.0 { -1.0 / Raw.hide(0.0) } else { exponent(x).to_f64() } }
+@export("blc_logb") pub fn c_logb(x: f64) -> f64 needs { Raw } { if size_bits(x) >= INF { real(size_bits(twice(x))) } else if x == 0.0 { -1.0 / Raw.hide(0.0) } else { exponent(x).to_f64() } }
 @export("blc_logbf") pub fn c_logbf(x: f32) -> f32 needs { Raw } { c_logb(x.to_f64()).to_f32() }
 @export("blc_logbl") @overflow(wrap) pub fn wide_logb(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return x.mul(x) }; if x.is_zero() { return wide_one().neg().div(wide_nil()) }; let (_, e) = wide_unpack(x); wide_int(e - 0x3fff) }
 @inline(never) fn no_exponent(inf: bool, large: i64, small: i64) -> i64 needs { Raw } { let _ = no_answer(real(INF)); if inf { large } else { small } }
@@ -55,7 +55,7 @@ priv const LEAST: i64 = -0x7fffffffffffffff - 1
 @export("blc_llogb") pub fn c_llogb(x: f64) -> i64 needs { Raw } { whole_exponent(x, 0x7fffffffffffffff, LEAST) }
 @export("blc_llogbf") pub fn c_llogbf(x: f32) -> i64 needs { Raw } { whole_exponent(x.to_f64(), 0x7fffffffffffffff, LEAST) }
 @export("blc_llogbl") pub fn wide_llogb(move x: Wide) -> i64 needs { Raw } { wide_exponent(x, 0x7fffffffffffffff, LEAST) }
-@export("blc_significand") pub fn c_significand(x: f64) -> f64 needs { Raw } { if x == 0.0 || size_bits(x) == INF { let _ = no_answer(real(INF)); return x }; if is_nan(x) { return x + x }; let (m, _) = unpack(size_bits(x)); real((m & 0xfffffffffffff) | 0x3ff0000000000000 | sign_bit(x)) }
+@export("blc_significand") pub fn c_significand(x: f64) -> f64 needs { Raw } { if x == 0.0 || size_bits(x) == INF { let _ = no_answer(real(INF)); return x }; if is_nan(x) { return twice(x) }; let (m, _) = unpack(size_bits(x)); real((m & 0xfffffffffffff) | 0x3ff0000000000000 | sign_bit(x)) }
 @export("blc_significandf") pub fn c_significandf(x: f32) -> f32 needs { Raw } { c_significand(x.to_f64()).to_f32() }
 @export("blc_significandl") pub fn wide_significand(move x: Wide) -> Wide needs { Raw } { if x.is_zero() { Raw.w_use(wide_one().div(wide_nil())); return x }; if x.is_no() { return x.add(x) }; let (m, _) = wide_unpack(x); Wide { m, e: (x.e & 0x8000) | 0x3fff } }
 /// The oldest of them: a power of two given as a double.
@@ -370,7 +370,7 @@ priv const LEAST: i64 = -0x7fffffffffffffff - 1
 
 @export("blc_cbrt") @overflow(wrap) pub fn c_cbrt(x: f64) -> f64 needs { Raw } {
     let b = size_bits(x)
-    if b >= INF { return x + x }
+    if b >= INF { return twice(x) }
     let h = b >> 32
     if h < 0x00100000 { if b == 0 { return x }; h = (size_bits(x * 18014398509481984.0) >> 32) / 3 + 696219795 } else { h = h / 3 + 715094163 }
     let t = real((h << 32) | sign_bit(x))

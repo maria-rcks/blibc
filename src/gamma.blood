@@ -38,7 +38,7 @@ priv const ERX: f64 = 0.8450629115104675
 }
 @export("blc_erf") pub fn c_erf(x: f64) -> f64 needs { Raw } {
     let a = sized(x)
-    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { -1.0 } else { 1.0 } }
+    if size_bits(x) >= INF { return if is_nan(x) { twice(x) } else if sign_bit(x) != 0 { -1.0 } else { 1.0 } }
     if a < 0.84375 {
         if size_bits(x) < 0x3e30000000000000 { return tiny_times(x, 1.1283791670955126, 1.533545961316588e-17) }
         let (h, l) = erf_small(x)
@@ -52,7 +52,7 @@ priv const ERX: f64 = 0.8450629115104675
 }
 @export("blc_erfc") pub fn c_erfc(x: f64) -> f64 needs { Raw } {
     let a = sized(x)
-    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { 2.0 } else { 0.0 } }
+    if size_bits(x) >= INF { return if is_nan(x) { twice(x) } else if sign_bit(x) != 0 { 2.0 } else { 0.0 } }
     if a < 0.84375 {
         if size_bits(x) < 0x3c70000000000000 { return 1.0 - x }
         let (h, l) = erf_small(x)
@@ -127,7 +127,7 @@ priv const ERX: f64 = 0.8450629115104675
 }
 @export("blc_tgamma") @overflow(wrap) pub fn c_tgamma(x: f64) -> f64 needs { Raw } {
     let a = sized(x)
-    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { no_answer(x) } else { x } }
+    if size_bits(x) >= INF { return if is_nan(x) { twice(x) } else if sign_bit(x) != 0 { no_answer(x) } else { x } }
     if size_bits(x) < 0x3c90000000000000 { if x == 0.0 { return pole(sign_bit(x) != 0) }; return grown(if size_bits(x) < 0x3b00000000000000 { 1.0 / x } else { 1.0 / x - 0.5772156649015329 }) }
     let whole = c_floor(x) == x
     if x < 0.0 && whole { return no_answer(real(INF)) }
@@ -395,7 +395,7 @@ priv const TWO_PER_PI: f64 = 0.6366197723675814
     if sized(j) >= sized(l) { t * j / b } else { t * l / a }
 }
 @export("blc_yn") @overflow(wrap) pub fn c_yn(n: i32, x: f64) -> f64 needs { Raw } {
-    if is_nan(x) { return x + x }
+    if is_nan(x) { return twice(x) }
     let m = n.to_i64() - 1
     let neg = false
     if n < 0 { m = 0 - (n.to_i64() + 1); neg = (n & 1) != 0 }
