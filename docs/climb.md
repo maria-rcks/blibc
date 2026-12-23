@@ -68,6 +68,8 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 20. **`free` needs no stack of its own.** Its two error paths were calls, so each `free` saved a register for them. Now they jump to the slow way, which finds the same fault again and names it. 1,000 blocks in use, one thread: 7.1 → 6.7 ns (mimalloc 6.7, glibc 8.5).
     - Not kept: long copies from the start of a cache line instead of a multiple of 32 bytes. `memcpy` of 4 KB to 1 MB didn't move more than the noise.
 
+21. **A program with nothing but short texts asks the processor too.** Asking takes 5 to 9 µs under a hypervisor, so it waited for a block of a few hundred bytes or for mathematics. Programs that never had one ran the plain forms to their end, and nothing of steps 4 and 15 reached them. The tests of single functions hid that, because they handle long blocks first; the profile of busybox's `sh` showed it. Now the plain forms count, and the 4,096th call asks. `sh` 54.7 → 47.9 ms at best (glibc 46.4).
+
 From here on `bench/table.py --lost` decides the order: it shows how often real programs call each lost row, and puts first what costs them most. A row that nobody was seen to call comes last.
 
 ## The table after step 11

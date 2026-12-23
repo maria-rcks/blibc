@@ -34,6 +34,7 @@ namespace libc;
     }
 }
 @inline(never) @overflow(wrap) fn length_v1(s: u64) -> u64 needs { Raw } {
+    count_plain()
     let p = s & 0xfffffffffffffff0
     if on_page(s, 16) {
         let m = Raw.eq16(s, 0)
@@ -117,6 +118,7 @@ namespace libc;
     }
 }
 @inline(never) @overflow(wrap) fn find_v1(s: u64, c: u8, n: u64) -> u64 needs { Raw } {
+    count_plain()
     if n == 0 { return 0 }
     let p = s & 0xfffffffffffffff0
     if on_page(s, 16) {
@@ -209,6 +211,7 @@ namespace libc;
     }
 }
 @inline(always) @overflow(wrap) fn seek_v1(s: u64, c: u8, only: bool) -> u64 needs { Raw } {
+    count_plain()
     let p = s & 0xfffffffffffffff0
     if on_page(s, 16) {
         let m = Raw.eqz16(s, c)
@@ -906,9 +909,9 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     0
 }
 fn strcmp_v3(a: u64, b: u64) -> i32 needs { Raw } { text_v3(a, b, std.u64.MAX) }
-@inline(never) fn strcmp_v1(a: u64, b: u64) -> i32 needs { Raw } { text_v1(a, b, std.u64.MAX) }
+@inline(never) fn strcmp_v1(a: u64, b: u64) -> i32 needs { Raw } { count_plain(); text_v1(a, b, std.u64.MAX) }
 fn strncmp_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } else { text_v3(a, b, n) } }
-@inline(never) fn strncmp_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_v1(a, b, n) }
+@inline(never) fn strncmp_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } { count_plain(); text_v1(a, b, n) }
 @export("blc_strcmp") @inline(never) pub fn c_strcmp(a: u64, b: u64) -> i32 needs { Raw } { if v4() { text_wide(a, b, std.u64.MAX) } else if v3() { strcmp_v3(a, b) } else { strcmp_v1(a, b) } }
 @export("blc_strncmp") @inline(never) pub fn c_strncmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } else if v4() { text_wide(a, b, n) } else if v3() { strncmp_v3(a, b, n) } else { strncmp_v1(a, b, n) } }
 @inline(always) pub fn compare_text(a: u64, b: u64, n: u64) -> i32 needs { Raw } { c_strncmp(a, b, n) }
