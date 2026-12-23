@@ -19,7 +19,7 @@ static void run(int k) {
     case 1: p = malloc(40); free(p); free(p); break;
     case 2: p = malloc(40); free(p + 16); break;
     case 3: free(b); break;
-    case 4: p = malloc(40); q = malloc(40); free(q); free(p); *(uintptr_t *)p ^= 0x7fff0000; malloc(40); malloc(40); malloc(40); break; /* a link that was written over */
+    case 4: { static char *m[2000]; for (int i = 0; i < 2000; i++) m[i] = malloc(40); for (int i = 0; i < 2000; i++) free(m[i]); for (int i = 0; i < 2000; i++) *(uintptr_t *)m[i] ^= 0x7fff0000; for (int i = 0; i < 2000; i++) malloc(40); break; } /* links that were written over */
     case 5: __memcpy_chk(b, "0123456789", 10, 8); break;
     case 6: __sprintf_chk(b, 1, 4, "%s", "too long"); break;
     case 7: p = malloc(300000); free(p); free(p); break;
@@ -34,5 +34,7 @@ int main(int c, char **v) {
   if (c > 1 && !strcmp(v[1], "heap")) { printf("%p %p\n", malloc(100), malloc(100000)); return 0; }
   if (c > 1) { printf("%s %s %d %s\n", getenv("SECRET") ? "set" : "unset", secure_getenv("SECRET") ? "given" : "withheld", fcntl(2, F_GETFD) >= 0, getenv("LD_PRELOAD") || getenv("LD_X") || getenv("TMPDIR") ? "dangerous ones kept" : "dangerous ones gone"); return 0; }
   for (int k = 0; k < 10; k++) { fflush(0); pid_t p = fork(); if (!p) { close(2); run(k); _exit(0); } int st; waitpid(p, &st, 0); int ok = WIFSIGNALED(st) && WTERMSIG(st) == (k == 9 ? SIGSEGV : SIGABRT); printf("%s: %s\n", what[k], ok ? "stopped" : "NOT STOPPED"); bad |= !ok; }
+  /* a block written to after it was freed must not lead malloc astray */
+  { char *p = malloc(40), *q = malloc(40); free(q); free(p); *(uintptr_t *)p ^= 0x7fff0000; *(uintptr_t *)q = 1; char *m[4]; int fine = 1; for (int i = 0; i < 4; i++) { m[i] = malloc(40); memset(m[i], i, 40); for (int j = 0; j < i; j++) fine &= m[j] != m[i] && m[j][39] == j; } printf("written after free: %s\n", fine ? "harmless" : "HARM"); bad |= !fine; }
   int ok = canary && !(canary & 255) && guard; printf("random words: %s\n", ok ? "set" : "MISSING"); bad |= !ok; ok = (uintptr_t)wide % 256 == 0 && seven == 7 && !wide[299]; printf("thread-local alignment: %s\n", ok ? "right" : "WRONG"); return bad | !ok;
 }

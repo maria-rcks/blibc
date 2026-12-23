@@ -20,6 +20,8 @@ V3 = '"target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt"'
 define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 names = {}
+# called so often that the jump from the C function to Blood's own counts
+HOT = {'malloc', 'free', 'calloc', 'realloc'}
 # these run before the thread has its canary, or return after it changed; no check fits there
 EARLY = {'c_start_main', 'cpu_look', 'first_thread', 'tls_place', 'tls_start', 'tls_room'}
 renames = [l.split() for l in open(aliases) if l.strip() and not l.startswith('#')]
@@ -50,7 +52,7 @@ for f in sorted(os.listdir(src)):
         ret, name, params = m[1], m[2], m[3]
         inner, target, args = calls[0].groups()
         new.append(f'define hidden {ret} @blc_{name}({params}) #0 {{')
-        new.append(f'  %r = call fastcc {inner} @{target}({args})')
+        new.append(f'  %r = call fastcc {inner} @{target}({args})' + (' alwaysinline' if name in HOT else ''))
         new.append('  ret void' if ret == 'void' else f'  ret {ret} %r')
         new.append('}')
         types = ', '.join(re.sub(r' %\w+$', '', p.strip()) for p in params.split(', ')) if params else ''

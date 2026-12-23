@@ -6,6 +6,10 @@
 /// mapping. A block's slab is its address with the low 16 bits cleared, so nothing is stored beside
 /// a block, and an overflow can't reach a size field.
 ///
+/// In front of the slabs each thread has a short stack of free blocks for each size. Most calls only
+/// touch that: whoever frees a block keeps it for its own next `malloc`, no matter whose slab it is
+/// from. A stack starts small, grows while it is used, and gives its older half back when it is full.
+///
 /// Links between free blocks are mixed with a random word and their own address, and a link that
 /// doesn't lead back into its slab stops the program. So do a double free and a free of something
 /// that never came from here.
@@ -60,7 +64,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     (((c - 8) & 3) + 5) << (top - 2)
 }
 
-@inline(always) fn secret() -> u64 needs { Raw } { Raw.ld64(Raw.g() + G_RANDOM) }
+@inline(always) @overflow(wrap) fn secret() -> u64 needs { Raw } { Raw.ld64(Raw.g() + G_RANDOM) }
 @inline(always) @overflow(wrap) fn seal(at: u64, link: u64) -> u64 needs { Raw } { link ^ secret() ^ (at >> 4) }
 @inline(always) @overflow(wrap) fn mark(p: u64) -> u64 needs { Raw } { (secret() * 3) ^ p }
 
@@ -163,29 +167,128 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     true
 }
 
-/// Takes a block from a slab that has one, or answers 0.
-@inline(always) @overflow(wrap) fn slab_block(s: u64) -> u64 needs { Raw } {
-    let p = Raw.ld64(s + S_FREE)
-    if p != 0 {
-        let next = seal(p, Raw.ld64(p))
-        if next != 0 && ((next ^ s) & (0 - SLAB)) != 0 { broken() }
-        Raw.st64(s + S_FREE, next)
-        Raw.st64(p + 8, 0)
-        Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
-        return p
-    }
-    let left = Raw.ld32(s + S_FRESH)
-    if left == 0 { return 0 }
-    let at = Raw.ld64(s + S_END)
-    Raw.st32(s + S_FRESH, left - 1)
-    Raw.st64(s + S_END, at + Raw.ld32(s + S_SIZE).to_u64())
-    Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
-    // a slab in its second life may still say that this block was freed
-    Raw.st64(at + 8, 0)
-    at
+// --- the stacks
+
+/// Where the stack of a class starts, and how many blocks it may hold.
+@inline(always) @overflow(wrap) fn stack_of(c: u64) -> (u64, u64) {
+    if c < 16 { (c * 512, 63) } else if c < 24 { (8192 + (c - 16) * 256, 31) } else { (10240 + (c - 24) * 64, 7) }
+}
+@inline(always) @overflow(wrap) fn pop(c: u64) -> u64 needs { Raw } {
+    let tp = Raw.tp()
+    let top = Raw.ld16(tp + T_TOP + c * 2)
+    let p = Raw.ld64(tp + T_STACKS + top.to_u64())
+    if p == 0 { return refill(c) }
+    Raw.st16(tp + T_TOP + c * 2, top - 8)
+    Raw.st64(p + 8, 0)
+    p
 }
 
-@inline(never) @overflow(wrap) fn small_slow(c: u64) -> u64 needs { Raw } {
+/// Fills half of an empty stack from one slab, and answers one block more.
+@inline(never) @overflow(wrap) fn refill(c: u64) -> u64 needs { Raw } {
+    let s = slab_with_blocks(c)
+    if s == 0 { set_errno(ENOMEM); return 0 }
+    let tp = Raw.tp()
+    let (base, most) = stack_of(c)
+    let limit = Raw.ld16(tp + T_LIMIT + c * 2).to_u64()
+    let hold = if limit == 0 { Raw.st64(tp + T_STACKS + base, 0); if most < 8 { 2 } else { 8 } } else { (limit - base) / 4 }
+    if hold > most { hold = most }
+    Raw.st16(tp + T_LIMIT + c * 2, (base + hold * 8).to_u16())
+    let want = hold / 2
+    let at = tp + T_STACKS + base
+    let n: u64 = 0
+    let p = Raw.ld64(s + S_FREE)
+    let first: u64 = 0
+    while p != 0 && n <= want {
+        let next = seal(p, Raw.ld64(p))
+        if next != 0 && ((next ^ s) & (0 - SLAB)) != 0 { broken() }
+        if n == 0 { first = p } else { Raw.st64(at + n * 8, p) }
+        n += 1
+        p = next
+    }
+    Raw.st64(s + S_FREE, p)
+    if n == 0 {
+        // blocks nobody has used yet: the lowest address comes out first
+        n = Raw.ld32(s + S_FRESH).to_u64()
+        if n > want + 1 { n = want + 1 }
+        first = Raw.ld64(s + S_END)
+        let size = Raw.ld32(s + S_SIZE).to_u64()
+        let q = first
+        let i = n
+        while i > 1 { i -= 1; q += size; Raw.st64(at + i * 8, q) }
+        Raw.st32(s + S_FRESH, Raw.ld32(s + S_FRESH) - n.to_u32())
+        Raw.st64(s + S_END, q + size)
+    }
+    Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + n.to_u32())
+    Raw.st16(tp + T_TOP + c * 2, (base + (n - 1) * 8).to_u16())
+    Raw.st64(first + 8, 0)
+    first
+}
+
+/// Puts a block on a full stack: the stack grows, or its older half goes back to the slabs.
+@inline(never) @overflow(wrap) fn spill(p: u64, c: u64) needs { Raw } {
+    let tp = Raw.tp()
+    let (base, most) = stack_of(c)
+    let limit = Raw.ld16(tp + T_LIMIT + c * 2).to_u64()
+    let at = tp + T_STACKS + base
+    let n: u64 = 0
+    if limit == 0 {
+        Raw.st64(at, 0)
+        Raw.st16(tp + T_LIMIT + c * 2, (base + (if most < 8 { 2 } else { 8 }) * 8).to_u16())
+    } else {
+        n = (limit - base) / 8
+        if n < most { let more = if n * 2 > most { most } else { n * 2 }; Raw.st16(tp + T_LIMIT + c * 2, (base + more * 8).to_u16()) }
+        else {
+            let half = n / 2 + 1
+            give_back(tp, at + 8, half)
+            let i: u64 = 1
+            while i + half <= n { Raw.st64(at + i * 8, Raw.ld64(at + (i + half) * 8)); i += 1 }
+            n -= half
+        }
+    }
+    Raw.st64(at + (n + 1) * 8, p)
+    Raw.st16(tp + T_TOP + c * 2, (base + (n + 1) * 8).to_u16())
+}
+
+/// Gives `n` blocks, whose addresses are at `list`, back to their slabs.
+@inline(never) @overflow(wrap) fn give_back(tp: u64, list: u64, n: u64) needs { Raw } {
+    for i in 0..n {
+        let p = Raw.ld64(list + i * 8)
+        if p == 0 { continue }
+        let s = head_of(p)
+        if Raw.ld64(s + S_OWNER) == tp {
+            Raw.st64(p, seal(p, Raw.ld64(s + S_FREE)))
+            Raw.st64(s + S_FREE, p)
+            let used = Raw.ld32(s + S_USED) - 1
+            Raw.st32(s + S_USED, used)
+            if used == 0 { slab_empty(s, tp) }
+            continue
+        }
+        // another thread's: all that belong to this slab, in one go
+        let first = p
+        for j in i + 1..n {
+            let q = Raw.ld64(list + j * 8)
+            if q != 0 && head_of(q) == s { Raw.st64(q, seal(q, first)); first = q; Raw.st64(list + j * 8, 0) }
+        }
+        loop {
+            let head = Raw.ald64(s + S_REMOTE)
+            Raw.st64(p, seal(p, head))
+            if Raw.cas64(s + S_REMOTE, head, first) == head { break }
+        }
+    }
+}
+@inline(never) @overflow(wrap) fn stacks_empty(tp: u64) needs { Raw } {
+    for c in 0..CLASSES {
+        let (base, _) = stack_of(c)
+        if Raw.ld16(tp + T_LIMIT + c * 2) != 0 {
+            let n = (Raw.ld16(tp + T_TOP + c * 2).to_u64() - base) / 8
+            Raw.st16(tp + T_TOP + c * 2, base.to_u16())
+            give_back(tp, tp + T_STACKS + base + 8, n)
+        }
+    }
+}
+
+/// A slab of this thread with a free block, now the first of its ring; or 0.
+@inline(never) @overflow(wrap) fn slab_with_blocks(c: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     let tp = Raw.tp()
     let b = bin(tp, c)
@@ -193,28 +296,25 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     if s != 0 {
         // a few of the thread's other slabs may have blocks again; the ring turns, so all get a look
         for _ in 0..8 {
-            let _ = collect(s)
-            let p = slab_block(s)
-            if p != 0 { Raw.st64(b, s); return p }
+            if has_blocks(s) { Raw.st64(b, s); return s }
             s = Raw.ld64(s + S_NEXT)
         }
         Raw.st64(b, s)
     }
-    lock(g + M_LOCK)
-    let o = g + M_ORPHANS + c * 8
-    s = Raw.ld64(o)
-    if s != 0 {
+    loop {
+        lock(g + M_LOCK)
+        let o = g + M_ORPHANS + c * 8
+        s = Raw.ld64(o)
+        if s == 0 { break }
         Raw.st64(o, Raw.ld64(s + S_NEXT))
         unlock(g + M_LOCK)
         Raw.ast64(s + S_OWNER, tp)
         ring_add(b, s)
-        let _ = collect(s)
-        let p = slab_block(s)
-        return if p != 0 { p } else { small_slow(c) }
+        if has_blocks(s) { return s }
     }
     let (n, zero) = slab_take()
     unlock(g + M_LOCK)
-    if n == 0 { set_errno(ENOMEM); return 0 }
+    if n == 0 { return 0 }
     let size = class_size(c)
     Raw.st64(n + S_FREE, 0)
     Raw.st64(n + S_REMOTE, 0)
@@ -228,7 +328,11 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     Raw.st64(n + S_MAGIC, mark(n))
     Raw.ast64(n + S_OWNER, tp)
     ring_add(b, n)
-    slab_block(n)
+    n
+}
+@inline(always) @overflow(wrap) fn has_blocks(s: u64) -> bool needs { Raw } {
+    if Raw.ld64(s + S_FREE) == 0 { let _ = collect(s) }
+    Raw.ld64(s + S_FREE) != 0 || Raw.ld32(s + S_FRESH) != 0
 }
 
 /// Big blocks come in sizes too, four for each doubling up to 1 MiB, and a thread keeps a few of each.
@@ -286,6 +390,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     Raw.st64(h + S_MAGIC, mark(h))
     Raw.st64(h + S_OWNER, 0)
     Raw.st32(h + S_SIZE, 0)
+    Raw.st32(h + S_INVERSE, 0)
     Raw.st32(h + S_FLAGS, flags)
     Raw.st64(h + S_MAP, m)
     Raw.st64(h + S_MAP_SIZE, size)
@@ -298,15 +403,10 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 @inline(always) @overflow(wrap) fn head_of(p: u64) -> u64 { if (p & (SLAB - 1)) == 0 { p - 128 } else { words(p & (0 - SLAB)) } }
 
 @inline(always) @overflow(wrap) fn take(n: u64) -> u64 needs { Raw } {
-    if n > SMALL_MAX { return big(n, 16) }
-    let c = class_of(n)
-    let s = Raw.ld64(bin(Raw.tp(), c))
-    if s != 0 {
-        let p = slab_block(s)
-        if p != 0 { return p }
-    }
-    small_slow(c)
+    if n > 1024 { return take_more(n) }
+    pop(Raw.ld8(Raw.small_class() + ((n + 15) >> 4)).to_u64())
 }
+@inline(never) fn take_more(n: u64) -> u64 needs { Raw } { if n > SMALL_MAX { big(n, 16) } else { pop(class_of(n)) } }
 
 @export("blc_malloc") pub fn c_malloc(n: u64) -> u64 needs { Raw } { take(n) }
 
@@ -319,40 +419,55 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
         if p == 0 || (Raw.ld32(head_of(p) + S_FLAGS) & 2) != 0 { return p }
         return fill(p, 0, n)
     }
-    let s = Raw.ld64(bin(Raw.tp(), class_of(n)))
-    let fresh = s != 0 && Raw.ld64(s + S_FREE) == 0 && Raw.ld32(s + S_FRESH) != 0 && (Raw.ld32(s + S_FLAGS) & 2) != 0
-    let p = take(n)
-    if p == 0 || fresh { p } else { fill(p, 0, n) }
+    if n <= 1024 { let p = take(n); return if p == 0 { 0 } else { fill(p, 0, n) } }
+    let c = class_of(n)
+    let tp = Raw.tp()
+    let s = Raw.ld64(bin(tp, c))
+    if s != 0 && Raw.ld64(tp + T_STACKS + Raw.ld16(tp + T_TOP + c * 2).to_u64()) == 0 && Raw.ld64(s + S_FREE) == 0 && Raw.ld32(s + S_FRESH) != 0 && (Raw.ld32(s + S_FLAGS) & 2) != 0 {
+        // the slab's next block has never been used
+        let p = Raw.ld64(s + S_END)
+        Raw.st32(s + S_FRESH, Raw.ld32(s + S_FRESH) - 1)
+        Raw.st64(s + S_END, p + Raw.ld32(s + S_SIZE).to_u64())
+        Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
+        return p
+    }
+    let p = pop(c)
+    if p == 0 { 0 } else { fill(p, 0, n) }
 }
 
-@inline(always) @overflow(wrap) fn check_free(p: u64) needs { Raw } {
-    // a freed block says so in its second word, which `malloc` clears
-    if Raw.ld64(p + 8) == mark(p) { broken() }
-    Raw.st64(p + 8, mark(p))
-}
-
+@inline(never) fn bad_pointer() needs { Raw } { die("free(): invalid pointer\n") }
 @export("blc_free") @overflow(wrap) pub fn c_free(at: u64) needs { Raw } {
+    if (at & (SLAB - 1)) == 0 { return free_odd(at) }
+    let s = words(at & (0 - SLAB))
+    let key = secret() * 3
+    if Raw.ld64(s + S_MAGIC) != key ^ s { return bad_pointer() }
+    // whether it is the start of a block: a multiple of the size, times its inverse, leaves less than the inverse
+    let inverse = Raw.ld32(s + S_INVERSE)
+    if (at - s - HEAD).to_u32() * inverse >= inverse { return free_odd(at) }
+    // a freed block says so in its second word, which `malloc` clears
+    if Raw.ld64(at + 8) == key ^ at { return broken() }
+    Raw.st64(at + 8, key ^ at)
+    keep(at, Raw.ld32(s + S_CLASS).to_u64())
+}
+@inline(always) @overflow(wrap) fn keep(p: u64, c: u64) needs { Raw } {
+    let tp = Raw.tp()
+    let top = Raw.ld16(tp + T_TOP + c * 2)
+    if top == Raw.ld16(tp + T_LIMIT + c * 2) { return spill(p, c) }
+    Raw.st64(tp + T_STACKS + top.to_u64() + 8, p)
+    Raw.st16(tp + T_TOP + c * 2, top + 8)
+}
+/// Null, a big block, and what was handed out from the middle of a block for its alignment.
+@inline(never) @overflow(wrap) fn free_odd(at: u64) needs { Raw } {
     if at == 0 { return }
     let s = head_of(at)
-    if (at & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { die("free(): invalid pointer\n") }
-    if Raw.ld32(s + S_SIZE) == 0 { big_free(s); return }
-    let p = s + HEAD + (((at - s - HEAD) * Raw.ld32(s + S_INVERSE).to_u64()) >> 32) * Raw.ld32(s + S_SIZE).to_u64()
-    if p != at && (Raw.ld32(s + S_FLAGS) & 1) == 0 { die("free(): invalid pointer\n") }
-    check_free(p)
-    let tp = Raw.tp()
-    if Raw.ld64(s + S_OWNER) == tp {
-        Raw.st64(p, seal(p, Raw.ld64(s + S_FREE)))
-        Raw.st64(s + S_FREE, p)
-        let used = Raw.ld32(s + S_USED) - 1
-        Raw.st32(s + S_USED, used)
-        if used == 0 { slab_empty(s, tp) }
-        return
-    }
-    loop {
-        let head = Raw.ald64(s + S_REMOTE)
-        Raw.st64(p, seal(p, head))
-        if Raw.cas64(s + S_REMOTE, head, p) == head { break }
-    }
+    if (at & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { return bad_pointer() }
+    let size = Raw.ld32(s + S_SIZE).to_u64()
+    if size == 0 { return big_free(s) }
+    if (Raw.ld32(s + S_FLAGS) & 1) == 0 || at < s + HEAD { return bad_pointer() }
+    let p = s + HEAD + (at - s - HEAD) / size * size
+    if Raw.ld64(p + 8) == mark(p) { return broken() }
+    Raw.st64(p + 8, mark(p))
+    keep(p, Raw.ld32(s + S_CLASS).to_u64())
 }
 @inline(never) @overflow(wrap) fn slab_empty(s: u64, tp: u64) needs { Raw } {
     // the last slab of its class stays, so that one block more or less costs nothing
@@ -443,6 +558,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
             if to != 0 {
                 if Raw.sys5(25, m, old, size, 3, to) == to.to_i64() {
                     Raw.st64(to + S_MAGIC, mark(to))
+                    Raw.st32(to + S_INVERSE, 0)
                     Raw.st64(to + S_MAP, to)
                     Raw.st64(to + S_MAP_SIZE, size)
                     Raw.st32(to + S_FLAGS, 0)
@@ -500,6 +616,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 @export("blc_malloc_trim") @overflow(wrap) pub fn c_malloc_trim(pad: u64) -> i32 needs { Raw } {
     let g = Raw.g()
     let did: i32 = if Raw.ld64(Raw.tp() + T_BIG_BYTES) != 0 { 1 } else { 0 }
+    stacks_empty(Raw.tp())
     big_leave(Raw.tp(), false)
     lock(g + M_LOCK)
     for i in 0..32 {
@@ -520,6 +637,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 /// that needs their class.
 @overflow(wrap) pub fn heap_leave(tp: u64) needs { Raw } {
     let g = Raw.g()
+    stacks_empty(tp)
     big_leave(tp, true)
     for c in 0..CLASSES {
         let b = bin(tp, c)

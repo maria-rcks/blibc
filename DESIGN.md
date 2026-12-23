@@ -52,7 +52,8 @@ Each hot function has a form for any x86-64 and one for AVX2. It chooses with on
 
 ## Memory
 
-- Slabs of 64 KiB, each for one of 36 block sizes, each owned by one thread. The owner needs no lock. Another thread that frees a block pushes it on the slab's second list with one atomic step.
+- Each thread has a short stack of free blocks for each size, up to 63 of them, and most calls touch nothing else. It starts small, grows while it is used, and gives its older half back to the slabs when it is full. A block freed by another thread stays with that thread for its next `malloc`.
+- Behind the stacks: slabs of 64 KiB, each for one of 36 block sizes, each owned by one thread. The owner needs no lock. Another thread that frees a block pushes it on the slab's second list with one atomic step.
 - A slab's own words start at one of 16 places, so that slabs don't compete for the same few cache lines.
 - Blocks over 16 KiB get their own mapping, in 24 sizes up to 1 MiB. A thread keeps up to 8 MiB of them for itself. Mappings over 1 MiB grow by moving pages instead of copying bytes.
 - The heap is at a new address in each run.
@@ -72,7 +73,7 @@ Constants with addresses in them are read-only after the start, if the linker ma
 
 ## Threads
 
-- A thread is one mapping: a guard, its stack, the program's thread-local variables, its block. A `pthread_t` is the block's address, and `%fs` points there. The block starts with glibc's public part: self pointer, canary at `%fs:0x28`, pointer guard at `%fs:0x30`.
+- A thread is one mapping: a guard, its stack, the program's thread-local variables, its block. The block comes on top of the stack size the program asked for. If the program brings its own stack, the block and the variables get a mapping of their own. A `pthread_t` is the block's address, and `%fs` points there. The block starts with glibc's public part: self pointer, canary at `%fs:0x28`, pointer guard at `%fs:0x30`.
 - The library's own locks are skipped while there is only one thread.
 - **Cancellation has no gap.** A blocking system call and the check before it form one stretch of assembly. The signal that cancels moves a thread out of that stretch, so a call is either not made or its result counts.
 - A condition counts its signals. A waiter reads the count while it holds the mutex, and sleeps only if the count hasn't moved, so no signal is lost in between.

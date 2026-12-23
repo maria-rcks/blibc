@@ -88,6 +88,7 @@ extern service Raw {
     fn g_opterr() -> u64 = "blp_opterr"
     fn g_optopt() -> u64 = "blp_optopt"
     fn first_block() -> u64 = "blp_first_block"
+    fn small_class() -> u64 = "blp_small_class"
     fn v_stdin() -> u64 = "blp_vstdin"
     fn v_stdout() -> u64 = "blp_vstdout"
     fn std_buf(which: u32) -> u64 = "blp_std_buf"

@@ -27,3 +27,6 @@ So a single run proves little for strings and numbers. A step there compares the
 
 ## Steps
 
+Nanoseconds an operation, all threads together, old and new in turn, middle of 5.
+
+1. **A short stack of free blocks for each thread and size, in front of the slabs.** Most of the time went into the slab's list: a chain of loads through the blocks, and one atomic step for each block another thread owns. With 1, 4 and 16 threads: 1,000 live blocks 15.9 → 10.5, 3.6 → 2.4, 1.2 → 0.8. Freed by others 20.1 → 16.5, 38 → 14, 20.2 → 6.3. One block 12.2 → 10.7, 3.6 → 2.7, 0.97 → 0.74. Growing 177 → 123, 34 → 26, 10.4 → 8.4. The held-back inputs gained too. Big blocks and real programs moved within the noise.

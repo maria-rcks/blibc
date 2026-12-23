@@ -76,7 +76,8 @@ priv const PT_RELRO: u32 = 0x6474e552
     Raw.st32(tp + T_ALIVE, 1)
     if (hwcap2 & 2) != 0 { Raw.set_fs(tp) } else { let _ = Raw.sys2(158, 0x1002, tp) }
 }
-pub const FIRST_ROOM: u64 = 4096
+/// The block's busy part, and small variables before it, share one page.
+pub const FIRST_ROOM: u64 = 14592
 
 /// Some programs choose a function when they start: the linker leaves a list of who to ask.
 @overflow(wrap) fn choose_functions(bias: u64) needs { Raw } {
