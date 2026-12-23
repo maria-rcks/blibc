@@ -23,7 +23,8 @@ sed -nE 's/^@([A-Za-z0-9_]+) = weak .*/\1/p; s/^define weak .*@([A-Za-z0-9_]+)\(
 cp "$lib/crt1.o" "$lib/Scrt1.o"
 "$bin/clang" -c crt/rcrt1.s -o "$lib/rcrt1.o"
 "$bin/clang" -c -x assembler /dev/null -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
-"$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o"
+"$bin/clang" -c -O2 -fPIC -Wno-override-module crt/backtrace.ll -o "$w/backtrace.o"
+"$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o" "$w/backtrace.o"
 for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"; done
 # nothing may be missing but what the linker or the program supplies
 nm -u "$w/libc.o" "$w/arch.o" | awk '$1=="U"{print $2}' | sort -u >"$w/u"; nm --defined-only "$w/libc.o" "$w/arch.o" | awk 'NF==3{print $3}' | sort -u >"$w/d"

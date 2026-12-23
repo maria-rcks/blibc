@@ -7,7 +7,7 @@ mkdir -p "$B/kernel"; for d in linux asm-generic mtd; do ln -sfn /usr/include/$d
 gcc_="$(gcc -print-libgcc-file-name) $(gcc -print-file-name=libgcc_eh.a)" beg=$(gcc -print-file-name=crtbeginT.o) end=$(gcc -print-file-name=crtend.o)
 # link LIBRARY OUTPUT OBJECTS...
 link() { local l=$1 o=$2; shift 2; case $l in
-  blibc) ld.lld -static --gc-sections -o "$o" "$R/crt1.o" "$@" --start-group "$R/libc.a" $gcc_ --end-group ;;
+  blibc) ld.lld -static --gc-sections --eh-frame-hdr -o "$o" "$R/crt1.o" "$@" --start-group "$R/libc.a" $gcc_ --end-group ;;
   glibc) ld.lld -static --gc-sections --eh-frame-hdr -o "$o" "$G/crt1.o" "$G/crti.o" "$beg" "$@" --start-group "$G/libc.a" "$G"/libm-2.*.a "$G/libmvec.a" "$G/libresolv.a" $gcc_ --end-group "$end" "$G/crtn.o" ;;
   musl) ld.lld -static --gc-sections --eh-frame-hdr -o "$o" "$M/crt1.o" "$M/crti.o" "$beg" "$@" --start-group "$M/libc.a" $gcc_ --end-group "$end" "$M/crtn.o" ;;
   llvm) link glibc "$o" "$@" "$O"/deb/llvm/usr/lib/llvm-*/lib/libllvmlibc.a ;;
@@ -39,4 +39,8 @@ bb() { local d=$B/$1/busybox cc=$2; [ -f "$d/.done" ] || { rm -rf "$d"; cp -r "$
 bbobjs() { (cd "$B/$1/busybox" && find "$PWD" -name built-in.o -not -path '*/scripts/*' -size +0; find "$PWD" -name lib.a -not -path '*/scripts/*'); }
 bb o gcc & bb om "gcc $MI" & wait
 for l in $LIBS; do d=o; [ "$l" = musl ] && d=om; link "$l" "$B/bin/busybox.$l" --start-group $(bbobjs $d) --end-group; done
+# redis, with the C library's own malloc; the program that asks it is always the one built with glibc
+rd() { local d=$B/$1/redis cc=$2; [ -f "$d/.done" ] || { rm -rf "$d"; cp -r "$O/redis" "$d"; make -C "$d" -j"$(nproc)" MALLOC=libc USE_SYSTEMD=no BUILD_TLS=no OPTIMIZATION=-O2 CC="$cc" >"$d.log" 2>&1; touch "$d/.done"; }; }
+rd o gcc; rd om "gcc $MI"
+for l in $LIBS; do d=$B/o/redis; [ "$l" = musl ] && d=$B/om/redis; (cd "$d/src" && link "$l" "$B/bin/redis.$l" $(grep '^REDIS_SERVER_OBJ=' Makefile | cut -d= -f2) hnsw.o vset.o vset_config.o $(ls ../deps/*/*.a) ../deps/lua/src/liblua.a); done; cp "$B/o/redis/src/redis-benchmark" "$B/redis-ask" 2>/dev/null
 ls "$B/bin" | grep -v err | tr '\n' ' '; echo

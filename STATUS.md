@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library yet, so programs that load glibc at start can't use it: `DESIGN.md` has the plan. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library yet, so programs that load glibc at start can't use it: `DESIGN.md` has the plan. A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
 
 ## What works
 
@@ -35,7 +35,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | musl's libc-test, mathematics | 162 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers, 31 need `long double` functions that are missing |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, the mode that finds writes after free, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
 | musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
-| Open POSIX tests from LTP | 1,570 programs: 1,427 pass, 131 end with the same verdict as on glibc, 10 differ, 2 don't link. Eight of the ten need priority ceilings, one was timing and is the same when run again. `shm_open/37-1` failed too, and is fixed since: for a folder, glibc answers EINVAL |
+| Open POSIX tests from LTP | 1,570 programs: 1,428 pass, 132 end with the same verdict as on glibc, 8 differ, all of them for priority ceilings, 2 don't link. Two for `pthread_create` were run again after a fix |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |

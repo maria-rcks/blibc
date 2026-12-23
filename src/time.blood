@@ -408,7 +408,8 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
 @export("blc_localtime_r") @overflow(wrap) pub fn c_localtime_r(t: u64, tm: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     lock(g + Z_LOCK)
-    zone_load()
+    // only the first time: `localtime` and `tzset` look at TZ again, this one never does, as in glibc
+    if Raw.ld32(g + Z_READY) == 0 { zone_load() }
     let r = local(Raw.ld64(t).to_i64(), tm)
     unlock(g + Z_LOCK)
     r

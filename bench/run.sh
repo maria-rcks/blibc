@@ -38,6 +38,10 @@ if has programs; then d=$B/data; [ -s "$d/text" ] || cat "$O"/lua/*.[ch] "$O"/zs
   progs programs sqlite "$N" "$b/sqlite.@ :memory: <$w/work.sql" "$all"; progs programs zstd/pack "$N" "$b/zstd.@ -q -T1 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/pack-4-threads "$N" "$b/zstd.@ -q -T4 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/unpack "$((N * 3))" "$b/zstd.@ -q -d -c $d/text.zst" "$all"
   progs programs busybox/sort "$N" "$b/busybox.@ sort $d/lines" "$all"; progs programs busybox/grep "$N" "$b/busybox.@ grep -E ^[a-z]+.*(size|len)[^a-z] $d/lines" "$all"; progs programs busybox/awk "$N" "$b/busybox.@ awk {n[\$1]++;s+=length(\$0)}END{print(length(n),s)} $d/lines" "$all"; progs programs busybox/sed "$N" "$b/busybox.@ sed s/[a-z]*_t/<&>/g $d/lines" "$all"; progs programs busybox/sha256sum "$N" "$b/busybox.@ sha256sum $d/text" "$all"; progs programs busybox/sh "$N" "$b/busybox.@ sh $w/work.sh $((20000 / k))" "$all"
 fi
-if has size; then for p in hello print lua sqlite zstd busybox; do for l in $all llvm; do [ -x "$b/$p.$l" ] && { strip -o "$B/s" "$b/$p.$l"; printf "$p/bytes\t%s\n" "$(stat -c %s "$B/s")" | add size best $l; }; done; done
+# redis: ns a request, eight at a time from 50 connections
+if has programs; then for ((r = 0; r < N; r++)); do for l in $all; do [ -x "$b/redis.$l" ] || continue
+  "$b/redis.$l" --port 7391 --save "" --appendonly no --loglevel warning >/dev/null 2>&1 & pid=$!; for ((i = 0; i < 50; i++)); do (exec 3<>/dev/tcp/127.0.0.1/7391) 2>/dev/null && break; sleep 0.05; done
+  "$B/redis-ask" -p 7391 -n 300000 -P 8 -t set,get,lpush,zadd -d "$([ "$S" = 1 ] && echo 30 || echo 400)" --csv 2>/dev/null | tr -d '"' | awk -F, '$2 > 0 && NR > 1 {print "redis/" tolower($1) "\t" 1e9 / $2}' | add programs best $l; kill $pid; wait $pid 2>/dev/null; done; done; fi
+if has size; then for p in hello print lua sqlite zstd busybox redis; do for l in $all llvm; do [ -x "$b/$p.$l" ] && { strip -o "$B/s" "$b/$p.$l"; printf "$p/bytes\t%s\n" "$(stat -c %s "$B/s")" | add size best $l; }; done; done
   for x in blibc:out/lib/libc.a glibc:"$O/deb/libc6-dev/usr/lib/x86_64-linux-gnu/libc.a" musl:"$O/deb/musl-dev/usr/lib/x86_64-linux-musl/libc.a"; do printf "libc.a/code-and-data\t%s\n" "$(size -t "${x#*:}" 2>/dev/null | tail -1 | awk '{print $1 + $2}')" | add size best "${x%%:*}"; done; fi
 sort -u "$B/errors" | head -20; echo "$f"

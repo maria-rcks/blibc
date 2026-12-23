@@ -386,7 +386,7 @@ priv const STACK_MIN: u64 = 16384
     if size < STACK_MIN { return EINVAL }
     // the thread's block has room of its own: above our stack, or beside one the program gave
     let room = tls_room()
-    let whole = ((room + 4095) & 0xfffffffffffff000) + (if given == 0 { (size + guard + 4095) & 0xfffffffffffff000 } else { 0 })
+    let whole = ((room + 4095) & 0xfffffffffffff000) + (if given == 0 { ((size + 4095) & 0xfffffffffffff000) + ((guard + 4095) & 0xfffffffffffff000) } else { 0 })
     let m = if given == 0 && guard == 4096 && whole <= 0x1000000 { stack_again(whole) } else { 0 }
     // the stacks of malloc need no clearing
     if m > 1 { let _ = fill(m + whole - room, 0, room - T_SIZE + T_STACKS + 8) } else {
@@ -396,8 +396,9 @@ priv const STACK_MIN: u64 = 16384
         if given == 0 && guard != 0 && Raw.sys3(10, m, guard, 0) < 0 { let _ = Raw.sys2(11, m, whole); return EAGAIN }
     }
     let tp = tls_place(m + whole - room, m + whole)
-    let sp = if given == 0 { thread_stack_top(tp) } else { (given + size) & 0xfffffffffffffff0 }
-    let low = if given == 0 { ((sp + 4095) & 0xfffffffffffff000) - ((size + 4095) & 0xfffffffffffff000) } else { given }
+    // the stack is as large as was asked for, so that the page after it is the guard
+    let low = if given == 0 { m + ((guard + 4095) & 0xfffffffffffff000) } else { given }
+    let sp = (low + (if given == 0 { (size + 4095) & 0xfffffffffffff000 } else { size })) & 0xfffffffffffffff0
     Raw.st64(tp + T_CANARY, Raw.ld64(me + T_CANARY))
     Raw.st64(tp + T_GUARD, Raw.ld64(me + T_GUARD))
     Raw.st64(tp + T_MAP, m)
@@ -452,11 +453,6 @@ priv const STACK_MIN: u64 = 16384
         return if e == -12 { EAGAIN } else { (0 - e).to_i32() }
     }
     0
-}
-/// The stack starts under the thread-local variables.
-@overflow(wrap) fn thread_stack_top(tp: u64) -> u64 needs { Raw } {
-    let a = Raw.ld64(Raw.g() + G_TLS_ALIGN);
-    (tp - Raw.ld64(Raw.g() + G_TLS_MEMSZ) - (if a < 64 { 64 } else { a })) & 0xfffffffffffffff0
 }
 @overflow(wrap) fn wait_dead(t: u64) needs { Raw } {
     // the kernel's own wake at the end is a shared one

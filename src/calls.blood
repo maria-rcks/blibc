@@ -129,6 +129,7 @@ namespace libc;
 @export("blc_symlinkat") pub fn c_symlinkat(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(266, a0, a1, a2)) }
 @export("blc_readlinkat") pub fn c_readlinkat(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(267, a0, a1, a2, a3)) }
 @export("blc_unshare") pub fn c_unshare(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(272, a0)) }
+@export("blc_sync_file_range") pub fn c_sync_file_range(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(cancellable(277, a0, a1, a2, a3, 0, 0)) }
 @export("blc_splice") pub fn c_splice(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(cancellable(275, a0, a1, a2, a3, a4, a5)) }
 @export("blc_tee") pub fn c_tee(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(cancellable(276, a0, a1, a2, a3, 0, 0)) }
 @export("blc_vmsplice") pub fn c_vmsplice(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(cancellable(278, a0, a1, a2, a3, 0, 0)) }

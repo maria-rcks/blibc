@@ -41,40 +41,63 @@ namespace libc;
     let _ = unit
     if need > 1024 { c_free(room) }
 }
-@overflow(wrap) fn merge(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
-    if n <= 6 {
-        let i: u64 = 1
-        while i < n {
-            let j = i
-            move_one(room, p + i * size, size)
-            while j > 0 {
-                let prev = p + (j - 1) * size
-                if (if far { ask(f, Raw.ld64(prev), Raw.ld64(room), arg) } else { ask(f, prev, room, arg) }) <= 0 { break }
-                move_one(p + j * size, prev, size)
-                j -= 1
-            }
-            if j != i { move_one(p + j * size, room, size) }
-            i += 1
-        }
-        return
-    }
+@inline(always) @overflow(wrap) fn in_order(a: u64, b: u64, far: bool, f: u64, arg: u64) -> bool needs { Raw } { (if far { ask(f, Raw.ld64(a), Raw.ld64(b), arg) } else { ask(f, a, b, arg) }) <= 0 }
+/// `a` or `b`. The processor can't guess which side of a merge comes next, so nothing here may branch.
+@inline(always) @overflow(wrap) fn either(yes: bool, a: u64, b: u64) -> u64 { let m = 0 - (if yes { 1u64 } else { 0 }); (a & m) | (b & (m ^ std.u64.MAX)) }
+@inline(always) @overflow(wrap) fn sort_three(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    if n == 1 { return }
+    // two: read both, write both
+    let t = in_order(p, p + size, far, f, arg)
+    move_one(room, either(t, p, p + size), size)
+    move_one(room + size, either(t, p + size, p), size)
+    move_one(p, room, size)
+    move_one(p + size, room + size, size)
+    if n == 2 { return }
+    if in_order(p + size, p + size * 2, far, f, arg) { return }
+    move_one(room, p + size * 2, size)
+    move_one(p + size * 2, p + size, size)
+    if in_order(p, room, far, f, arg) { move_one(p + size, room, size); return }
+    move_one(p + size, p, size)
+    move_one(p, room, size)
+}
+@inline(always) @overflow(wrap) fn merge_halves(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
     let h = n / 2
-    merge(p, h, size, room, far, f, arg)
-    merge(p + h * size, n - h, size, room, far, f, arg)
-    // in order already: nothing to merge
-    let l = p + (h - 1) * size
     let r = p + h * size
-    if (if far { ask(f, Raw.ld64(l), Raw.ld64(r), arg) } else { ask(f, l, r, arg) }) <= 0 { return }
+    // in order already: nothing to merge
+    if in_order(r - size, r, far, f, arg) { return }
     let _ = copy(room, p, h * size)
     let a = room
     let ae = room + h * size
     let be = p + n * size
     let o = p
     while a < ae && r < be {
-        if (if far { ask(f, Raw.ld64(a), Raw.ld64(r), arg) } else { ask(f, a, r, arg) }) <= 0 { move_one(o, a, size); a += size } else { move_one(o, r, size); r += size }
+        let left = in_order(a, r, far, f, arg)
+        move_one(o, either(left, a, r), size)
+        a += either(left, size, 0)
+        r += either(left, 0, size)
         o += size
     }
     if a < ae { let _ = copy(o, a, ae - a) }
+}
+@overflow(wrap) fn merge_4(p: u64, n: u64, room: u64, f: u64, arg: u64) needs { Raw } {
+    if n <= 3 { sort_three(p, n, 4, room, false, f, arg); return }
+    merge_4(p, n / 2, room, f, arg)
+    merge_4(p + n / 2 * 4, n - n / 2, room, f, arg)
+    merge_halves(p, n, 4, room, false, f, arg)
+}
+@overflow(wrap) fn merge_8(p: u64, n: u64, room: u64, f: u64, arg: u64) needs { Raw } {
+    if n <= 3 { sort_three(p, n, 8, room, false, f, arg); return }
+    merge_8(p, n / 2, room, f, arg)
+    merge_8(p + n / 2 * 8, n - n / 2, room, f, arg)
+    merge_halves(p, n, 8, room, false, f, arg)
+}
+@overflow(wrap) fn merge(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    if !far && size == 4 { merge_4(p, n, room, f, arg); return }
+    if !far && size == 8 { merge_8(p, n, room, f, arg); return }
+    if n <= 3 { sort_three(p, n, size, room, far, f, arg); return }
+    merge(p, n / 2, size, room, far, f, arg)
+    merge(p + n / 2 * size, n - n / 2, size, room, far, f, arg)
+    merge_halves(p, n, size, room, far, f, arg)
 }
 @overflow(wrap) fn swap(a: u64, b: u64, size: u64) needs { Raw } {
     for i in 0..size { let t = Raw.ld8(a + i); Raw.st8(a + i, Raw.ld8(b + i)); Raw.st8(b + i, t) }

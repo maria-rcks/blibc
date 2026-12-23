@@ -388,3 +388,70 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
         if sub != 0 { s = read_time(s, sub, tm, w); if s == 0 { return 0 } }
     }
 }
+
+// --- where the program is, for messages about crashes. `backtrace` itself is in crt/backtrace.ll
+
+/// One line for each address. There is no table of names to look them up in, so the addresses are all.
+@overflow(wrap) fn address_text(at: u64, v: u64) -> u64 needs { Raw } {
+    let b: [u8; 24] = [0u8; 24]
+    let end = Raw.addr(mut b) + 24
+    let p = put_digits(end, v, 16, false)
+    let n = end - p
+    Raw.st8(at, 0x5b)
+    Raw.st8(at + 1, 0x30)
+    Raw.st8(at + 2, 0x78)
+    let _ = copy(at + 3, p, n)
+    Raw.st8(at + 3 + n, 0x5d)
+    n + 4
+}
+@export("blc_backtrace_symbols") @overflow(wrap) pub fn c_backtrace_symbols(list: u64, n: i32) -> u64 needs { Raw } {
+    if n < 0 { return 0 }
+    let m = n.to_u64()
+    let r = Raw.pub_malloc(m * 32 + 8)
+    if r == 0 { return 0 }
+    for i in 0..m {
+        let at = r + m * 8 + i * 24
+        Raw.st64(r + i * 8, at)
+        let k = address_text(at, Raw.ld64(list + i * 8))
+        Raw.st8(at + k, 0)
+    }
+    r
+}
+/// Calls nothing that could take memory: this runs in handlers of crashes.
+@export("blc_backtrace_symbols_fd") @overflow(wrap) pub fn c_backtrace_symbols_fd(list: u64, n: i32, fd: u64) needs { Raw } {
+    let b: [u8; 32] = [0u8; 32]
+    let at = Raw.addr(mut b)
+    let i: i32 = 0
+    while i < n {
+        let k = address_text(at, Raw.ld64(list + i.to_u64() * 8))
+        Raw.st8(at + k, 10)
+        let _ = Raw.sys3(1, fd, at, k + 1)
+        i += 1
+    }
+}
+/// Which file and name an address belongs to: never known in a program without a loader, and 0 says so.
+@export("blc_dladdr") pub fn c_dladdr(at: u64, info: u64) -> i32 needs { Raw } { 0 }
+/// Where the tables for unwinding are, for libgcc: `struct dl_find_object` of <dlfcn.h>. A program
+/// without a loader is one object.
+@export("blc__dl_find_object") @overflow(wrap) pub fn c_dl_find_object(at: u64, out: u64) -> i32 needs { Raw } {
+    let ph = c_getauxval(3)
+    let n = c_getauxval(5)
+    let bias: u64 = 0
+    let low: u64 = std.u64.MAX
+    let high: u64 = 0
+    let table: u64 = 0
+    for i in 0..n {
+        let p = ph + i * 56
+        let kind = Raw.ld32(p)
+        let v = Raw.ld64(p + 16)
+        if kind == 2 && Raw.array(10) != 0 { bias = Raw.array(10) - v }
+        if kind == 1 { if v < low { low = v }; if v + Raw.ld64(p + 40) > high { high = v + Raw.ld64(p + 40) } }
+        if kind == 0x6474e550 { table = v }
+    }
+    if table == 0 || at < low + bias || at >= high + bias { return -1 }
+    let _ = fill(out, 0, 96)
+    Raw.st64(out + 8, low + bias)
+    Raw.st64(out + 16, high + bias)
+    Raw.st64(out + 32, table + bias)
+    0
+}
