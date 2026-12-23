@@ -19,7 +19,7 @@ for (a, e, n), (b, _, m) in zip(spans, spans[1:]):
     if e > b: print(f'{n} ({a} to {e}) runs into {m} ({b})'); bad = 1
 heap = (pathlib.Path(__file__).parent.parent / 'src/malloc.blood').read_text()
 # the thread's block: each part's size
-thread = dict(T_BINS=52 * 8, T_BIG=24 * 8, T_BIG_BYTES=8, T_LOCALE=8, T_H_ERRNO=8, T_DLERROR=16, T_TOP=104, T_LIMIT=104, T_STACKS=16 * 512 + 12 * 256 + 24 * 64, T_KEYS=512, T_MORE_KEYS=8, T_ROBUST=24)
+thread = dict(T_BINS=52 * 8, T_BIG=24 * 8, T_BIG_BYTES=8, T_BIG_SEEN=96, T_LOCALE=8, T_H_ERRNO=8, T_DLERROR=16, T_TOP=104, T_LIMIT=104, T_STACKS=16 * 512 + 12 * 256 + 24 * 64, T_KEYS=512, T_MORE_KEYS=8, T_ROBUST=24)
 place = {n: int(v, 0) for n, v in re.findall(r'const (T_[A-Z_]+): u64 = (0x[0-9a-f]+)', text)}
 order = sorted((v, n) for n, v in place.items())
 for (a, n), (b, m) in zip(order, order[1:]):

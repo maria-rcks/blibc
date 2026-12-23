@@ -66,6 +66,7 @@ priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
 priv const BIG_CLASSES: u64 = 24
 priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
+priv const BIG_TURN: u32 = 16      // so often it looks at the clock, and each quarter second at what it didn't need
 
 /// Steps of 16 bytes up to 128, then four for each doubling, and above 1 KiB eight: there, a step is memory
 /// that programs feel.
@@ -652,7 +653,14 @@ priv const REGION_MAX: u64 = 1024
             size = ((((c & 3) + 5) << (top - 2)) + 4095) & 0xfffffffffffff000
             let b = tp + T_BIG + c * 8
             m = Raw.ld64(b)
-            if m != 0 { Raw.st64(b, Raw.ld64(m + S_NEXT)); Raw.st64(tp + T_BIG_BYTES, Raw.ld64(tp + T_BIG_BYTES) - size) }
+            if m != 0 {
+                Raw.st64(b, Raw.ld64(m + S_NEXT))
+                Raw.st64(tp + T_BIG_BYTES, Raw.ld64(tp + T_BIG_BYTES) - size)
+                let seen = tp + T_BIG_SEEN + c * 4
+                let left = Raw.ld16(seen) - 1
+                Raw.st16(seen, left)
+                if left < Raw.ld16(seen + 2) { Raw.st16(seen + 2, left) }
+            }
         }
         if m == 0 && size > BIG_CLASSED && Raw.ald64(g + M_BIG) != 0 {
             // one that another thread freed, if it isn't much too big
@@ -799,12 +807,45 @@ priv const REGION_MAX: u64 = 1024
                 Raw.st64(h + S_NEXT, Raw.ld64(tp + T_BIG + c * 8))
                 Raw.st64(tp + T_BIG + c * 8, h)
                 Raw.st64(tp + T_BIG_BYTES, mine)
+                let seen = tp + T_BIG_SEEN + c * 4
+                Raw.st16(seen, Raw.ld16(seen) + 1)
+                let turn = Raw.ld32(tp + T_BIG_TURN) + 1
+                Raw.st32(tp + T_BIG_TURN, turn)
+                if turn == BIG_TURN { big_unused(tp) }
                 return
             }
         }
         if size > BIG_CLASSED && big_share(h, size) { return }
     }
     big_drop(h, m, size)
+}
+/// Some of the kept blocks lay there for a quarter second at least, while this thread took and freed others. Half of
+/// those go back, where every size and every thread finds them. The lists' ends are the ones that waited longest.
+@inline(never) @overflow(wrap) fn big_unused(tp: u64) needs { Raw } {
+    Raw.st32(tp + T_BIG_TURN, 0)
+    let t = quarter_seconds()
+    if t == Raw.ld32(tp + T_BIG_TIME) { return }
+    Raw.st32(tp + T_BIG_TIME, t)
+    for c in 0..BIG_CLASSES {
+        let seen = tp + T_BIG_SEEN + c * 4
+        let have = Raw.ld16(seen).to_u64()
+        let go = (Raw.ld16(seen + 2).to_u64() + 1) / 2
+        have -= go
+        Raw.st16(seen, have.to_u16())
+        Raw.st16(seen + 2, have.to_u16())
+        if go == 0 { continue }
+        let at = tp + T_BIG + c * 8
+        for _ in 0..have { at = Raw.ld64(at) + S_NEXT }
+        let h = Raw.ld64(at)
+        Raw.st64(at, 0)
+        while h != 0 {
+            let next = Raw.ld64(h + S_NEXT)
+            let size = Raw.ld64(h + S_MAP_SIZE)
+            Raw.st64(tp + T_BIG_BYTES, Raw.ld64(tp + T_BIG_BYTES) - size)
+            big_drop(h, Raw.ld64(h + S_MAP), size)
+            h = next
+        }
+    }
 }
 @overflow(wrap) fn big_drop(h: u64, m: u64, size: u64) needs { Raw } {
     let r = Raw.ld64(h + S_REGION)
@@ -835,6 +876,7 @@ priv const REGION_MAX: u64 = 1024
             big_drop(h, h & (0 - SLAB), Raw.ld64(h + S_MAP_SIZE))
         }
     }
+    let _ = fill(tp + T_BIG_SEEN, 0, T_BIG_TURN + 4 - T_BIG_SEEN)
     Raw.st64(tp + T_BIG_BYTES, 0)
 }
 
