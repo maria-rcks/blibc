@@ -736,11 +736,16 @@ define i64 @blp_cpz64_v4(i64 %d, i64 %s) #0 {
   %r = call i64 asm sideeffect "vmovdqu64 ($2), %zmm16; vptestnmb %zmm16, %zmm16, %k1; kmovq %k1, $0; blsmskq $0, %rax; kmovq %rax, %k2; vmovdqu8 %zmm16, ($1) {%k2}", "=&r,r,r,~{rax},~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %d, i64 %s)
   ret i64 %r
 }
-; the same first looks with AVX2, for functions that every processor has and that have asked v3(): one block of machine code each, that
+; the first look of a comparison takes 32 bytes: with 64, one of the two would nearly always be across two cache lines
+define i64 @blp_nez32_v4(i64 %p, i64 %q) #0 {
+  %r = call i64 asm sideeffect "vmovdqu64 ($1), %ymm16; vptestmb %ymm16, %ymm16, %k1; vpcmpeqb ($2), %ymm16, %k2 {%k1}; kmovd %k2, ${0:k}; incl ${0:k}", "=r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
+  ret i64 %r
+}
+; first looks with AVX2, for functions that every processor has and that have asked v3(): one block of machine code each, that
 ; leaves the upper halves of the registers clear
-define i32 @blp_eq32_if_v3(i64 %p, i32 %c) #0 {
-  %r = call i32 asm sideeffect "vmovd $2, %xmm0; vpbroadcastb %xmm0, %ymm0; vpcmpeqb ($1), %ymm0, %ymm0; vpmovmskb %ymm0, $0; vzeroupper", "=r,r,r,~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{flags}"(i64 %p, i32 %c)
-  ret i32 %r
+define i64 @blp_eq64_if_v3(i64 %p, i32 %c) #0 {
+  %r = call i64 asm sideeffect "vmovd $2, %xmm0; vpbroadcastb %xmm0, %ymm0; vpcmpeqb 32($1), %ymm0, %ymm1; vpcmpeqb ($1), %ymm0, %ymm0; vpmovmskb %ymm1, %eax; vpmovmskb %ymm0, ${0:k}; vzeroupper; shlq $$32, %rax; orq %rax, $0", "=&r,r,r,~{rax},~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{flags}"(i64 %p, i32 %c)
+  ret i64 %r
 }
 define i32 @blp_zero32_if_v3(i64 %p) #0 {
   %r = call i32 asm sideeffect "vpxor %xmm0, %xmm0, %xmm0; vpcmpeqb ($1), %ymm0, %ymm0; vpmovmskb %ymm0, $0; vzeroupper", "=r,r,~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{flags}"(i64 %p)
