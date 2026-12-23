@@ -10,8 +10,8 @@ define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64)
 @blc_first = internal global [4096 x i8] zeroinitializer, align 64
 define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }
 
-; the first two slabs of the heap, wherever the 64 KiB boundary falls
-@blc_heap = internal global [196608 x i8] zeroinitializer, align 4096
+; the first seven slabs of the heap, wherever the 64 KiB boundary falls. Untouched, they cost nothing
+@blc_heap = internal global [524288 x i8] zeroinitializer, align 4096
 define i64 @blp_first_heap() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_heap to i64) }
 
 @blc_environ = internal global ptr null, align 8

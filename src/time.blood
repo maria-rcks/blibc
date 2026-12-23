@@ -18,21 +18,43 @@ namespace libc;
         dyn += bias
         let names: u64 = 0
         let syms: u64 = 0
+        let names_size: u64 = 0
+        let count: u64 = 0
+        let gnu: u64 = 0
         while dyn != bias && Raw.ld64(dyn) != 0 {
-            if Raw.ld64(dyn) == 5 { names = Raw.ld64(dyn + 8) + bias }
-            if Raw.ld64(dyn) == 6 { syms = Raw.ld64(dyn + 8) + bias }
+            let v = Raw.ld64(dyn + 8)
+            match Raw.ld64(dyn) {
+                4 => { count = Raw.ld32(v + bias + 4).to_u64() },
+                5 => { names = v + bias },
+                6 => { syms = v + bias },
+                10 => { names_size = v },
+                0x6ffffef5 => { gnu = v + bias },
+                _ => {},
+            }
             dyn += 16
         }
-        // the names follow the symbols in every kernel so far; if they don't, the system call serves
-        if syms != 0 && names > syms && names - syms < 4096 {
-            for i in 0..(names - syms) / 24 {
+        if count == 0 && gnu != 0 { count = gnu_count(gnu) }
+        if syms != 0 && names != 0 {
+            for i in 0..count {
                 let s = syms + i * 24
-                if Raw.ld16(s + 6) != 0 && compare_text(names + Raw.ld32(s).to_u64(), Raw.at("__vdso_clock_gettime\0"), 64) == 0 { at = Raw.ld64(s + 8) + bias }
+                let name = Raw.ld32(s).to_u64()
+                if Raw.ld16(s + 6) != 0 && name + 21 <= names_size && compare(names + name, Raw.at("__vdso_clock_gettime\0"), 21) == 0 { at = Raw.ld64(s + 8) + bias }
             }
         }
     }
     Raw.st64(g + G_VDSO_CLOCK, at)
     Raw.ast64(g + G_CLOCK_READY, 1)
+}
+/// How many symbols a GNU hash table covers: it says so only through the end of its last chain.
+@overflow(wrap) fn gnu_count(h: u64) -> u64 needs { Raw } {
+    let n = Raw.ld32(h).to_u64()
+    let first = Raw.ld32(h + 4).to_u64()
+    let buckets = h + 16 + Raw.ld32(h + 8).to_u64() * 8
+    let last: u64 = 0
+    for i in 0..n { let b = Raw.ld32(buckets + i * 4).to_u64(); if b > last { last = b } }
+    if last < first { return first }
+    while (Raw.ld32(buckets + n * 4 + (last - first) * 4) & 1) == 0 { last += 1 }
+    last + 1
 }
 @overflow(wrap) pub fn clock(id: u64, ts: u64) -> i64 needs { Raw } {
     let g = Raw.g()

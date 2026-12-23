@@ -24,6 +24,7 @@ priv const S_FRESH: u64 = 44       // u32: blocks never used, at the end
 priv const S_NEXT: u64 = 48
 priv const S_PREV: u64 = 56
 priv const S_FLAGS: u64 = 64       // u32: 1 = a block may have been handed out from its middle, 2 = memory still zero
+priv const S_INVERSE: u64 = 68     // u32: 2^32 divided by the size, rounded up, to divide by it with a multiplication
 priv const S_END: u64 = 72         // where the next fresh block starts
 priv const S_MAP: u64 = 80         // a big block: where its mapping starts, and its length
 priv const S_MAP_SIZE: u64 = 88
@@ -39,6 +40,7 @@ priv const M_HINT: u64 = 4136
 priv const M_BIG: u64 = 4144       // bytes kept in the 32 entries below
 priv const M_ORPHANS: u64 = 4160   // for each class, slabs whose thread has ended
 priv const M_KEPT: u64 = 4480      // 32 freed mappings
+priv const FIRST_SLABS: u64 = 7
 priv const POOL_MAX: u64 = 64
 priv const BIG_MAX: u64 = 67108864
 
@@ -65,11 +67,14 @@ priv const BIG_MAX: u64 = 67108864
     let g = Raw.g()
     // ask for the place below the last one: it is aligned already, and usually free
     let hint = Raw.ald64(g + M_HINT)
-    let r = Raw.sys6(9, hint, size, 3, 0x22, std.u64.MAX, 0)
-    if r < 0 && r > -4096 { return 0 }
+    let r: i64 = 0
+    if hint != 0 {
+        r = Raw.sys6(9, hint, size, 3, 0x22, std.u64.MAX, 0)
+        if r < 0 && r > -4096 { return 0 }
+        if (r.to_u64() & (SLAB - 1)) != 0 { let _ = Raw.sys2(11, r.to_u64(), size); hint = 0 }
+    }
     let at = r.to_u64()
-    if (at & (SLAB - 1)) != 0 {
-        let _ = Raw.sys2(11, at, size)
+    if hint == 0 {
         r = Raw.sys6(9, 0, size + SLAB, 3, 0x22, std.u64.MAX, 0)
         if r < 0 && r > -4096 { return 0 }
         let low = r.to_u64()
@@ -92,13 +97,15 @@ priv const BIG_MAX: u64 = 67108864
     }
     let a = Raw.ld64(g + M_AREA)
     if a == 0 {
-        // the first two are part of the program, so a small program asks the kernel for nothing
+        // the first seven are part of the program, so a small one asks the kernel for nothing
         a = (Raw.first_heap() + SLAB - 1) & (0 - SLAB)
-        Raw.st64(g + M_AREA_END, a + 2 * SLAB)
+        Raw.st64(g + M_AREA_END, a + FIRST_SLABS * SLAB)
     }
     if a >= Raw.ld64(g + M_AREA_END) {
-        a = map(16 * SLAB)
-        if a == 0 { return (0, false) }
+        // one slab more than needed is cheaper than cutting the mapping to its boundary
+        let r = Raw.sys6(9, 0, 17 * SLAB, 3, 0x22, std.u64.MAX, 0)
+        if r < 0 && r > -4096 { return (0, false) }
+        a = (r.to_u64() + SLAB - 1) & (0 - SLAB)
         Raw.st64(g + M_AREA_END, a + 16 * SLAB)
     }
     Raw.st64(g + M_AREA, a + SLAB)
@@ -109,7 +116,7 @@ priv const BIG_MAX: u64 = 67108864
     Raw.st64(s + S_MAGIC, 0)
     lock(g + M_LOCK)
     let n = Raw.ld64(g + M_POOLED)
-    let keep = n < POOL_MAX || (s >= Raw.first_heap() && s < Raw.first_heap() + 3 * SLAB)
+    let keep = n < POOL_MAX || (s >= Raw.first_heap() && s < Raw.first_heap() + (FIRST_SLABS + 1) * SLAB)
     if keep {
         Raw.st64(s + S_NEXT, Raw.ld64(g + M_POOL))
         Raw.st64(g + M_POOL, s)
@@ -217,6 +224,7 @@ priv const BIG_MAX: u64 = 67108864
     Raw.st32(n + S_USED, 0)
     Raw.st32(n + S_FRESH, ((SLAB - HEAD) / size).to_u32())
     Raw.st32(n + S_FLAGS, if zero { 2 } else { 0 })
+    Raw.st32(n + S_INVERSE, (0x100000000 / size + 1).to_u32())
     Raw.st64(n + S_END, n + HEAD)
     Raw.st64(n + S_MAGIC, mark(n))
     Raw.ast64(n + S_OWNER, tp)
@@ -306,11 +314,8 @@ priv const BIG_MAX: u64 = 67108864
     let s = head_of(at)
     if (at & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { die("free(): invalid pointer\n") }
     if Raw.ld32(s + S_SIZE) == 0 { big_free(s); return }
-    let p = at
-    if (Raw.ld32(s + S_FLAGS) & 1) != 0 {
-        let size = Raw.ld32(s + S_SIZE).to_u64()
-        p = s + HEAD + (at - s - HEAD) / size * size
-    }
+    let p = s + HEAD + (((at - s - HEAD) * Raw.ld32(s + S_INVERSE).to_u64()) >> 32) * Raw.ld32(s + S_SIZE).to_u64()
+    if p != at && (Raw.ld32(s + S_FLAGS) & 1) == 0 { die("free(): invalid pointer\n") }
     check_free(p)
     let tp = Raw.tp()
     if Raw.ld64(s + S_OWNER) == tp {
@@ -453,7 +458,7 @@ priv const BIG_MAX: u64 = 67108864
     let s = Raw.ld64(g + M_POOL)
     while s != 0 {
         let next = Raw.ld64(s + S_NEXT)
-        if s >= low && s < low + 3 * SLAB { Raw.st64(s + S_NEXT, keep); keep = s; kept += 1 } else { let _ = Raw.sys2(11, s, SLAB); did = 1 }
+        if s >= low && s < low + (FIRST_SLABS + 1) * SLAB { Raw.st64(s + S_NEXT, keep); keep = s; kept += 1 } else { let _ = Raw.sys2(11, s, SLAB); did = 1 }
         s = next
     }
     Raw.st64(g + M_POOL, keep)
