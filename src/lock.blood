@@ -178,6 +178,10 @@ priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use aga
 }
 @overflow(wrap) fn mutex_give(m: u64) -> i32 needs { Raw } {
     let kind = Raw.ld32(m + 16)
+    if (kind & 0x7f) == 0 {
+        if Raw.xchg32(m, 0) == 2 { wake(m, 1, kind & K_SHARED) }
+        return 0
+    }
     let shared = if (kind & (K_ROBUST | K_INHERIT)) == K_ROBUST { 1 } else { kind & K_SHARED }
     let t = kind & K_TYPE
     let owned = (kind & (K_ROBUST | K_INHERIT)) != 0
