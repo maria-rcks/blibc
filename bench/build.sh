@@ -23,7 +23,7 @@ echo 'int write(int, const void *, unsigned long); int main(void) { write(1, "he
 int main(int c, char **v) { char *volatile p = malloc(100); snprintf(p, 100, "%s, %d words, %.2f", "hello", c, c * 1.5); puts(p); free(p); return 0; }' >"$B/print.c"
 printf '.globl _start\n_start: mov $231, %%eax\nxor %%edi, %%edi\nsyscall\n' >"$B/none.s"; gcc -c "$B/none.s" -o "$B/none.o"; ld.lld -static -o "$B/bin/none" "$B/none.o"
 cc func "-O2 -fno-builtin" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc idle "-O2 -fno-builtin" bench/idle.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
-gcc -O1 -w -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o"
+gcc -O1 -w -DMODE=4 -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o"
 each func $LIBS llvm; each alloc $HEAPS; each idle $HEAPS; each hello $LIBS; each print $LIBS llvm
 for p in hello print; do gcc -o "$B/bin/$p.glibc-dynamic" "$B/o/$p/$p.c.o" -L"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-rpath,"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-dynamic-linker,"$O/deb/libc6/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"; ld.lld --dynamic-linker "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" -o "$B/bin/$p.musl-dynamic" "$M/crt1.o" "$M/crti.o" "$B/om/$p/$p.c.o" "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" "$M/crtn.o"; done
 # the allocator programs of mimalloc-bench that are C

@@ -448,6 +448,12 @@ fn copy_v4(to: u64, s: u64, n: u64) -> u64 needs { Raw } {
         let x = Raw.ldv16(s + n - 48)
         if n > 128 {
             if n >= 256 && v3_after_all() { return copy_v3(d, s, n) }
+            if n >= 2048 && (Raw.ld64(Raw.g()) & CPU_ERMS) != 0 && d - s >= n && s - d >= n {
+                Raw.stv16(d, a)
+                let i = 16 - (d & 15)
+                Raw.movsb(d + i, s + i, n - i)
+                return d
+            }
             if d - s >= n {
                 let i = 16 - (d & 15)
                 while i + 64 < n { Raw.cp64(d + i, s + i); i += 64 }
@@ -532,6 +538,7 @@ fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
     Raw.set16(d + n - 48, c)
     if n <= 128 { return d }
     if n >= 256 && v3_after_all() { return fill_v3(d, c, n) }
+    if n >= 2048 && (Raw.ld64(Raw.g()) & CPU_ERMS) != 0 { Raw.stosb(d + 16, c, n - 16); return d }
     let p = (d + 64) & 0xfffffffffffffff0
     let end = d + n - 64
     while p < end {
@@ -690,6 +697,9 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
         let z = Raw.ne64_v4(a + n - 64, b + n - 64)
         if (m | z) == 0 { return 0 }
         return if m != 0 { differ_64(a, b, 0, m) } else { differ_64(a, b, n - 64, z) }
+    }
+    if n <= 256 {
+        if (Raw.ne64_v4(a, b) | Raw.ne64_v4(a + 64, b + 64) | Raw.ne64_v4(a + n - 128, b + n - 128) | Raw.ne64_v4(a + n - 64, b + n - 64)) == 0 { return 0 }
     }
     let i: u64 = 0
     let m = Raw.ne64_v4(a, b)
@@ -962,9 +972,9 @@ fn strncmp_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } els
 @overflow(wrap) pub fn search(hay: u64, n: u64, needle: u64, m: u64) -> u64 needs { Raw } {
     if m == 0 { return hay }
     if m > n { return 0 }
-    if m > 1 && v3() {
+    if m > 1 {
         // most searches end here, and what is left of the others goes on below
-        let (at, done) = search_v3(hay, n, needle, m)
+        let (at, done) = if v3() { search_v3(hay, n, needle, m) } else { search_v1(hay, n, needle, m) }
         if done { return at }
         return search_slow(at, n - (at - hay), needle, m)
     }
@@ -990,6 +1000,28 @@ fn strncmp_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } els
             k = k & (k - 1)
         }
         p += 32
+    }
+    (0, true)
+}
+/// The same with 16.
+@overflow(wrap) fn search_v1(hay: u64, n: u64, needle: u64, m: u64) -> (u64, bool) needs { Raw } {
+    let a = Raw.ld8(needle)
+    let z = Raw.ld8(needle + m - 1)
+    let p = hay
+    let last = hay + n - m
+    let misses: u64 = 0
+    while p <= last {
+        // the last few places are looked at together with some that were already
+        if p + 15 > last { if last - hay < 15 { return (p, false) }; p = last - 15 }
+        let k = Raw.eq16(p, a) & Raw.eq16(p + m - 1, z)
+        while k != 0 {
+            let at = p + std.u32.trailing_zeros(k).to_u64()
+            if compare(at, needle, m) == 0 { return (at, true) }
+            misses += 1
+            if misses > 64 + ((p - hay) >> 4) { return (at + 1, false) }
+            k = k & (k - 1)
+        }
+        p += 16
     }
     (0, true)
 }
