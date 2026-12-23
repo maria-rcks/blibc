@@ -1,0 +1,401 @@
+/// The error function, the gamma function and the Bessel functions. The rational approximations are those of
+/// FreeBSD's msun, by way of musl: see THIRD-PARTY.md. erfc is put together from them in two parts, and gamma is
+/// Stirling's series in two parts, so that they stay within one unit where the originals lose up to 6.
+namespace libc;
+
+// --- the error function
+
+priv const ERX: f64 = 0.8450629115104675
+/// (c0 + z (c1 + z p)) / (1 + z q) as a pair: only the first terms are worth the trouble.
+@inline(always) fn erf_ratio(z: f64, zl: f64, c0: f64, c1: f64, p: f64, q: f64) -> (f64, f64) needs { Raw } {
+    let (m, ml) = two_sum(c1, z * p)
+    let (n, nl) = pair_mul(z, zl, m, ml)
+    let (u, ul) = pair_add(n, nl, c0, 0.0)
+    let (v, vl) = quick_sum(1.0, z * q)
+    pair_div(u, ul, v, vl)
+}
+/// erf(x) / x - 1 for z = x^2 up to 0.84375^2.
+@inline(always) fn erf_near(z: f64, zl: f64) -> (f64, f64) needs { Raw } { erf_ratio(z, zl, 0.12837916709551256, -0.3250421072470015, -0.02848174957559851 + z * (-0.005770270296489442 + z * -2.3763016656650163e-05), 0.39791722395915535 + z * (0.0650222499887673 + z * (0.005081306281875766 + z * (0.00013249473800432164 + z * -3.960228278775368e-06)))) }
+/// erf(1 + s) - ERX for s from -0.15625 to 0.25.
+@inline(always) fn erf_middle(s: f64) -> (f64, f64) needs { Raw } { erf_ratio(s, 0.0, -0.0023621185607526594, 0.41485611868374833, -0.3722078760357013 + s * (0.31834661990116175 + s * (-0.11089469428239668 + s * (0.035478304325618236 + s * -0.002166375594868791))), 0.10642088040084423 + s * (0.540397917702171 + s * (0.07182865441419627 + s * (0.12617121980876164 + s * (0.01363708391202905 + s * 0.011984499846799107))))) }
+/// x + x y in two parts, with y from erf_near.
+@inline(always) fn erf_small(x: f64) -> (f64, f64) needs { Raw } { let (z, zl) = two_mul(x, x); let (y, yl) = erf_near(z, zl); let (p, e) = pair_mul(x, 0.0, y, yl); pair_add(x, 0.0, p, e) }
+/// erfc for x from 1.25 to 28, as a pair times 2^k: e^(-x^2 - 0.5625 + r) / x.
+@inline(always) fn erfc_far(x: f64) -> (f64, f64, i64) needs { Raw } {
+    let (z, zl) = two_mul(x, x)
+    let s = 1.0 / z
+    let r: f64 = 0.0
+    if x < 2.857142857142857 {
+        r = (-0.009864944034847148 + s * (-0.6938585727071818 + s * (-10.558626225323291 + s * (-62.375332450326006 + s * (-162.39666946257347 + s * (-184.60509290671104 + s * (-81.2874355063066 + s * -9.814329344169145))))))) / (1.0 + s * (19.651271667439257 + s * (137.65775414351904 + s * (434.56587747522923 + s * (645.3872717332679 + s * (429.00814002756783 + s * (108.63500554177944 + s * (6.570249770319282 + s * -0.0604244152148581))))))))
+    } else {
+        r = (-0.0098649429247001 + s * (-0.799283237680523 + s * (-17.757954917754752 + s * (-160.63638485582192 + s * (-637.5664433683896 + s * (-1025.0951316110772 + s * -483.5191916086514)))))) / (1.0 + s * (30.33806074348246 + s * (325.7925129965739 + s * (1536.729586084437 + s * (3199.8582195085955 + s * (2553.0504064331644 + s * (474.52854120695537 + s * -22.44095244658582)))))))
+    }
+    let (e, el) = two_sum(0.0 - z, -0.5625)
+    let (f, fl) = two_sum(e, r)
+    let (a, b, k) = pair_exp(f, fl + el - zl)
+    let (h, l) = pair_div(a, b, x, 0.0)
+    (h, l, k)
+}
+@export("blc_erf") pub fn c_erf(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { -1.0 } else { 1.0 } }
+    if a < 0.84375 {
+        if size_bits(x) < 0x3e30000000000000 { return tiny_times(x, 1.1283791670955126, 1.533545961316588e-17) }
+        let (h, l) = erf_small(x)
+        return h + l
+    }
+    let r: f64 = 0.0
+    if a < 1.25 { let (h, l) = erf_middle(a - 1.0); r = ERX + h + l }
+    else if a < 6.0 { let (h, l, k) = erfc_far(a); let p = real(((k + 1023).to_u64()) << 52); r = 1.0 - (h + l) * p }
+    else { r = Raw.hide(1.0) - real(0x10000000000000) }
+    if x < 0.0 { 0.0 - r } else { r }
+}
+@export("blc_erfc") pub fn c_erfc(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { 2.0 } else { 0.0 } }
+    if a < 0.84375 {
+        if size_bits(x) < 0x3c70000000000000 { return 1.0 - x }
+        let (h, l) = erf_small(x)
+        let (s, t) = two_sum(1.0, 0.0 - h)
+        return s + (t - l)
+    }
+    if a < 1.25 {
+        let (h, l) = erf_middle(a - 1.0)
+        if x < 0.0 { return 1.0 + ERX + h + l }
+        let (s, t) = two_sum(1.0 - ERX, 0.0 - h)
+        return s + (t - l)
+    }
+    if x < 0.0 { if a >= 6.0 { return Raw.hide(2.0) - real(0x10000000000000) }; let (h, l, k) = erfc_far(a); return 2.0 - (h + l) * real(((k + 1023).to_u64()) << 52) }
+    if a >= 28.0 { return too_small(false) }
+    let (h, l, k) = erfc_far(a)
+    // the quotient may be under 1
+    pair_put(2.0 * h, 2.0 * l, k - 1)
+}
+
+// --- the gamma function
+
+/// sin(pi x) for x > 0, as a pair, by the distance to the nearest whole number.
+@inline(always) fn pair_sinpi(x: f64) -> (f64, f64) needs { Raw } {
+    let n = c_roundeven(x)
+    let d = x - n
+    let odd = 0.5 * n != c_trunc(0.5 * n)
+    let a = sized(d)
+    // near a half, the sine is a cosine
+    let (h, l) = if a <= 0.25 { let (p, e) = pair_mul(a, 0.0, PI, PI_LOW); pair_sin(p, e) } else { let (p, e) = pair_mul(0.5 - a, 0.0, PI, PI_LOW); pair_cos(p, e) }
+    if (d < 0.0) != odd { (0.0 - h, 0.0 - l) } else { (h, l) }
+}
+/// Sine and cosine up to pi/4 as pairs, with about 12 bits to spare.
+@inline(always) fn pair_sin(x: f64, xl: f64) -> (f64, f64) needs { Raw } {
+    let (z, zl) = pair_mul(x, xl, x, xl)
+    let r = z * (8.333333333333333e-3 + z * (-1.984126984126984e-4 + z * (2.7557319223985893e-6 + z * (-2.505210838544172e-8 + z * (1.6059043836821613e-10 + z * (-7.647163731819816e-13 + z * (2.8114572543455206e-15 - z * 8.22063524662433e-18)))))))
+    let (c, cl) = pair_add(-0.16666666666666666, -9.25185853854297e-18, r, 0.0)
+    let (t, tl) = pair_mul(z, zl, c, cl)
+    let (u, ul) = pair_mul(t, tl, x, xl)
+    pair_add(x, xl, u, ul)
+}
+@inline(always) fn pair_cos(x: f64, xl: f64) -> (f64, f64) needs { Raw } {
+    let (z, zl) = pair_mul(x, xl, x, xl)
+    let r = z * (-1.388888888888889e-3 + z * (2.48015873015873e-5 + z * (-2.755731922398589e-7 + z * (2.08767569878681e-9 + z * (-1.1470745597729725e-11 + z * (4.779477332387385e-14 + z * (-1.5619206968586225e-16 + z * 4.110317623312165e-19)))))))
+    let (c, cl) = pair_add(0.041666666666666664, 2.3129646346357427e-18, r, 0.0)
+    let (t, tl) = pair_mul(z, zl, c, cl)
+    let (u, ul) = pair_add(-0.5, 0.0, t, tl)
+    let (v, vl) = pair_mul(z, zl, u, ul)
+    pair_add(1.0, 0.0, v, vl)
+}
+/// Stirling's series for log(gamma(x)), x from 14 on: (x - 1/2) log x - x + log(2 pi)/2 + 1/(12x) - ...
+@inline(always) fn pair_stirling(x: f64, xl: f64) -> (f64, f64) needs { Raw } {
+    let (h, l) = pair_log(x, xl)
+    let (m, ml) = two_sum(x, -0.5)
+    let (a, al) = pair_mul(h, l, m, ml + xl)
+    let (b, bl) = pair_add(a, al, 0.0 - x, 0.0 - xl)
+    let (c, cl) = pair_add(b, bl, 0.9189385332046728, -3.878294158067242e-17)
+    let (r, rl) = pair_div(1.0, 0.0, x, xl)
+    let w = r * r
+    let s = r * w * (-2.777777777777778e-3 + w * (7.936507936507937e-4 + w * (-5.952380952380953e-4 + w * (8.417508417508417e-4 + w * (-1.9175269175269176e-3 + w * (6.41025641025641e-3 - w * 2.955065359477124e-2))))))
+    let (f, fl) = pair_mul(r, rl, 0.08333333333333333, 4.625929269271486e-18)
+    let (g, gl) = pair_add(c, cl, f, fl + s)
+    (g, gl)
+}
+/// x (x + 1) ... up to a number from 14 on, and that number.
+@inline(always) fn pair_climb(x: f64) -> (f64, f64, f64, f64) needs { Raw } {
+    let p: f64 = 1.0
+    let pl: f64 = 0.0
+    let t = x
+    let tl: f64 = 0.0
+    while t < 14.0 { let (a, b) = pair_mul(p, pl, t, tl); p = a; pl = b; let (c, d) = pair_add(t, tl, 1.0, 0.0); t = c; tl = d }
+    (p, pl, t, tl)
+}
+@export("blc_tgamma") @overflow(wrap) pub fn c_tgamma(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return if is_nan(x) { x + x } else if x < 0.0 { no_answer(x) } else { x } }
+    if size_bits(x) < 0x3c90000000000000 { if x == 0.0 { return pole(sign_bit(x) != 0) }; return grown(if size_bits(x) < 0x3b00000000000000 { 1.0 / x } else { 1.0 / x - 0.5772156649015329 }) }
+    let whole = c_floor(x) == x
+    if x < 0.0 && whole { return no_answer(real(INF)) }
+    if x > 171.62437695630272 { return too_big(false) }
+    if x < -184.0 { return too_small(0.5 * c_floor(x) != c_floor(0.5 * x)) }
+    if whole && x < 24.0 { let r: f64 = 1.0; let i: f64 = 2.0; while i < x { r = r * i; i = i + 1.0 }; return r }
+    if x > 0.0 {
+        let (p, pl, t, tl) = pair_climb(a)
+        let (g, gl) = pair_stirling(t, tl)
+        let (h, l, k) = pair_exp(g, gl)
+        let (q, ql) = pair_div(h, l, p, pl)
+        return grown(scaled_up(q, ql, k))
+    }
+    // gamma(-a) = -pi / (a sin(pi a) gamma(a))
+    let (p, pl, t, tl) = pair_climb(a)
+    let (g, gl) = pair_stirling(t, tl)
+    let (h, l, k) = pair_exp(0.0 - g, 0.0 - gl)
+    let (s, sl) = pair_sinpi(a)
+    let (d, dl) = pair_mul(s, sl, a, 0.0)
+    let (n, nl) = pair_mul(p, pl, h, l)
+    let (m, ml) = pair_mul(n, nl, 0.0 - PI, 0.0 - PI_LOW)
+    let (q, ql) = pair_div(m, ml, d, dl)
+    if k > -900 { (q + ql) * real(((k + 1023).to_u64()) << 52) } else { pair_settle(q, ql, k) }
+}
+/// (a + b) * 2^k for a quotient that may be far from 1.
+@inline(always) @overflow(wrap) fn scaled_up(a: f64, b: f64, k: i64) -> f64 needs { Raw } { (a + b) * real((((k / 2) + 1023).to_u64()) << 52) * real((((k - k / 2) + 1023).to_u64()) << 52) }
+
+/// log|gamma(x)| for x from 0.7316 to 3, but for 1 and 2 themselves: msun's approximations about 1 and 2.
+@inline(always) fn lgamma_near(x: f64) -> f64 needs { Raw } {
+    let r: f64 = 0.0
+    let rl: f64 = 0.0
+    let y = x
+    let form: u32 = 2
+    if x > 2.0 {
+        y = x - 2.0
+        return y * (0.5 + (-0.07721566490153287 + y * (0.21498241596060885 + y * (0.325778796408931 + y * (0.14635047265246445 + y * (0.02664227030336386 + y * (0.0018402845140733772 + y * 3.194753265841009e-05)))))) / (1.0 + y * (1.3920053346762105 + y * (0.7219355475671381 + y * (0.17193386563280308 + y * (0.01864591917156529 + y * (0.0007779424963818936 + y * 7.326684307446256e-06)))))))
+    }
+    if x <= 0.9 {
+        let (h, l) = pair_log(x, 0.0)
+        r = 0.0 - h
+        rl = 0.0 - l
+        y = 1.0 - x
+        form = 0
+    } else if x >= 1.7316312789916992 { y = 2.0 - x; form = 0 } else if x >= 1.2316322326660156 { y = x - 1.4616321449683622; form = 1 } else { y = x - 1.0 }
+    if form == 0 {
+        let z = y * y
+        let p1 = 0.07721566490153287 + z * (0.06735230105312927 + z * (0.007385550860814029 + z * (0.0011927076318336207 + z * (0.00022086279071390839 + z * 2.5214456545125733e-05))))
+        let p2 = z * (0.3224670334241136 + z * (0.020580808432516733 + z * (0.0028905138367341563 + z * (0.0005100697921535113 + z * (0.00010801156724758394 + z * 4.4864094961891516e-05)))))
+        return r + (y * p1 + p2 - 0.5 * y + rl)
+    }
+    if form == 1 {
+        let z = y * y
+        let w = z * y
+        let p1 = 0.48383612272381005 + w * (-0.032788541075985965 + w * (0.006100538702462913 + w * (-0.0014034646998923284 + w * 0.00031563207090362595)))
+        let p2 = -0.1475877229945939 + w * (0.01797067508118204 + w * (-0.0036845201678113826 + w * (0.000881081882437654 + w * -0.00031275416837512086)))
+        let p3 = 0.06462494023913339 + w * (-0.010314224129834144 + w * (0.0022596478090061247 + w * (-0.0005385953053567405 + w * 0.0003355291926355191)))
+        let p = z * p1 - (-3.638676997039505e-18 - w * (p2 + y * p3))
+        return r + (-0.12148629053584961 + p + rl)
+    }
+    let p1 = y * (-0.07721566490153287 + y * (0.6328270640250934 + y * (1.4549225013723477 + y * (0.9777175279633727 + y * (0.22896372806469245 + y * 0.013381091853678766)))))
+    let p2 = 1.0 + y * (2.4559779371304113 + y * (2.128489763798934 + y * (0.7692851504566728 + y * (0.10422264559336913 + y * 0.003217092422824239))))
+    r + (-0.5 * y + p1 / p2 + rl)
+}
+/// log(gamma(x)) for x > 0 as a pair, good to about 60 bits after the point.
+@inline(always) fn pair_lgamma(x: f64) -> (f64, f64) needs { Raw } {
+    if x >= 14.0 { return pair_stirling(x, 0.0) }
+    let (p, pl, t, tl) = pair_climb(x)
+    let (g, gl) = pair_stirling(t, tl)
+    let (h, l) = pair_log(p, pl)
+    pair_add(g, gl, 0.0 - h, 0.0 - l)
+}
+/// The logarithm, and whether gamma is negative there.
+fn lgamma_signed(x: f64) -> (f64, bool) needs { Raw } {
+    let a = sized(x)
+    let neg = sign_bit(x) != 0
+    if size_bits(x) >= INF { return (x * x, false) }
+    if size_bits(x) < 0x3b90000000000000 { if x == 0.0 { return (pole(false), neg) }; let (h, l) = pair_log(a, 0.0); return (0.0 - (h + l), neg) }
+    if !neg {
+        if x == 1.0 || x == 2.0 { return (0.0, false) }
+        if x < 2.125 && x > 0.7316 { return (lgamma_near(x), false) }
+        if x >= 1e17 {
+            let (h, l) = pair_log(x, 0.0)
+            if x > 2.5563481638716906e305 { return (too_big(false), false) }
+            return (x * (h - 1.0) + x * l, false)
+        }
+        let (h, l) = pair_lgamma(x)
+        return (h + l, false)
+    }
+    if c_floor(x) == x { return (pole(false), true) }
+    // log(pi / |x sin(pi x)|) - log(gamma(-x))
+    let (s, sl) = pair_sinpi(a)
+    let (d, dl) = pair_mul(s, sl, a, 0.0)
+    if d < 0.0 { d = 0.0 - d; dl = 0.0 - dl }
+    let (q, ql) = pair_div(PI, PI_LOW, d, dl)
+    let (h, l) = pair_log(q, ql)
+    let (g, gl) = pair_lgamma(a)
+    let (r, rl) = pair_add(h, l, 0.0 - g, 0.0 - gl)
+    (r + rl, s > 0.0)
+}
+@inline(always) fn sign_of(neg: bool) -> u32 { if neg { 0xffffffff } else { 1 } }
+@export("blc_lgamma_r") pub fn c_lgamma_r(x: f64, sign: u64) -> f64 needs { Raw } { let (r, neg) = lgamma_signed(x); Raw.st32(sign, sign_of(neg)); r }
+@export("blc_lgamma") pub fn c_lgamma(x: f64) -> f64 needs { Raw } { let (r, neg) = lgamma_signed(x); Raw.st32(Raw.signgam(), sign_of(neg)); r }
+
+// --- Bessel functions
+
+priv const PER_ROOT_PI: f64 = 0.5641895835477563
+priv const TWO_PER_PI: f64 = 0.6366197723675814
+/// 1 + r/s and its companion for sizes from 2 on: tables of six and then five or six numbers for each of four ranges.
+@inline(always) @overflow(wrap) fn bessel_ratio(t0: u64, x: f64, first: f64, last: bool) -> f64 needs { Raw } {
+    let t = t0 + (if x >= 8.0 { 0 } else if x >= 4.5454521179199219 { 96 } else if x >= 2.8571414947509766 { 192 } else { 288 })
+    let z = 1.0 / (x * x)
+    let r = row(t, 0) + z * (row(t, 1) + z * (row(t, 2) + z * (row(t, 3) + z * (row(t, 4) + z * row(t, 5)))))
+    let e = if last { row(t, 10) + z * row(t, 11) } else { row(t, 10) }
+    let s = 1.0 + z * (row(t, 6) + z * (row(t, 7) + z * (row(t, 8) + z * (row(t, 9) + z * e))))
+    first + r / s
+}
+@overflow(wrap) fn bessel_far0(x: f64, second: bool) -> f64 needs { Raw } {
+    let (s, c0) = sin_cos(x)
+    let c = if second { 0.0 - c0 } else { c0 }
+    let cc = s + c
+    if x < real(0x7fe0000000000000) {
+        let ss = s - c
+        let z = 0.0 - c_cos(2.0 * x)
+        if s * c < 0.0 { cc = z / ss } else { ss = z / cc }
+        if x < real(0x4800000000000000) {
+            if second { ss = 0.0 - ss }
+            cc = bessel_ratio(Raw.m_bessel_p0(), x, 1.0, false) * cc - bessel_ratio(Raw.m_bessel_q0(), x, -0.125, true) / x * ss
+        }
+    }
+    PER_ROOT_PI * cc / std.f64.sqrt(x)
+}
+@overflow(wrap) fn bessel_far1(x: f64, second: bool, neg: bool) -> f64 needs { Raw } {
+    let (s0, c) = sin_cos(x)
+    let s = if second { 0.0 - s0 } else { s0 }
+    let cc = s - c
+    if x < real(0x7fe0000000000000) {
+        let ss = 0.0 - s - c
+        let z = c_cos(2.0 * x)
+        if s * c > 0.0 { cc = z / ss } else { ss = z / cc }
+        if x < real(0x4800000000000000) {
+            if second { ss = 0.0 - ss }
+            cc = bessel_ratio(Raw.m_bessel_p1(), x, 1.0, false) * cc - bessel_ratio(Raw.m_bessel_q1(), x, 0.375, true) / x * ss
+        }
+    }
+    PER_ROOT_PI * (if neg { 0.0 - cc } else { cc }) / std.f64.sqrt(x)
+}
+@export("blc_j0") pub fn c_j0(x0: f64) -> f64 needs { Raw } {
+    let x = sized(x0)
+    if size_bits(x) >= INF { return 1.0 / (x * x) }
+    if x >= 2.0 { return bessel_far0(x, false) }
+    if x >= 0.0001220703125 {
+        let z = x * x
+        let r = z * (0.015624999999999995 + z * (-0.00018997929423885472 + z * (1.8295404953270067e-06 + z * -4.618326885321032e-09)))
+        let s = 1.0 + z * (0.015619102946489001 + z * (0.00011692678466333745 + z * (5.135465502073181e-07 + z * 1.1661400333379e-09)))
+        return (1.0 + x / 2.0) * (1.0 - x / 2.0) + z * (r / s)
+    }
+    1.0 - (if x >= 2.938735877055719e-39 { 0.25 * x * x } else { x })
+}
+@export("blc_y0") pub fn c_y0(x: f64) -> f64 needs { Raw } {
+    if !(x > 0.0) { return if x == 0.0 { pole(true) } else { no_answer(x) } }
+    if size_bits(x) == INF { return 0.0 }
+    if x >= 2.0 { return bessel_far0(x, true) }
+    if x >= 7.450580596923828e-9 {
+        let z = x * x
+        let u = -0.07380429510868723 + z * (0.17666645250918112 + z * (-0.01381856719455969 + z * (0.00034745343209368365 + z * (-3.8140705372436416e-06 + z * (1.9559013703502292e-08 + z * -3.982051941321034e-11)))))
+        let v = 1.0 + z * (0.01273048348341237 + z * (7.600686273503533e-05 + z * (2.591508518404578e-07 + z * 4.4111031133267547e-10)))
+        return u / v + TWO_PER_PI * (c_j0(x) * c_log(x))
+    }
+    -0.07380429510868723 + TWO_PER_PI * c_log(x)
+}
+@export("blc_j1") pub fn c_j1(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return 1.0 / (x * x) }
+    if a >= 2.0 { return bessel_far1(a, false, x < 0.0) }
+    if a < 2.938735877055719e-39 { let r = 0.5 * x; if r != 0.0 && size_bits(r) < 0x10000000000000 { Raw.used(Raw.hide(r) * r) }; if r == 0.0 && x != 0.0 { set_errno(ERANGE) }; return r }
+    let z = x * x
+    let r = z * (-0.0625 + z * (0.001407056669551897 + z * (-1.599556310840356e-05 + z * 4.9672799960958445e-08)))
+    let s = 1.0 + z * (0.019153759953836346 + z * (0.00018594678558863092 + z * (1.1771846404262368e-06 + z * (5.0463625707621704e-09 + z * 1.2354227442613791e-11))))
+    (0.5 + r / s) * x
+}
+@export("blc_y1") pub fn c_y1(x: f64) -> f64 needs { Raw } {
+    if !(x > 0.0) { return if x == 0.0 { pole(true) } else { no_answer(x) } }
+    if size_bits(x) == INF { return 0.0 }
+    if x >= 2.0 { return bessel_far1(x, true, false) }
+    if x < 5.551115123125783e-17 { return grown((0.0 - TWO_PER_PI) / x) }
+    let z = x * x
+    let u = -0.19605709064623894 + z * (0.05044387166398113 + z * (-0.0019125689587576355 + z * (2.352526005616105e-05 + z * -9.190991580398789e-08)))
+    let v = 1.0 + z * (0.01991673182366499 + z * (0.00020255258102513517 + z * (1.3560880109751623e-06 + z * (6.227414523646215e-09 + z * 1.6655924620799208e-11))))
+    x * (u / v) + TWO_PER_PI * (c_j1(x) * c_log(x) - 1.0 / x)
+}
+@inline(always) @overflow(wrap) fn bessel_huge(n: i64, x: f64, second: bool) -> f64 needs { Raw } {
+    let (s, c) = sin_cos(x)
+    let t = if second { match n & 3 { 0 => 0.0 - s - c, 1 => c - s, 2 => s + c, _ => s - c } } else { match n & 3 { 0 => s - c, 1 => 0.0 - c - s, 2 => c - s, _ => c + s } }
+    PER_ROOT_PI * t / std.f64.sqrt(x)
+}
+@export("blc_jn") @overflow(wrap) pub fn c_jn(n: i32, x0: f64) -> f64 needs { Raw } {
+    if is_nan(x0) { return x0 + x0 }
+    if n == 0 { return c_j0(x0) }
+    let x = x0
+    let m = n.to_i64() - 1
+    if n < 0 { m = 0 - (n.to_i64() + 1); x = real(bits(x) ^ 0x8000000000000000) }
+    if m == 0 { return c_j1(x) }
+    let neg = sign_bit(x) != 0 && (n & 1) != 0
+    x = sized(x)
+    let b: f64 = 0.0
+    if x != 0.0 && size_bits(x) != INF { b = bessel_order(m, x) }
+    if b == 0.0 && x != 0.0 && size_bits(x) != INF { set_errno(ERANGE) }
+    if neg { 0.0 - b } else { b }
+}
+/// J of order m + 1, for x > 0 and m > 0: upward from J0 and J1 while the order is below x, and else downward
+/// from the start of a continued fraction.
+@overflow(wrap) fn bessel_order(m: i64, x: f64) -> f64 needs { Raw } {
+    if m.to_f64() < x {
+        if x >= real(0x52d0000000000000) { return bessel_huge(m, x, false) }
+        let a = c_j0(x)
+        let b = c_j1(x)
+        for i in 1..m + 1 { let t = b; b = b * (2.0 * i.to_f64() / x) - a; a = t }
+        return b
+    }
+    if x < 1.862645149230957e-9 {
+        if m > 32 { return 0.0 }
+        let t = x * 0.5
+        let b = t
+        let a: f64 = 1.0
+        for i in 2..m + 2 { a = a * i.to_f64(); b = b * t }
+        return b / a
+    }
+    let nf = m.to_f64() + 1.0
+    let w = 2.0 * nf / x
+    let h = 2.0 / x
+    let z = w + h
+    let q0 = w
+    let q1 = w * z - 1.0
+    let k: i64 = 1
+    while q1 < 1.0e9 { k += 1; z = z + h; let t = z * q1 - q0; q0 = q1; q1 = t }
+    let t: f64 = 0.0
+    let i = k
+    while i >= 0 { t = 1.0 / (2.0 * (i.to_f64() + nf) / x - t); i -= 1 }
+    let a = t
+    let b: f64 = 1.0
+    let safe = nf * c_log(w) < 7.09782712893383973096e+02
+    i = m
+    while i > 0 {
+        let c = b
+        b = b * (2.0 * i.to_f64()) / x - a
+        a = c
+        if !safe && b > 3.273390607896142e150 { a = a / b; t = t / b; b = 1.0 }
+        i -= 1
+    }
+    let j = c_j0(x)
+    let l = c_j1(x)
+    if sized(j) >= sized(l) { t * j / b } else { t * l / a }
+}
+@export("blc_yn") @overflow(wrap) pub fn c_yn(n: i32, x: f64) -> f64 needs { Raw } {
+    if is_nan(x) { return x + x }
+    let m = n.to_i64() - 1
+    let neg = false
+    if n < 0 { m = 0 - (n.to_i64() + 1); neg = (n & 1) != 0 }
+    if !(x > 0.0) { return if x == 0.0 { pole(!neg) } else { no_answer(x) } }
+    if size_bits(x) == INF { return 0.0 }
+    if n == 0 { return c_y0(x) }
+    let b: f64 = 0.0
+    if m == 0 { b = c_y1(x) } else if x >= real(0x52d0000000000000) { b = bessel_huge(m, x, true) } else {
+        let a = c_y0(x)
+        b = c_y1(x)
+        let i: i64 = 1
+        while i <= m && size_bits(b) != INF { let t = b; b = (2.0 * i.to_f64() / x) * b - a; a = t; i += 1 }
+        if size_bits(b) == INF { set_errno(ERANGE) }
+    }
+    if neg { 0.0 - b } else { b }
+}

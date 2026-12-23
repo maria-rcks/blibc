@@ -1,0 +1,470 @@
+/// Elementary functions from exp and log kept in two parts, about 65 bits. With so much to spare, the error of
+/// each result is little more than its last rounding: under 0.6 units in the last place, where the forms that
+/// round every step reach 2. The two cores are Arm's, by way of musl: see THIRD-PARTY.md. What is built on them is
+/// our own, from the definitions. The sums and products in two parts are T. J. Dekker's and D. E. Knuth's.
+namespace libc;
+
+priv const LN2: f64 = 0.6931471805599453
+priv const LN2_LOW: f64 = 2.3190468138462996e-17
+priv const LN10: f64 = 2.302585092994046
+priv const LN10_LOW: f64 = -2.1707562233822494e-16
+priv const PER_LN2: f64 = 1.4426950408889634
+priv const PER_LN2_LOW: f64 = 2.0355273740931033e-17
+priv const PER_LN10: f64 = 0.4342944819032518
+priv const PER_LN10_LOW: f64 = 1.098319650216765e-17
+priv const PER_PI: f64 = 0.3183098861837907
+priv const PER_PI_LOW: f64 = -1.9678676675182486e-17
+priv const PI: f64 = 3.141592653589793
+priv const PI_LOW: f64 = 1.2246467991473532e-16
+
+// --- two parts
+
+/// The sum and what its rounding lost; `quick_sum` when a is the larger.
+@inline(always) fn two_sum(a: f64, b: f64) -> (f64, f64) { let s = a + b; let t = s - a; (s, (a - (s - t)) + (b - t)) }
+@inline(always) fn quick_sum(a: f64, b: f64) -> (f64, f64) { let s = a + b; (s, a - s + b) }
+/// The product and what its rounding lost: by one fused step, or by halves of 26 bits.
+@inline(always) fn two_mul(a: f64, b: f64) -> (f64, f64) needs { Raw } {
+    if fused() { let p = a * b; return (p, std.f64.fma(a, b, 0.0 - p)) }
+    let ca = a * 134217729.0
+    let ah = ca - (ca - a)
+    let al = a - ah
+    let cb = b * 134217729.0
+    let bh = cb - (cb - b)
+    let bl = b - bh
+    let p = a * b
+    (p, ah * bh - p + ah * bl + al * bh + al * bl)
+}
+@inline(always) fn pair_mul(a: f64, al: f64, b: f64, bl: f64) -> (f64, f64) needs { Raw } { let (p, e) = two_mul(a, b); quick_sum(p, e + (a * bl + al * b)) }
+@inline(always) fn pair_add(a: f64, al: f64, b: f64, bl: f64) -> (f64, f64) needs { Raw } { let (s, e) = two_sum(a, b); quick_sum(s, e + (al + bl)) }
+@inline(always) fn pair_div(a: f64, al: f64, b: f64, bl: f64) -> (f64, f64) needs { Raw } { let q = a / b; let (p, e) = two_mul(q, b); quick_sum(q, (a - p - e + al - q * bl) / b) }
+/// The square root of a pair that isn't 0.
+@inline(always) fn pair_sqrt(a: f64, al: f64) -> (f64, f64) needs { Raw } { let r = std.f64.sqrt(a); let (p, e) = two_mul(r, r); quick_sum(r, (a - p - e + al) / (r + r)) }
+
+/// e^(x + low) as (a + b) * 2^k, with a + b from about 1 to 2. For sizes under 2^40.
+@inline(always) @overflow(wrap) fn pair_exp(x: f64, low: f64) -> (f64, f64, i64) needs { Raw } {
+    let kd = real(0x40671547652b82fe) * x + real(0x4338000000000000)
+    let ki = bits(kd) - 0x4338000000000000
+    kd = kd - real(0x4338000000000000)
+    let r = x + kd * real(0xbf762e42fefa0000) + kd * real(0xbd0cf79abc9e3b3a) + low
+    let t = Raw.m_exp_tab()
+    let i = ki & 127
+    let c = Raw.m_exp_poly()
+    let r2 = r * r
+    let tmp = row(t, 2 * i) + r + r2 * (row(c, 0) + r * row(c, 1)) + r2 * r2 * (row(c, 2) + r * row(c, 3))
+    let s = real(Raw.ld64(t + i * 16 + 8) + (i << 45))
+    let (a, b) = quick_sum(s, s * tmp)
+    (a, b, ki.to_i64() >> 7)
+}
+/// (a + b) * 2^k for a from about 1 to 2, rounded once, with the error a result out of range calls for.
+@inline(always) fn pair_put(a: f64, b: f64, k: i64) -> f64 needs { Raw } { if k > -1021 && k < 1023 { (a + b) * real(((k + 1023).to_u64()) << 52) } else { pair_put_edge(a, b, k) } }
+@inline(never) @overflow(wrap) fn pair_put_edge(a: f64, b: f64, k: i64) -> f64 needs { Raw } {
+    if k >= 1023 {
+        if k > 1025 { return too_big(false) }
+        let r = (a + b) * real((((k - 3) + 1023).to_u64()) << 52) * 8.0
+        if size_bits(r) == INF { set_errno(ERANGE) }
+        return r
+    }
+    if k < -1080 { return too_small(false) }
+    let p = Raw.hide(real(((k + 1022 + 1023).to_u64()) << 52))
+    let y = (a + b) * p
+    if y < 1.0 {
+        // rounded where the result's last bit will be
+        let t = 1.0 + a * p
+        y = t + (1.0 - t + a * p + b * p) - 1.0
+        if size_bits(y) != 0 { underflow() }
+    }
+    let r = Raw.hide(y) * real(0x10000000000000)
+    if size_bits(r) == 0 { set_errno(ERANGE) }
+    r
+}
+/// The logarithm of a normal number, by its bits: the first half of pow.
+@inline(always) @overflow(wrap) fn log_parts(ix: u64) -> (f64, f64) needs { Raw } {
+    let tmp = ix - 0x3fe6955500000000
+    let i = (tmp >> 45) & 127
+    let kd = exponent_of(tmp)
+    let iz = ix - (tmp & 0xfff0000000000000)
+    let z = real(iz)
+    let t = Raw.m_pow_tab()
+    let a = Raw.m_pow_poly()
+    let invc = row(t, i * 3)
+    let r: f64 = 0.0
+    let rhi: f64 = 0.0
+    let rlo: f64 = 0.0
+    if fused() { r = std.f64.fma(z, invc, -1.0) } else {
+        let zhi = real((iz + 0x80000000) & 0xffffffff00000000)
+        rhi = zhi * invc - 1.0
+        rlo = (z - zhi) * invc
+        r = rhi + rlo
+    }
+    let t1 = kd * real(0x3fe62e42fefa3800) + row(t, i * 3 + 1)
+    let t2 = t1 + r
+    let lo1 = kd * real(0x3d2ef35793c76730) + row(t, i * 3 + 2)
+    let lo2 = t1 - t2 + r
+    let ar = -0.5 * r
+    let ar2 = r * ar
+    let ar3 = r * ar2
+    let hi: f64 = 0.0
+    let lo3: f64 = 0.0
+    let lo4: f64 = 0.0
+    if fused() { hi = t2 + ar2; lo3 = std.f64.fma(ar, r, 0.0 - ar2); lo4 = t2 - hi + ar2 } else {
+        let arhi = -0.5 * rhi
+        let arhi2 = rhi * arhi
+        hi = t2 + arhi2
+        lo3 = rlo * (ar + arhi)
+        lo4 = t2 - hi + arhi2
+    }
+    let p = ar3 * (row(a, 1) + r * row(a, 2) + ar2 * (row(a, 3) + r * row(a, 4) + ar2 * (row(a, 5) + r * row(a, 6))))
+    let lo = lo1 + lo2 + lo3 + lo4 + p
+    let l = hi + lo
+    (l, hi - l + lo)
+}
+/// log(x + low) for x > 0, normal or not.
+@inline(always) @overflow(wrap) fn pair_log(x: f64, low: f64) -> (f64, f64) needs { Raw } {
+    let b = bits(x)
+    if b < 0x10000000000000 { b = bits(Raw.hide(x) * 4503599627370496.0) - (52u64 << 52) }
+    let (h, l) = log_parts(b)
+    if low == 0.0 { (h, l) } else { let q = low / x; pair_add(h, l, q, -0.5 * q * q) }
+}
+
+// --- powers
+
+/// e^(x + low) - 1 as a pair times 2^k, or as one with k = 0.
+@inline(always) fn pair_expm1(x: f64, low: f64) -> (f64, f64) needs { Raw } {
+    if x < 0.25 && x > -0.25 {
+        let (h, l) = two_mul(x, x)
+        let p = x * h * (0.16666666666666666 + x * (0.041666666666666664 + x * (0.008333333333333333 + x * (0.001388888888888889 + x * (0.0001984126984126984 + x * (2.48015873015873e-05 + x * (2.7557319223985893e-06 + x * (2.755731922398589e-07 + x * (2.505210838544172e-08 + x * (2.08767569878681e-09 + x * (1.6059043836821613e-10 + x * (1.1470745597729725e-11 + x * 7.647163731819816e-13))))))))))))
+        let (s, e) = quick_sum(x, 0.5 * h)
+        return quick_sum(s, e + (0.5 * l + p + low * (1.0 + x)))
+    }
+    let (a, b, k) = pair_exp(x, low)
+    let p = real(((k + 1023).to_u64()) << 52)
+    pair_add(a * p, b * p, -1.0, 0.0)
+}
+/// The same as one number, for x up to `top`, the last whose power is a double, and any low part.
+@inline(always) fn expm1_from(x: f64, h: f64, l: f64, top: f64) -> f64 needs { Raw } {
+    if h > 700.0 { if x > top { return too_big(false) }; let (a, b, k) = pair_exp(h, l); return pair_put(a, b, k) }
+    if h < -40.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
+    let (a, b) = pair_expm1(h, l)
+    a + b
+}
+@export("blc_expm1") pub fn c_expm1(x: f64) -> f64 needs { Raw } {
+    if size_bits(x) < 0x3c90000000000000 { return tiny(x) }
+    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    expm1_from(x, x, 0.0, 709.782712893384)
+}
+/// x itself, with the flag of an underflow if it is that small.
+@inline(always) fn tiny(x: f64) -> f64 needs { Raw } { if size_bits(x) < 0x10000000000000 && size_bits(x) != 0 { underflow() }; x }
+/// A small x times a constant of two parts, rounded once where the result is subnormal too.
+@inline(always) fn tiny_times(x: f64, c: f64, cl: f64) -> f64 needs { Raw } {
+    if x == 0.0 { return x }
+    let up = x * real(0x4950000000000000)
+    let (p, e) = pair_mul(up, 0.0, c, cl)
+    if size_bits(x) > 0x0400000000000000 { return (p + e) * real(0x3690000000000000) }
+    pair_settle(p, e, -150)
+}
+/// (a + b) * 2^k for any a, rounded once, however small the result.
+@inline(always) @overflow(wrap) fn pair_settle(a: f64, b: f64, k: i64) -> f64 needs { Raw } {
+    let (h, l) = quick_sum(a, b)
+    // a result among the normal numbers is only moved; below, h is made odd so that the rounding there is the only one
+    let e = ((bits(h) >> 52) & 0x7ff).to_i64() + k
+    let odd = if e < 1 && l != 0.0 && (bits(h) & 1) == 0 { real(if (l > 0.0) == (h > 0.0) { bits(h) + 1 } else { bits(h) - 1 }) } else { h }
+    let r = Raw.hide(odd) * real((((k / 2) + 1023).to_u64()) << 52)
+    let q = r * real((((k - k / 2) + 1023).to_u64()) << 52)
+    if size_bits(q) == 0 && h != 0.0 { set_errno(ERANGE) }
+    if size_bits(q) < 0x10000000000000 { underflow() }
+    q
+}
+@export("blc_exp2") @overflow(wrap) pub fn c_exp2(x: f64) -> f64 needs { Raw } {
+    let abstop = top12(x) & 0x7ff
+    if abstop - 0x3c9 >= 0x3f {
+        if abstop - 0x3c9 >= 0x80000000 { return 1.0 + x }
+        if abstop >= 0x409 {
+            if bits(x) == 0xfff0000000000000 { return 0.0 }
+            if abstop >= 0x7ff { return 1.0 + x }
+            if (bits(x) >> 63) == 0 { return too_big(false) }
+            if x <= -1075.0 { return too_small(false) }
+        }
+        if size_bits(x) > 0x408d000000000000 { abstop = 0 }
+    }
+    let kd = x + real(0x42c8000000000000)
+    let ki = bits(kd)
+    let r = x - (kd - real(0x42c8000000000000))
+    let t = Raw.m_exp_tab()
+    let idx = 2 * (ki & 127)
+    let sbits = Raw.ld64(t + idx * 8 + 8) + (ki << 45)
+    let c = Raw.m_exp2_poly()
+    let r2 = r * r
+    let tmp = row(t, idx) + r * row(c, 0) + r2 * (row(c, 1) + r * row(c, 2)) + r2 * r2 * (row(c, 3) + r * row(c, 4))
+    if abstop == 0 { return if (ki & 0x80000000) == 0 { exp2_top(tmp, sbits) } else { exp_edge(tmp, sbits, ki) } }
+    let s = real(sbits)
+    s + s * tmp
+}
+@overflow(wrap) fn exp2_top(tmp: f64, sbits: u64) -> f64 needs { Raw } { let s = real(sbits - (1u64 << 52)); 2.0 * (s + s * tmp) }
+@export("blc_exp10") pub fn c_exp10(x: f64) -> f64 needs { Raw } {
+    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { 0.0 } else { x + x } }
+    if x > 308.2547155599167 { return too_big(false) }
+    if x < -324.0 { return too_small(false) }
+    let (h, l) = two_mul(x, LN10)
+    exp_core(h, l + x * LN10_LOW, 0)
+}
+@export("blc_exp2m1") pub fn c_exp2m1(x: f64) -> f64 needs { Raw } {
+    if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN2, LN2_LOW) }
+    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    if x >= 1024.0 { return too_big(false) }
+    if x < -60.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
+    // the whole part of x is exact
+    let n = if size_bits(x) < 0x3fd0000000000000 { 0.0 } else { c_roundeven(x) }
+    let (h, l) = pair_mul(x - n, 0.0, LN2, LN2_LOW)
+    if n == 0.0 { let (a, b) = pair_expm1(h, l); return a + b }
+    let (a, b, k) = pair_exp(h, l)
+    let m = k + n.to_i64()
+    if m > 100 { return pair_put(a, b, m) }
+    let p = real(((m + 1023).to_u64()) << 52)
+    let (s, e) = pair_add(a * p, b * p, -1.0, 0.0)
+    s + e
+}
+@export("blc_exp10m1") pub fn c_exp10m1(x: f64) -> f64 needs { Raw } {
+    if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN10, LN10_LOW) }
+    if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
+    if x > 308.2547155599167 { return too_big(false) }
+    if x < -18.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
+    let (h, l) = pair_mul(x, 0.0, LN10, LN10_LOW)
+    expm1_from(x, h, l, 309.0)
+}
+
+// --- logarithms of 1 + x
+
+/// log(1 + x) for x over -1.
+@inline(always) fn pair_log1p(x: f64) -> (f64, f64) needs { Raw } { if x > 1e30 { return pair_log(x, 0.0) }; let (s, e) = two_sum(1.0, x); pair_log(s, e) }
+/// What the three have in common at the ends: done, and the answer.
+@inline(always) fn log1p_end(x: f64) -> (bool, f64) needs { Raw } {
+    if x <= -1.0 { return (true, if x == -1.0 { pole(true) } else { no_answer(x) }) }
+    if size_bits(x) >= INF { return (true, x + x) }
+    (false, 0.0)
+}
+@export("blc_log1p") pub fn c_log1p(x: f64) -> f64 needs { Raw } {
+    let (done, r) = log1p_end(x)
+    if done { return r }
+    if size_bits(x) < 0x3c90000000000000 { return tiny(x) }
+    let (h, l) = pair_log1p(x)
+    h + l
+}
+@inline(always) fn log1p_in(x: f64, c: f64, cl: f64) -> f64 needs { Raw } {
+    let (done, r) = log1p_end(x)
+    if done { return r }
+    if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, c, cl) }
+    let (h, l) = pair_log1p(x)
+    let (p, e) = pair_mul(h, l, c, cl)
+    p + e
+}
+@export("blc_log2p1") pub fn c_log2p1(x: f64) -> f64 needs { Raw } { log1p_in(x, PER_LN2, PER_LN2_LOW) }
+@export("blc_log10p1") pub fn c_log10p1(x: f64) -> f64 needs { Raw } { log1p_in(x, PER_LN10, PER_LN10_LOW) }
+
+// --- hyperbolic functions and their inverses
+
+/// e^a and e^-a for a up to 40, as pairs.
+@inline(always) fn both_exps(a: f64) -> (f64, f64, f64, f64) needs { Raw } {
+    let (h0, l0, k) = pair_exp(a, 0.0)
+    let p = real(((k + 1023).to_u64()) << 52)
+    let h = h0 * p
+    let l = l0 * p
+    let (q, e) = pair_div(1.0, 0.0, h, l)
+    (h, l, q, e)
+}
+@export("blc_sinh") pub fn c_sinh(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if a < 0.5 {
+        if size_bits(x) < 0x3e40000000000000 { return tiny(x) }
+        let z = x * x
+        return x + x * z * (0.16666666666666666 + z * (0.008333333333333333 + z * (0.0001984126984126984 + z * (2.7557319223985893e-06 + z * (2.505210838544172e-08 + z * (1.6059043836821613e-10 + z * (7.647163731819816e-13 + z * 2.8114572543455206e-15)))))))
+    }
+    if size_bits(x) >= INF { return x + x }
+    let r: f64 = 0.0
+    if a < 40.0 { let (h, l, q, e) = both_exps(a); let (s, t) = pair_add(h, l, 0.0 - q, 0.0 - e); r = 0.5 * (s + t) }
+    else if a > 710.4758600739439 { return too_big(x < 0.0) }
+    else { let (h, l, k) = pair_exp(a, 0.0); r = pair_put(h, l, k - 1) }
+    if x < 0.0 { 0.0 - r } else { r }
+}
+@export("blc_cosh") pub fn c_cosh(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return x * x }
+    if a < 40.0 {
+        if size_bits(x) < 0x3e40000000000000 { return if a == 0.0 { 1.0 } else { Raw.hide(1.0) + real(0x10000000000000) } }
+        let (h, l, q, e) = both_exps(a)
+        let (s, t) = pair_add(h, l, q, e)
+        return 0.5 * (s + t)
+    }
+    if a > 710.4758600739439 { return too_big(false) }
+    let (h, l, k) = pair_exp(a, 0.0)
+    pair_put(h, l, k - 1)
+}
+@export("blc_tanh") pub fn c_tanh(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if a < 0.5 {
+        if size_bits(x) < 0x3e30000000000000 { return tiny(x) }
+        let z = x * x
+        return x - x * z * (0.3333333333333333 + z * (0.03333333333333333 + z * (0.0011904761904761906 + z * (2.2045855379188714e-05 + z * (2.505210838544172e-07 + z * (1.9270852604185937e-09 + z * (1.0706029224547743e-11 + z * (4.498331606952833e-14 + z * 1.4797143443923793e-16)))))))) / (1.0 + z * (0.5 + z * (0.041666666666666664 + z * (0.001388888888888889 + z * (2.48015873015873e-05 + z * (2.755731922398589e-07 + z * (2.08767569878681e-09 + z * (1.1470745597729725e-11 + z * 4.779477332387385e-14))))))))
+    }
+    if is_nan(x) { return x + x }
+    let r: f64 = 1.0
+    if a < 22.0 {
+        let (h, l, q, e) = both_exps(a)
+        let (n, nl) = pair_add(h, l, 0.0 - q, 0.0 - e)
+        let (d, dl) = pair_add(h, l, q, e)
+        let (s, t) = pair_div(n, nl, d, dl)
+        r = s + t
+    } else if size_bits(a) < INF { r = Raw.hide(1.0) - real(0x10000000000000) }
+    if x < 0.0 { 0.0 - r } else { r }
+}
+/// log(2a), for a so large that nothing else counts.
+@inline(always) fn log_twice(a: f64) -> f64 needs { Raw } { let (h, l) = pair_log(a, 0.0); let (s, e) = pair_add(h, l, LN2, LN2_LOW); s + e }
+@export("blc_asinh") pub fn c_asinh(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if size_bits(x) >= INF { return x + x }
+    let r: f64 = 0.0
+    if a < 0.0009765625 {
+        if size_bits(x) < 0x3e40000000000000 { return tiny(x) }
+        let z = x * x
+        return x - x * z * (0.16666666666666666 - z * (0.075 - z * (0.044642857142857144 - z * 0.030381944444444444)))
+    }
+    if a > 268435456.0 { r = log_twice(a) } else {
+        let (z, zl) = two_mul(a, a)
+        let (s, sl) = two_sum(1.0, z)
+        let (q, ql) = pair_sqrt(s, sl + zl)
+        let (t, tl) = pair_add(q, ql, a, 0.0)
+        let (h, l) = pair_log(t, tl)
+        r = h + l
+    }
+    if x < 0.0 { 0.0 - r } else { r }
+}
+@export("blc_acosh") pub fn c_acosh(x: f64) -> f64 needs { Raw } {
+    if !(x >= 1.0) { return no_answer(x) }
+    if size_bits(x) >= INF { return x + x }
+    if x > 268435456.0 { return log_twice(x) }
+    if x == 1.0 { return 0.0 }
+    // x^2 - 1 is t * (2 + t)
+    let t = x - 1.0
+    let (z, zl) = two_mul(t, t)
+    let (s, sl) = two_sum(2.0 * t, z)
+    let (q, ql) = pair_sqrt(s, sl + zl)
+    let (u, ul) = two_sum(1.0, t)
+    let (v, vl) = pair_add(u, ul, q, ql)
+    let (h, l) = pair_log(v, vl)
+    h + l
+}
+@export("blc_atanh") pub fn c_atanh(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if !(a < 1.0) { return if a == 1.0 { pole(x < 0.0) } else { no_answer(x) } }
+    if size_bits(x) < 0x3e40000000000000 { return tiny(x) }
+    let (h, l) = pair_log1p(a)
+    let (g, m) = pair_log1p(0.0 - a)
+    let (s, e) = pair_add(h, l, 0.0 - g, 0.0 - m)
+    let r = 0.5 * (s + e)
+    if x < 0.0 { 0.0 - r } else { r }
+}
+
+// --- roots and lengths
+
+@export("blc_rsqrt") pub fn c_rsqrt(x: f64) -> f64 needs { Raw } {
+    if !(x > 0.0) { return if x == 0.0 { pole(sign_bit(x) != 0) } else { no_answer(x) } }
+    if size_bits(x) == INF { return 0.0 }
+    let small = size_bits(x) < 0x0600000000000000
+    let large = size_bits(x) > 0x7e00000000000000
+    let a = if small { Raw.hide(x) * real(0x4c70000000000000) } else if large { x * real(0x3370000000000000) } else { x }
+    let s = std.f64.sqrt(a)
+    let (p, e) = two_mul(s, s)
+    let r = 1.0 / s
+    // 1/sqrt(a) is r, but for the errors of s and of the division
+    let (q, f) = two_mul(r, s)
+    let t = r + r * ((1.0 - q - f) - 0.5 * ((a - p - e) / a))
+    if small { t * real(0x4630000000000000) } else if large { t * real(0x39b0000000000000) } else { t }
+}
+@export("blc_hypot") @overflow(wrap) pub fn c_hypot(x: f64, y: f64) -> f64 needs { Raw } {
+    let a = size_bits(x)
+    let b = size_bits(y)
+    if a < b { let t = a; a = b; b = t }
+    if a >= INF {
+        if a == INF || b == INF { return if is_loud(x) || is_loud(y) { x + y } else { real(INF) } }
+        return x + y
+    }
+    if b == 0 { return real(a) }
+    if (a >> 52) - (b >> 52) > 64 { return long_enough(real(a) + real(b)) }
+    let up: f64 = 1.0
+    let down: f64 = 1.0
+    if a > 0x5f30000000000000 { up = real(0x1430000000000000); down = real(0x6bb0000000000000) }
+    else if b < 0x23d0000000000000 { up = real(0x6bb0000000000000); down = real(0x1430000000000000) }
+    let (p, pl) = two_mul(real(a) * up, real(a) * up)
+    let (q, ql) = two_mul(real(b) * up, real(b) * up)
+    let (s, sl) = pair_add(p, pl, q, ql)
+    let (h, l) = pair_sqrt(s, sl)
+    if down == 1.0 { return h + l }
+    if a < 0x0360000000000000 { return pair_settle(h, l, -700) }
+    long_enough((h + l) * down)
+}
+@inline(always) fn long_enough(r: f64) -> f64 needs { Raw } { if size_bits(r) == INF { set_errno(ERANGE) }; r }
+@inline(always) fn grown(r: f64) -> f64 needs { Raw } { if size_bits(r) >= 0x7fefffffffffffff { set_errno(ERANGE) }; r }
+
+// --- whole and other powers from the same two cores
+
+/// e^((h + l) * n) for a whole n, with the sign given.
+@inline(always) fn power_of(h: f64, l: f64, n: i64, neg: bool) -> f64 needs { Raw } {
+    // n in two parts, since it may have more bits than a double
+    let a = n.to_f64()
+    let b = (n - a.to_i64()).to_f64()
+    let (p, e) = pair_mul(h, l, a, b)
+    e_to(p, e, neg)
+}
+@inline(always) fn e_to(p: f64, e: f64, neg: bool) -> f64 needs { Raw } {
+    if p > 710.0 { return too_big(neg) }
+    let before = errno()
+    let (a, b, k) = pair_exp(if p < -800.0 { -800.0 } else { p }, e)
+    let r = pair_put(a, b, k)
+    if r != 0.0 && r < 1.0 { set_errno(before) }
+    if neg { 0.0 - r } else { r }
+}
+@export("blc_pown") pub fn c_pown(x: f64, n: i64) -> f64 needs { Raw } {
+    if n == 0 { return if is_loud(x) { x + x } else { 1.0 } }
+    if is_nan(x) { return x + x }
+    let neg = sign_bit(x) != 0 && (n & 1) != 0
+    let a = sized(x)
+    if a == 0.0 || size_bits(a) == INF {
+        if (a == 0.0) == (n > 0) { return real(if neg { 0x8000000000000000 } else { 0 }) }
+        return if a == 0.0 { pole(neg) } else if neg { 0.0 - a } else { a }
+    }
+    let (h, l) = pair_log(a, 0.0)
+    if h == 0.0 { return if neg { -1.0 } else { 1.0 } }
+    power_of(h, l, n, neg)
+}
+@export("blc_compoundn") pub fn c_compoundn(x: f64, n: i64) -> f64 needs { Raw } {
+    if x < -1.0 { return no_answer(x) }
+    if n == 0 { return if is_loud(x) { x + x } else { 1.0 } }
+    if is_nan(x) { return x + x }
+    if x == -1.0 { return if n < 0 { pole(false) } else { 0.0 } }
+    if size_bits(x) == INF { return if n < 0 { 0.0 } else { x } }
+    if x == 0.0 { return 1.0 }
+    let (h, l) = if size_bits(x) < 0x3c90000000000000 { (x, 0.0f64) } else { pair_log1p(x) }
+    power_of(h, l, n, false)
+}
+@export("blc_rootn") pub fn c_rootn(x: f64, n: i64) -> f64 needs { Raw } {
+    if n == 0 { return no_answer(real(INF)) }
+    if is_nan(x) { return x + x }
+    let odd = (n & 1) != 0
+    let neg = sign_bit(x) != 0 && odd
+    let a = sized(x)
+    if a == 0.0 { return if n > 0 { if neg { x } else { 0.0 } } else { pole(neg) } }
+    if x < 0.0 && !odd { return no_answer(x) }
+    if size_bits(a) == INF { return if n > 0 { x } else if neg { real(0x8000000000000000) } else { 0.0 } }
+    if n == 1 { return x }
+    let (h, l) = pair_log(a, 0.0)
+    let d = n.to_f64()
+    let (p, e) = pair_div(h, l, d, (n - d.to_i64()).to_f64())
+    e_to(p, e, neg)
+}
+/// x^y for x from 0 on, where 0^0, 1^infinity and infinity^0 have no answer.
+@export("blc_powr") pub fn c_powr(x: f64, y: f64) -> f64 needs { Raw } {
+    if x < 0.0 { return no_answer(x) }
+    if is_nan(x) || is_nan(y) { return x + y }
+    if (x == 0.0 && y == 0.0) || (size_bits(x) == INF && y == 0.0) || (x == 1.0 && size_bits(y) == INF) { return no_answer(real(INF)) }
+    if x == 0.0 { return if y > 0.0 { 0.0 } else if size_bits(y) == INF { real(INF) } else { pole(false) } }
+    c_pow(x, y)
+}

@@ -1,0 +1,202 @@
+/// Functions of a float. A double has 29 bits more than the result needs, so most answers here are the double
+/// function's, rounded: the nearest float but for about one in 2^28. The busiest seven have shorter ways of their
+/// own, all in double arithmetic: exp2, exp, log, log2 and pow are Arm's, sine, cosine and tangent FreeBSD's, both by way
+/// of musl: see THIRD-PARTY.md.
+namespace libc;
+
+/// 2^(z / 32) for z = k + r: Arm's polynomial of three terms.
+@inline(always) @overflow(wrap) fn power_32nds(z: f64, sign: u64) -> f64 needs { Raw } {
+    let kd = z + real(0x4338000000000000)
+    let ki = bits(kd)
+    let r = z - (kd - real(0x4338000000000000))
+    // every fourth entry of the table for double
+    let s = real(Raw.ld64(Raw.m_exp_tab() + (ki & 31) * 64 + 8) + ((ki + sign) << 47))
+    let r2 = r * r
+    ((1.6938359250920212e-06 * r + 0.00023459809789509004) * r2 + (0.021660849396613134 * r + 1.0)) * s
+}
+@inline(never) fn too_big32(neg: bool) -> f32 needs { Raw } { set_errno(ERANGE); real32(if neg { 0xf0000000 } else { 0x70000000 }) * Raw.hide(1e30).to_f32() }
+@inline(never) fn too_small32(neg: bool) -> f32 needs { Raw } { set_errno(ERANGE); real32(if neg { 0x90000000 } else { 0x10000000 }) * Raw.hide(1e-30).to_f32() }
+@export("blc_expf") pub fn c_expf(x: f32) -> f32 needs { Raw } {
+    if size32(x) >= 0x42b00000 {
+        if size32(x) >= 0x7f800000 { return if bits32(x) == 0xff800000 { 0.0 } else { x + x } }
+        if x > 88.72283172607422 { return too_big32(false) }
+        if x < -103.97207641601562 { return too_small32(false) }
+    }
+    power_32nds(x.to_f64() * 46.16624130844683, 0).to_f32()
+}
+@export("blc_exp2f") pub fn c_exp2f(x: f32) -> f32 needs { Raw } {
+    if size32(x) >= 0x43000000 {
+        if size32(x) >= 0x7f800000 { return if bits32(x) == 0xff800000 { 0.0 } else { x + x } }
+        if x > 0.0 { return too_big32(false) }
+        if x <= -150.0 { return too_small32(false) }
+    }
+    power_32nds(x.to_f64() * 32.0, 0).to_f32()
+}
+/// The parts of a positive normal float: exponent, 1/c - ish times the fraction less 1, and the table's logarithm.
+@inline(always) @overflow(wrap) fn log_float(ix: u32, t: u64) -> (f64, f64, f64) needs { Raw } {
+    let tmp = ix - 0x3f330000
+    let i = ((tmp >> 19) & 15).to_u64()
+    let z = real32(ix - (tmp & 0xff800000)).to_f64()
+    let k = (((tmp >> 23) ^ 0x100) - 0x100).to_i32().to_f64()
+    (z * row(t, 2 * i) - 1.0, k, row(t, 2 * i + 1))
+}
+/// The bits of a positive float as if it were normal, or an answer for all others.
+@inline(always) @overflow(wrap) fn log_start(x: f32) -> (bool, u32, f32) needs { Raw } {
+    let ix = bits32(x)
+    if ix == 0x3f800000 { return (false, 0, 0.0) }
+    if ix - 0x00800000 < 0x7f000000 { return (true, ix, 0.0) }
+    if ix * 2 == 0 { return (false, 0, pole(true).to_f32()) }
+    if ix == 0x7f800000 { return (false, 0, x) }
+    if ix > 0x7f800000 { return (false, 0, no_answer(x.to_f64()).to_f32()) }
+    (true, bits32(x * 8388608.0) - (23u32 << 23), 0.0)
+}
+@export("blc_logf") pub fn c_logf(x: f32) -> f32 needs { Raw } {
+    let (fine, ix, end) = log_start(x)
+    if !fine { return end }
+    let (r, k, l) = log_float(ix, Raw.m_logf_tab())
+    let r2 = r * r
+    let y = (0.333456765744066 * r + -0.4999997485802103) + -0.25089342214237154 * r2
+    (y * r2 + (l + k * LN2 + r)).to_f32()
+}
+@export("blc_log2f") pub fn c_log2f(x: f32) -> f32 needs { Raw } {
+    let (fine, ix, end) = log_start(x)
+    if !fine { return end }
+    let (r, k, l) = log_float(ix, Raw.m_log2f_tab())
+    let r2 = r * r
+    let y = (0.4811247078767291 * r + -0.7213476299867769) + -0.36051725506874704 * r2
+    (y * r2 + (1.4426950186867042 * r + (l + k))).to_f32()
+}
+@export("blc_powf") @overflow(wrap) pub fn c_powf(x: f32, y: f32) -> f32 needs { Raw } {
+    let ix = bits32(x)
+    let iy = bits32(y)
+    let sign: u64 = 0
+    if ix - 0x00800000 >= 0x7f000000 || 2 * iy - 1 >= 0xfeffffff {
+        // the ends are the double function's
+        if ix * 2 == 0 || size32(x) >= 0x7f800000 || 2 * iy - 1 >= 0xfeffffff { return c_pow(x.to_f64(), y.to_f64()).to_f32() }
+        if ix > 0x80000000 {
+            let kind = whole_kind(bits(y.to_f64()))
+            if kind == 0 { return no_answer(x.to_f64()).to_f32() }
+            if kind == 1 { sign = 0x10000 }
+            ix = ix & 0x7fffffff
+        }
+        if ix < 0x00800000 { ix = (bits32(real32(ix) * 8388608.0) & 0x7fffffff) - (23u32 << 23) }
+    }
+    let (r, k, l) = log_float(ix, Raw.m_log2f_tab())
+    let r2 = r * r
+    let log = (0.288457581109214 * r + -0.36092606229713164) * (r2 * r2) + ((0.480898481472577 * r + -0.7213474675006291) * r2 + (1.4426950408774342 * r + (l + k)))
+    let z = y.to_f64() * log
+    if size_bits(z) >= 0x405f800000000000 {
+        if z > 127.99999995700433 { return too_big32(sign != 0) }
+        if z <= -150.0 { return too_small32(sign != 0) }
+    }
+    power_32nds(z * 32.0, sign).to_f32()
+}
+@inline(always) fn sin_float(x: f64) -> f64 { let z = x * x; let w = z * z; let s = z * x; (x + s * (-0.16666666641626524 + z * 0.008333329385889463)) + s * w * (-0.00019839334836096632 + z * 2.718311493989822e-06) }
+@inline(always) fn cos_float(x: f64) -> f64 { let z = x * x; let w = z * z; ((1.0 + z * -0.499999997251031) + w * 0.04166662332373906) + (w * z) * (-0.001388676377460993 + z * 2.439044879627741e-05) }
+@inline(always) fn tan_float(x: f64, odd: bool) -> f64 {
+    let z = x * x
+    let w = z * z
+    let s = z * x
+    let r = (x + s * (0.3333313950307914 + z * 0.13339200271297674)) + (s * w) * ((0.05338123784456704 + z * 0.024528318116654728) + w * (0.002974357433599673 + z * 0.009465647849436732))
+    if odd { -1.0 / r } else { r }
+}
+/// A float less the nearest multiple of pi/2, and which it was.
+@inline(always) @overflow(wrap) fn reduce_float(x: f32) -> (i32, f64) needs { Raw } {
+    let d = x.to_f64()
+    if size32(x) < 0x4dc90fdb {
+        let f = d * 6.36619772367581382433e-01 + 6755399441055744.0 - 6755399441055744.0
+        let y = d - f * 1.57079631090164184570e+00 - f * 1.58932547735281966916e-08
+        // when the program rounds in one direction, that was not the nearest
+        if y > 0.7853981852531433 { f = f + 1.0 } else if y < -0.7853981852531433 { f = f - 1.0 } else { return (f.to_i32(), y) }
+        return (f.to_i32(), d - f * 1.57079631090164184570e+00 - f * 1.58932547735281966916e-08)
+    }
+    let (n, a, b) = reduce(d)
+    (n, a + b)
+}
+@inline(always) @overflow(wrap) fn turn_float(x: f32, quarter: i32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a <= 0x3f490fda {
+        if quarter != 0 { return cos_float(x.to_f64()).to_f32() }
+        if a < 0x39800000 { return tiny32(x) }
+        return sin_float(x.to_f64()).to_f32()
+    }
+    if a >= 0x7f800000 { return no_answer(x.to_f64()).to_f32() }
+    let (n, y) = reduce_float(x)
+    (match (n + quarter) & 3 { 0 => sin_float(y), 1 => cos_float(y), 2 => sin_float(0.0 - y), _ => 0.0 - cos_float(y) }).to_f32()
+}
+/// x itself, a little nearer to 0 if the rounding asks for it, with the flag of an underflow if it is that small.
+@inline(always) fn tiny32(x: f32) -> f32 needs { Raw } { if size32(x) < 0x00800000 && x != 0.0 { underflow() }; x }
+@export("blc_sinf") pub fn c_sinf(x: f32) -> f32 needs { Raw } { turn_float(x, 0) }
+@export("blc_cosf") pub fn c_cosf(x: f32) -> f32 needs { Raw } { turn_float(x, 1) }
+@export("blc_sincosf") pub fn c_sincosf(x: f32, s: u64, c: u64) needs { Raw } {
+    let a = size32(x)
+    if a < 0x39800000 { Raw.st32(s, bits32(tiny32(x))); Raw.st32(c, bits32(cos_float(x.to_f64()).to_f32())); return }
+    if a >= 0x7f800000 { let r = bits32(no_answer(x.to_f64()).to_f32()); Raw.st32(s, r); Raw.st32(c, r); return }
+    let (n, y) = reduce_float(x)
+    let p = sin_float(y)
+    let q = cos_float(y)
+    let (u, v) = match n & 3 { 0 => (p, q), 1 => (q, 0.0 - p), 2 => (0.0 - p, 0.0 - q), _ => (0.0 - q, p) }
+    Raw.st32(s, bits32(u.to_f32()))
+    Raw.st32(c, bits32(v.to_f32()))
+}
+@export("blc_tanf") pub fn c_tanf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a < 0x39800000 { return tiny32(x) }
+    if a >= 0x7f800000 { return no_answer(x.to_f64()).to_f32() }
+    let (n, y) = reduce_float(x)
+    tan_float(y, (n & 1) != 0).to_f32()
+}
+@export("blc_hypotf") pub fn c_hypotf(x: f32, y: f32) -> f32 needs { Raw } {
+    if size32(x) >= 0x7f800000 || size32(y) >= 0x7f800000 { return c_hypot(x.to_f64(), y.to_f64()).to_f32() }
+    let a = x.to_f64()
+    let b = y.to_f64()
+    // both squares are exact, and so few sums lie near a middle that one rounding too many shows in none of them
+    let r = std.f64.sqrt(a * a + b * b).to_f32()
+    if size32(r) == 0x7f800000 { set_errno(ERANGE) }
+    r
+}
+@export("blc_lgammaf_r") pub fn c_lgammaf_r(x: f32, sign: u64) -> f32 needs { Raw } { to_float(c_lgamma_r(x.to_f64(), sign)) }
+@export("blc_lgammaf") pub fn c_lgammaf(x: f32) -> f32 needs { Raw } { to_float(c_lgamma(x.to_f64())) }
+@export("blc_jnf") pub fn c_jnf(n: i32, x: f32) -> f32 needs { Raw } { to_float(c_jn(n, x.to_f64())) }
+@export("blc_ynf") pub fn c_ynf(n: i32, x: f32) -> f32 needs { Raw } { to_float(c_yn(n, x.to_f64())) }
+@export("blc_pownf") pub fn c_pownf(x: f32, n: i64) -> f32 needs { Raw } { to_float(c_pown(x.to_f64(), n)) }
+@export("blc_compoundnf") pub fn c_compoundnf(x: f32, n: i64) -> f32 needs { Raw } { to_float(c_compoundn(x.to_f64(), n)) }
+@export("blc_rootnf") pub fn c_rootnf(x: f32, n: i64) -> f32 needs { Raw } { to_float(c_rootn(x.to_f64(), n)) }
+
+// --- the rest: the double function, rounded
+
+@export("blc_exp10f") pub fn c_exp10f(x: f32) -> f32 needs { Raw } { to_float(c_exp10(x.to_f64())) }
+@export("blc_expm1f") pub fn c_expm1f(x: f32) -> f32 needs { Raw } { to_float(c_expm1(x.to_f64())) }
+@export("blc_exp2m1f") pub fn c_exp2m1f(x: f32) -> f32 needs { Raw } { to_float(c_exp2m1(x.to_f64())) }
+@export("blc_exp10m1f") pub fn c_exp10m1f(x: f32) -> f32 needs { Raw } { to_float(c_exp10m1(x.to_f64())) }
+@export("blc_log10f") pub fn c_log10f(x: f32) -> f32 needs { Raw } { to_float(c_log10(x.to_f64())) }
+@export("blc_log1pf") pub fn c_log1pf(x: f32) -> f32 needs { Raw } { to_float(c_log1p(x.to_f64())) }
+@export("blc_log2p1f") pub fn c_log2p1f(x: f32) -> f32 needs { Raw } { to_float(c_log2p1(x.to_f64())) }
+@export("blc_log10p1f") pub fn c_log10p1f(x: f32) -> f32 needs { Raw } { to_float(c_log10p1(x.to_f64())) }
+@export("blc_asinf") pub fn c_asinf(x: f32) -> f32 needs { Raw } { to_float(c_asin(x.to_f64())) }
+@export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { to_float(c_acos(x.to_f64())) }
+@export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { to_float(c_atan(x.to_f64())) }
+@export("blc_sinpif") pub fn c_sinpif(x: f32) -> f32 needs { Raw } { to_float(c_sinpi(x.to_f64())) }
+@export("blc_cospif") pub fn c_cospif(x: f32) -> f32 needs { Raw } { to_float(c_cospi(x.to_f64())) }
+@export("blc_tanpif") pub fn c_tanpif(x: f32) -> f32 needs { Raw } { to_float(c_tanpi(x.to_f64())) }
+@export("blc_asinpif") pub fn c_asinpif(x: f32) -> f32 needs { Raw } { to_float(c_asinpi(x.to_f64())) }
+@export("blc_acospif") pub fn c_acospif(x: f32) -> f32 needs { Raw } { to_float(c_acospi(x.to_f64())) }
+@export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { to_float(c_atanpi(x.to_f64())) }
+@export("blc_sinhf") pub fn c_sinhf(x: f32) -> f32 needs { Raw } { to_float(c_sinh(x.to_f64())) }
+@export("blc_coshf") pub fn c_coshf(x: f32) -> f32 needs { Raw } { to_float(c_cosh(x.to_f64())) }
+@export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } { to_float(c_tanh(x.to_f64())) }
+@export("blc_asinhf") pub fn c_asinhf(x: f32) -> f32 needs { Raw } { to_float(c_asinh(x.to_f64())) }
+@export("blc_acoshf") pub fn c_acoshf(x: f32) -> f32 needs { Raw } { to_float(c_acosh(x.to_f64())) }
+@export("blc_atanhf") pub fn c_atanhf(x: f32) -> f32 needs { Raw } { to_float(c_atanh(x.to_f64())) }
+@export("blc_erff") pub fn c_erff(x: f32) -> f32 needs { Raw } { to_float(c_erf(x.to_f64())) }
+@export("blc_erfcf") pub fn c_erfcf(x: f32) -> f32 needs { Raw } { to_float(c_erfc(x.to_f64())) }
+@export("blc_tgammaf") pub fn c_tgammaf(x: f32) -> f32 needs { Raw } { to_float(c_tgamma(x.to_f64())) }
+@export("blc_cbrtf") pub fn c_cbrtf(x: f32) -> f32 needs { Raw } { to_float(c_cbrt(x.to_f64())) }
+@export("blc_rsqrtf") pub fn c_rsqrtf(x: f32) -> f32 needs { Raw } { to_float(c_rsqrt(x.to_f64())) }
+@export("blc_j0f") pub fn c_j0f(x: f32) -> f32 needs { Raw } { to_float(c_j0(x.to_f64())) }
+@export("blc_j1f") pub fn c_j1f(x: f32) -> f32 needs { Raw } { to_float(c_j1(x.to_f64())) }
+@export("blc_y0f") pub fn c_y0f(x: f32) -> f32 needs { Raw } { to_float(c_y0(x.to_f64())) }
+@export("blc_y1f") pub fn c_y1f(x: f32) -> f32 needs { Raw } { to_float(c_y1(x.to_f64())) }
+@export("blc_atan2f") pub fn c_atan2f(x: f32, y: f32) -> f32 needs { Raw } { to_float(c_atan2(x.to_f64(), y.to_f64())) }
+@export("blc_atan2pif") pub fn c_atan2pif(x: f32, y: f32) -> f32 needs { Raw } { to_float(c_atan2pi(x.to_f64(), y.to_f64())) }
+@export("blc_powrf") pub fn c_powrf(x: f32, y: f32) -> f32 needs { Raw } { to_float(c_powr(x.to_f64(), y.to_f64())) }

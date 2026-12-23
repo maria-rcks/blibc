@@ -1,0 +1,285 @@
+/// Numbers taken apart: rounding, exponents, neighbours, the larger and the smaller, remainders, and the parts of
+/// a NaN, for float, double and long double. A float's answer mostly comes from the double function: each value
+/// of the one is a value of the other, so nothing is rounded twice. Our own, from C23 and the formats.
+namespace libc;
+
+@inline(always) fn bits32(x: f32) -> u32 { x.to_bits() }
+@inline(always) fn real32(b: u32) -> f32 { std.f32.from_bits(b) }
+@inline(always) fn size32(x: f32) -> u32 { bits32(x) & 0x7fffffff }
+@inline(always) fn is_nan(x: f64) -> bool { size_bits(x) > INF }
+@inline(always) fn is_nan32(x: f32) -> bool { size32(x) > 0x7f800000 }
+/// A NaN that raises a flag when it is used.
+@inline(always) fn is_loud(x: f64) -> bool { is_nan(x) && (bits(x) & 0x8000000000000) == 0 }
+@inline(always) fn is_loud32(x: f32) -> bool { is_nan32(x) && (bits32(x) & 0x400000) == 0 }
+@inline(always) fn Wide.is_loud(x: Wide) -> bool { x.is_nan() && (x.m & 0x4000000000000000) == 0 }
+/// A double made into a float, with the error a float's range brings.
+@inline(always) @overflow(wrap) fn to_float(x: f64) -> f32 needs { Raw } {
+    let r = x.to_f32()
+    if size32(r) - 0x00800000 >= 0x7effffff { to_float_edge(x, r) } else { r }
+}
+@inline(never) @overflow(wrap) fn to_float_edge(x: f64, r: f32) -> f32 needs { Raw } {
+    if size32(r) < 0x00800000 {
+        if x != 0.0 { underflow(); if size32(r) == 0 { set_errno(ERANGE) } }
+        return r
+    }
+    if size_bits(x) < INF && size_bits(x) > 0x47efffffe0000000 { set_errno(ERANGE) }
+    r
+}
+
+// --- rounding
+
+@export("blc_nearbyint") @overflow(wrap) pub fn c_nearbyint(x: f64) -> f64 needs { Raw } {
+    let before = Raw.mxcsr()
+    let r = Raw.hide(c_rint(x))
+    if ((Raw.mxcsr() ^ before) & 0x20) != 0 { Raw.set_mxcsr(Raw.mxcsr() & ~0x20u32) }
+    r
+}
+/// To the nearest, and from the middle to the even one, whatever the program has set.
+@export("blc_roundeven") @overflow(wrap) pub fn c_roundeven(x: f64) -> f64 needs { Raw } {
+    let (w, more) = chop(x)
+    if !more { return w }
+    let b = size_bits(w)
+    let rest = real(size_bits(x - w))
+    let e = b >> 52
+    let odd = if e < 0x3ff { false } else if e == 0x3ff { true } else { ((b | 0x10000000000000) >> (0x433 - e)) & 1 != 0 }
+    if rest > 0.5 || (rest == 0.5 && odd) { real(size_bits(real(b) + 1.0) | sign_bit(x)) } else { w }
+}
+@export("blc_truncf") pub fn c_truncf(x: f32) -> f32 needs { Raw } { c_trunc(x.to_f64()).to_f32() }
+@export("blc_floorf") pub fn c_floorf(x: f32) -> f32 needs { Raw } { c_floor(x.to_f64()).to_f32() }
+@export("blc_ceilf") pub fn c_ceilf(x: f32) -> f32 needs { Raw } { c_ceil(x.to_f64()).to_f32() }
+@export("blc_roundf") pub fn c_roundf(x: f32) -> f32 needs { Raw } { c_round(x.to_f64()).to_f32() }
+@export("blc_rintf") pub fn c_rintf(x: f32) -> f32 needs { Raw } { c_rint(x.to_f64()).to_f32() }
+@export("blc_nearbyintf") pub fn c_nearbyintf(x: f32) -> f32 needs { Raw } { c_nearbyint(x.to_f64()).to_f32() }
+@export("blc_roundevenf") pub fn c_roundevenf(x: f32) -> f32 needs { Raw } { c_roundeven(x.to_f64()).to_f32() }
+@export("blc_lrintf") pub fn c_lrintf(x: f32) -> i64 needs { Raw } { Raw.toint(x.to_f64()) }
+@export("blc_lroundf") pub fn c_lroundf(x: f32) -> i64 needs { Raw } { Raw.toint(c_round(x.to_f64())) }
+
+/// The number without its fraction, whether there was one, and the lowest bit of the whole part.
+@inline(always) @overflow(wrap) fn wide_chop(x: Wide) -> (Wide, u64, u64) {
+    let e = x.top()
+    if e >= 0x3fff + 63 { return (x, 0, 1) }
+    if e < 0x3fff { return (Wide { m: 0, e: x.e & 0x8000 }, x.m, 0) }
+    let one = 1u64 << (0x3fff + 63 - e)
+    (Wide { m: x.m & (0 - one), e: x.e }, x.m & (one - 1), one)
+}
+/// One further from zero than a whole number.
+@inline(always) @overflow(wrap) fn wide_out_one(w: Wide, one: u64) -> Wide {
+    if one == 0 { return Wide { m: WHOLE, e: (w.e & 0x8000) | 0x3fff } }
+    let m = w.m + one
+    if m < one { Wide { m: WHOLE, e: w.e + 1 } } else { Wide { m, e: w.e } }
+}
+@inline(always) fn quiet(x: Wide) -> Wide needs { Raw } { if x.is_nan() { x.add(x) } else { x } }
+@export("blc_truncl") pub fn wide_trunc(move x: Wide) -> Wide needs { Raw } { let (w, _, _) = wide_chop(x); quiet(w) }
+@export("blc_floorl") pub fn wide_floor(move x: Wide) -> Wide needs { Raw } { let (w, rest, one) = wide_chop(x); if rest != 0 && x.is_neg() { wide_out_one(w, one) } else { quiet(w) } }
+@export("blc_ceill") pub fn wide_ceil(move x: Wide) -> Wide needs { Raw } { let (w, rest, one) = wide_chop(x); if rest != 0 && !x.is_neg() { wide_out_one(w, one) } else { quiet(w) } }
+/// 0 when the fraction is under a half, 1 when it is a half, 2 above.
+@inline(always) @overflow(wrap) fn wide_half(x: Wide, rest: u64, one: u64) -> u32 {
+    if one == 0 { return if x.top() < 0x3ffe { 0 } else if x.m == WHOLE { 1 } else { 2 } }
+    let half = one >> 1
+    if rest < half || half == 0 { 0 } else if rest == half { 1 } else { 2 }
+}
+@export("blc_roundl") pub fn wide_round(move x: Wide) -> Wide needs { Raw } { let (w, rest, one) = wide_chop(x); if rest != 0 && wide_half(x, rest, one) != 0 { wide_out_one(w, one) } else { quiet(w) } }
+@export("blc_roundevenl") pub fn wide_roundeven(move x: Wide) -> Wide needs { Raw } {
+    let (w, rest, one) = wide_chop(x)
+    if rest == 0 { return quiet(w) }
+    let h = wide_half(x, rest, one)
+    if h == 2 || (h == 1 && (w.m & one) != 0) { wide_out_one(w, one) } else { w }
+}
+@export("blc_rintl") pub fn wide_rint(move x: Wide) -> Wide needs { Raw } { Raw.w_rint(x) }
+@export("blc_nearbyintl") @overflow(wrap) pub fn wide_nearbyint(move x: Wide) -> Wide needs { Raw } {
+    let (_, rest, _) = wide_chop(x)
+    if rest == 0 { return quiet(x) }
+    let had = (Raw.x87sw() & 0x20) != 0
+    let r = Raw.w_rint(x)
+    if !had {
+        let env: [u8; 32] = [0; 32]
+        let p = Raw.addr(mut env)
+        Raw.x87env(p)
+        Raw.st32(p + 4, Raw.ld32(p + 4) & ~0x20u32)
+        Raw.set_x87env(p)
+    }
+    r
+}
+@export("blc_lrintl") pub fn wide_lrint(move x: Wide) -> i64 needs { Raw } { Raw.w_toint(x) }
+@export("blc_lroundl") pub fn wide_lround(move x: Wide) -> i64 needs { Raw } { Raw.w_toint(wide_round(x)) }
+
+/// To a whole number that fits `width` bits: C23's fromfp and its relatives. `how` is one of FP_INT_*.
+@inline(always) fn to_width(x: f64, how: i32, width: u32, unsigned: bool, tell: bool) -> f64 needs { Raw } {
+    if width == 0 || size_bits(x) >= INF { return no_answer(real(INF)) }
+    let r = match how { 0 => c_ceil(x), 1 => c_floor(x), 2 => c_trunc(x), 3 => c_round(x), _ => c_roundeven(x) }
+    let fits = if width > 1024 { !unsigned || r >= 0.0 } else if unsigned { r >= 0.0 && r < c_scalbn(1.0, width.to_i32()) } else { let top = c_scalbn(1.0, width.to_i32() - 1); r >= 0.0 - top && r < top }
+    if !fits { return no_answer(real(INF)) }
+    if tell && r != x { Raw.used(Raw.hide(1.0) + 1e-30) }
+    r
+}
+@export("blc_fromfp") pub fn c_fromfp(x: f64, how: i32, width: u32) -> f64 needs { Raw } { to_width(x, how, width, false, false) }
+@export("blc_fromfpx") pub fn c_fromfpx(x: f64, how: i32, width: u32) -> f64 needs { Raw } { to_width(x, how, width, false, true) }
+@export("blc_ufromfp") pub fn c_ufromfp(x: f64, how: i32, width: u32) -> f64 needs { Raw } { to_width(x, how, width, true, false) }
+@export("blc_ufromfpx") pub fn c_ufromfpx(x: f64, how: i32, width: u32) -> f64 needs { Raw } { to_width(x, how, width, true, true) }
+@export("blc_fromfpf") pub fn c_fromfpf(x: f32, how: i32, width: u32) -> f32 needs { Raw } { to_width(x.to_f64(), how, width, false, false).to_f32() }
+@export("blc_fromfpxf") pub fn c_fromfpxf(x: f32, how: i32, width: u32) -> f32 needs { Raw } { to_width(x.to_f64(), how, width, false, true).to_f32() }
+@export("blc_ufromfpf") pub fn c_ufromfpf(x: f32, how: i32, width: u32) -> f32 needs { Raw } { to_width(x.to_f64(), how, width, true, false).to_f32() }
+@export("blc_ufromfpxf") pub fn c_ufromfpxf(x: f32, how: i32, width: u32) -> f32 needs { Raw } { to_width(x.to_f64(), how, width, true, true).to_f32() }
+fn wide_to_width(x: Wide, how: i32, width: u32, unsigned: bool, tell: bool) -> Wide needs { Raw } {
+    if width == 0 || x.is_no() { return wide_no_answer(wide_inf(false)) }
+    let r = match how { 0 => wide_ceil(x), 1 => wide_floor(x), 2 => wide_trunc(x), 3 => wide_round(x), _ => wide_roundeven(x) }
+    let top = wide_pow2(if width > 16383 { 16384 } else if unsigned { width.to_i64() } else { width.to_i64() - 1 })
+    let fits = r.lt(top) && (if unsigned { wide_zero().le(r) } else { top.neg().le(r) })
+    if !fits { return wide_no_answer(wide_inf(false)) }
+    if tell && !r.eq(x) { Raw.used(Raw.hide(1.0) + 1e-30) }
+    r
+}
+@export("blc_fromfpl") pub fn wide_fromfp(move x: Wide, how: i32, width: u32) -> Wide needs { Raw } { wide_to_width(x, how, width, false, false) }
+@export("blc_fromfpxl") pub fn wide_fromfpx(move x: Wide, how: i32, width: u32) -> Wide needs { Raw } { wide_to_width(x, how, width, false, true) }
+@export("blc_ufromfpl") pub fn wide_ufromfp(move x: Wide, how: i32, width: u32) -> Wide needs { Raw } { wide_to_width(x, how, width, true, false) }
+@export("blc_ufromfpxl") pub fn wide_ufromfpx(move x: Wide, how: i32, width: u32) -> Wide needs { Raw } { wide_to_width(x, how, width, true, true) }
+
+// --- signs and kinds
+
+@export("blc_fabsf") pub fn c_fabsf(x: f32) -> f32 needs { Raw } { real32(size32(x)) }
+@export("blc_fabsl") pub fn wide_fabs(move x: Wide) -> Wide needs { Raw } { x.size() }
+@export("blc_copysign") pub fn c_copysign(x: f64, y: f64) -> f64 needs { Raw } { real(size_bits(x) | sign_bit(y)) }
+@export("blc_copysignf") pub fn c_copysignf(x: f32, y: f32) -> f32 needs { Raw } { real32(size32(x) | (bits32(y) & 0x80000000)) }
+@export("blc_copysignl") pub fn wide_copysign(move x: Wide, move y: Wide) -> Wide needs { Raw } { x.signed(y) }
+@inline(always) fn kind(top: u64, all: u64, rest: bool) -> i32 { if top == all { if rest { 0 } else { 1 } } else if top == 0 { if rest { 3 } else { 2 } } else { 4 } }
+@export("blc___fpclassify") pub fn c___fpclassify(x: f64) -> i32 needs { Raw } { kind(size_bits(x) >> 52, 0x7ff, (bits(x) & 0xfffffffffffff) != 0) }
+@export("blc___fpclassifyf") pub fn c___fpclassifyf(x: f32) -> i32 needs { Raw } { kind((size32(x) >> 23).to_u64(), 0xff, (bits32(x) & 0x7fffff) != 0) }
+@export("blc___fpclassifyl") pub fn wide___fpclassify(move x: Wide) -> i32 needs { Raw } { kind(x.top(), 0x7fff, (x.m & 0x7fffffffffffffff) != 0) }
+@export("blc___signbit") pub fn c___signbit(x: f64) -> i32 needs { Raw } { (bits(x) >> 63).to_i32() }
+@export("blc___signbitf") pub fn c___signbitf(x: f32) -> i32 needs { Raw } { (bits32(x) >> 31).to_i32() }
+@export("blc___signbitl") pub fn wide___signbit(move x: Wide) -> i32 needs { Raw } { ((x.e >> 15) & 1).to_i32() }
+@export("blc_isnan") pub fn c_isnan(x: f64) -> i32 needs { Raw } { if is_nan(x) { 1 } else { 0 } }
+@export("blc_isnanf") pub fn c_isnanf(x: f32) -> i32 needs { Raw } { if is_nan32(x) { 1 } else { 0 } }
+@export("blc_isnanl") pub fn wide_isnan(move x: Wide) -> i32 needs { Raw } { if x.is_nan() { 1 } else { 0 } }
+/// 1 and -1 for the two infinities.
+@export("blc_isinf") pub fn c_isinf(x: f64) -> i32 needs { Raw } { if size_bits(x) != INF { 0 } else if sign_bit(x) != 0 { -1 } else { 1 } }
+@export("blc_isinff") pub fn c_isinff(x: f32) -> i32 needs { Raw } { if size32(x) != 0x7f800000 { 0 } else if bits32(x) > 0x80000000 { -1 } else { 1 } }
+@export("blc_isinfl") pub fn wide_isinf(move x: Wide) -> i32 needs { Raw } { if !x.is_inf() { 0 } else if x.is_neg() { -1 } else { 1 } }
+@export("blc_finite") pub fn c_finite(x: f64) -> i32 needs { Raw } { if size_bits(x) < INF { 1 } else { 0 } }
+@export("blc_finitef") pub fn c_finitef(x: f32) -> i32 needs { Raw } { if size32(x) < 0x7f800000 { 1 } else { 0 } }
+@export("blc_finitel") pub fn wide_finite(move x: Wide) -> i32 needs { Raw } { if x.is_no() { 0 } else { 1 } }
+@export("blc___issignaling") pub fn c___issignaling(x: f64) -> i32 needs { Raw } { if is_loud(x) { 1 } else { 0 } }
+@export("blc___issignalingf") pub fn c___issignalingf(x: f32) -> i32 needs { Raw } { if is_loud32(x) { 1 } else { 0 } }
+@export("blc___issignalingl") pub fn wide___issignaling(move x: Wide) -> i32 needs { Raw } { if x.is_loud() { 1 } else { 0 } }
+/// Equal, with the invalid flag and EDOM for a NaN of either kind.
+@export("blc___iseqsig") pub fn c___iseqsig(x: f64, y: f64) -> i32 needs { Raw } { if is_nan(x) || is_nan(y) { let _ = no_answer(real(INF)); return 0 }; if x == y { 1 } else { 0 } }
+@export("blc___iseqsigf") pub fn c___iseqsigf(x: f32, y: f32) -> i32 needs { Raw } { c___iseqsig(x.to_f64(), y.to_f64()) }
+@export("blc___iseqsigl") pub fn wide___iseqsig(move x: Wide, move y: Wide) -> i32 needs { Raw } { if x.is_nan() || y.is_nan() { let _ = no_answer(real(INF)); return 0 }; if x.eq(y) { 1 } else { 0 } }
+
+// --- the payload of a NaN
+
+@overflow(wrap) fn payload_of(text: u64, all: u64) -> u64 needs { Raw } {
+    if Raw.ld8(text) == 0 { return 0 }
+    let end: [u8; 8] = [0; 8]
+    let p = Raw.addr(mut end)
+    let v = c_strtoul(text, p, 0)
+    if Raw.ld8(Raw.ld64(p)) != 0 { 0 } else { v & all }
+}
+@export("blc_nan") pub fn c_nan(text: u64) -> f64 needs { Raw } { real(0x7ff8000000000000 | payload_of(text, 0x7ffffffffffff)) }
+@export("blc_nanf") pub fn c_nanf(text: u64) -> f32 needs { Raw } { real32(0x7fc00000 | payload_of(text, 0x3fffff).to_u32()) }
+@export("blc_nanl") pub fn wide_nan(text: u64) -> Wide needs { Raw } { Wide { m: 0xc000000000000000 | payload_of(text, 0x3fffffffffffffff), e: 0x7fff } }
+@export("blc_getpayload") pub fn c_getpayload(p: u64) -> f64 needs { Raw } { let b = Raw.ld64(p); if !is_nan(real(b)) { return -1.0 }; (b & 0x7ffffffffffff).to_f64() }
+@export("blc_getpayloadf") pub fn c_getpayloadf(p: u64) -> f32 needs { Raw } { let b = Raw.ld32(p); if !is_nan32(real32(b)) { return -1.0 }; (b & 0x3fffff).to_f64().to_f32() }
+@inline(always) @overflow(wrap) fn ld_wide(p: u64) -> Wide needs { Raw } { Wide { m: Raw.ld64(p), e: Raw.ld16(p + 8).to_u64() } }
+@inline(always) @overflow(wrap) fn st_wide(p: u64, v: Wide) needs { Raw } { Raw.st64(p, v.m); Raw.st16(p + 8, (v.e & 0xffff).to_u16()) }
+@export("blc_getpayloadl") pub fn wide_getpayload(p: u64) -> Wide needs { Raw } { let x = ld_wide(p); if !x.is_nan() { return wide(-1.0) }; wide_int((x.m & 0x3fffffffffffffff).to_i64()) }
+/// A payload that is whole and fits, or -1.
+@inline(always) fn payload_in(x: f64, limit: f64) -> i64 { if x >= 0.0 && x < limit && sign_bit(x) == 0 && x.to_i64().to_f64() == x { x.to_i64() } else { -1 } }
+@export("blc_setpayload") pub fn c_setpayload(to: u64, x: f64) -> i32 needs { Raw } { let v = payload_in(x, 2251799813685248.0); Raw.st64(to, if v < 0 { 0 } else { 0x7ff8000000000000 | v.to_u64() }); if v < 0 { 1 } else { 0 } }
+@export("blc_setpayloadsig") pub fn c_setpayloadsig(to: u64, x: f64) -> i32 needs { Raw } { let v = payload_in(x, 2251799813685248.0); Raw.st64(to, if v <= 0 { 0 } else { INF | v.to_u64() }); if v <= 0 { 1 } else { 0 } }
+@export("blc_setpayloadf") pub fn c_setpayloadf(to: u64, x: f32) -> i32 needs { Raw } { let v = payload_in(x.to_f64(), 4194304.0); Raw.st32(to, if v < 0 { 0 } else { 0x7fc00000 | v.to_u32() }); if v < 0 { 1 } else { 0 } }
+@export("blc_setpayloadsigf") pub fn c_setpayloadsigf(to: u64, x: f32) -> i32 needs { Raw } { let v = payload_in(x.to_f64(), 4194304.0); Raw.st32(to, if v <= 0 { 0 } else { 0x7f800000 | v.to_u32() }); if v <= 0 { 1 } else { 0 } }
+@inline(always) fn wide_payload(to: u64, x: Wide, first: u64, least: u64) -> i32 needs { Raw } {
+    let (_, rest, _) = wide_chop(x)
+    let bad = x.is_neg() || rest != 0 || x.top() >= 0x3fff + 62
+    let v = if bad { 0 } else { Raw.w_toint(x).to_u64() }
+    if bad || v < least { st_wide(to, wide_zero()); return 1 }
+    st_wide(to, Wide { m: first | v, e: 0x7fff })
+    0
+}
+@export("blc_setpayloadl") pub fn wide_setpayload(to: u64, move x: Wide) -> i32 needs { Raw } { wide_payload(to, x, 0xc000000000000000, 0) }
+@export("blc_setpayloadsigl") pub fn wide_setpayloadsig(to: u64, move x: Wide) -> i32 needs { Raw } { wide_payload(to, x, WHOLE, 1) }
+@export("blc_canonicalize") pub fn c_canonicalize(to: u64, from: u64) -> i32 needs { Raw } { let x = real(Raw.ld64(from)); Raw.st64(to, bits(if is_nan(x) { x + x } else { x })); 0 }
+@export("blc_canonicalizef") pub fn c_canonicalizef(to: u64, from: u64) -> i32 needs { Raw } { let x = real32(Raw.ld32(from)); Raw.st32(to, bits32(if is_nan32(x) { x + x } else { x })); 0 }
+/// The x87 has patterns that stand for no number: those are refused.
+@export("blc_canonicalizel") @overflow(wrap) pub fn wide_canonicalize(to: u64, from: u64) -> i32 needs { Raw } {
+    let x = ld_wide(from)
+    if x.top() != 0 && (x.m >> 63) == 0 { let _ = no_answer(real(INF)); return 1 }
+    // a subnormal pattern with the first bit set is the smallest normal number
+    st_wide(to, if x.top() == 0 && (x.m >> 63) != 0 { Wide { m: x.m, e: x.e + 1 } } else { quiet(x) })
+    0
+}
+
+// --- order
+
+/// Whether a comes before b, with -0 before 0 and NaNs outside the numbers.
+@inline(always) @overflow(wrap) fn before(a: u64, b: u64) -> bool { let x = a.to_i64(); let y = b.to_i64(); (if x < 0 { x ^ 0x7fffffffffffffff } else { x }) < (if y < 0 { y ^ 0x7fffffffffffffff } else { y }) }
+@inline(always) fn wide_before(a: Wide, b: Wide) -> bool {
+    if a.is_neg() != b.is_neg() { return a.is_neg() }
+    let (x, y) = if a.is_neg() { (b, a) } else { (a, b) }
+    x.top() < y.top() || (x.top() == y.top() && x.m < y.m)
+}
+@inline(always) fn yes(b: bool) -> i32 { if b { 1 } else { 0 } }
+@export("blc_totalorder") pub fn c_totalorder(p: u64, q: u64) -> i32 needs { Raw } { yes(!before(Raw.ld64(q), Raw.ld64(p))) }
+@export("blc_totalordermag") pub fn c_totalordermag(p: u64, q: u64) -> i32 needs { Raw } { yes((Raw.ld64(p) & 0x7fffffffffffffff) <= (Raw.ld64(q) & 0x7fffffffffffffff)) }
+@export("blc_totalorderf") pub fn c_totalorderf(p: u64, q: u64) -> i32 needs { Raw } { yes(!before(Raw.ld32(q).to_u64() << 32, Raw.ld32(p).to_u64() << 32)) }
+@export("blc_totalordermagf") pub fn c_totalordermagf(p: u64, q: u64) -> i32 needs { Raw } { yes((Raw.ld32(p) & 0x7fffffff) <= (Raw.ld32(q) & 0x7fffffff)) }
+@export("blc_totalorderl") pub fn wide_totalorder(p: u64, q: u64) -> i32 needs { Raw } { yes(!wide_before(ld_wide(q), ld_wide(p))) }
+@export("blc_totalordermagl") pub fn wide_totalordermag(p: u64, q: u64) -> i32 needs { Raw } { yes(!wide_before(ld_wide(q).size(), ld_wide(p).size())) }
+
+/// The larger or the smaller. `num` passes over a NaN beside a number, and `size` goes by size first.
+@inline(always) fn pick(x: f64, y: f64, large: bool, num: bool, size: bool) -> f64 needs { Raw } {
+    if is_nan(x) || is_nan(y) {
+        if !num || (is_nan(x) && is_nan(y)) { return x + y }
+        if is_loud(x) || is_loud(y) { Raw.used(Raw.hide(x) + y) }
+        return if is_nan(x) { y } else { x }
+    }
+    if size && size_bits(x) != size_bits(y) { return if (size_bits(x) > size_bits(y)) == large { x } else { y } }
+    if before(bits(x), bits(y)) == large { y } else { x }
+}
+@inline(always) fn wide_pick(x: Wide, y: Wide, large: bool, num: bool, size: bool) -> Wide needs { Raw } {
+    if x.is_nan() || y.is_nan() {
+        if !num || (x.is_nan() && y.is_nan()) { return x.add(y) }
+        if x.is_loud() || y.is_loud() { Raw.w_use(x.add(y)) }
+        return if x.is_nan() { y } else { x }
+    }
+    if size && (x.top() != y.top() || x.m != y.m) { return if wide_before(y.size(), x.size()) == large { x } else { y } }
+    if wide_before(x, y) == large { y } else { x }
+}
+@export("blc_fmaximum") pub fn c_fmaximum(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, true, false, false) }
+@export("blc_fmaximumf") pub fn c_fmaximumf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), true, false, false).to_f32() }
+@export("blc_fmaximuml") pub fn wide_fmaximum(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, true, false, false) }
+@export("blc_fminimum") pub fn c_fminimum(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, false, false, false) }
+@export("blc_fminimumf") pub fn c_fminimumf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), false, false, false).to_f32() }
+@export("blc_fminimuml") pub fn wide_fminimum(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, false, false, false) }
+@export("blc_fmaximum_mag") pub fn c_fmaximum_mag(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, true, false, true) }
+@export("blc_fmaximum_magf") pub fn c_fmaximum_magf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), true, false, true).to_f32() }
+@export("blc_fmaximum_magl") pub fn wide_fmaximum_mag(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, true, false, true) }
+@export("blc_fminimum_mag") pub fn c_fminimum_mag(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, false, false, true) }
+@export("blc_fminimum_magf") pub fn c_fminimum_magf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), false, false, true).to_f32() }
+@export("blc_fminimum_magl") pub fn wide_fminimum_mag(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, false, false, true) }
+@export("blc_fmaximum_num") pub fn c_fmaximum_num(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, true, true, false) }
+@export("blc_fmaximum_numf") pub fn c_fmaximum_numf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), true, true, false).to_f32() }
+@export("blc_fmaximum_numl") pub fn wide_fmaximum_num(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, true, true, false) }
+@export("blc_fminimum_num") pub fn c_fminimum_num(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, false, true, false) }
+@export("blc_fminimum_numf") pub fn c_fminimum_numf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), false, true, false).to_f32() }
+@export("blc_fminimum_numl") pub fn wide_fminimum_num(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, false, true, false) }
+@export("blc_fmaximum_mag_num") pub fn c_fmaximum_mag_num(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, true, true, true) }
+@export("blc_fmaximum_mag_numf") pub fn c_fmaximum_mag_numf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), true, true, true).to_f32() }
+@export("blc_fmaximum_mag_numl") pub fn wide_fmaximum_mag_num(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, true, true, true) }
+@export("blc_fminimum_mag_num") pub fn c_fminimum_mag_num(x: f64, y: f64) -> f64 needs { Raw } { pick(x, y, false, true, true) }
+@export("blc_fminimum_mag_numf") pub fn c_fminimum_mag_numf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), false, true, true).to_f32() }
+@export("blc_fminimum_mag_numl") pub fn wide_fminimum_mag_num(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, false, true, true) }
+// the older four give a NaN for a loud NaN, where the ones above step over it
+@export("blc_fmax") pub fn c_fmax(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, true, true, false) } }
+@export("blc_fmaxf") pub fn c_fmaxf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), true, true, false).to_f32() } }
+@export("blc_fmaxl") pub fn wide_fmax(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, true, true, false) } }
+@export("blc_fmin") pub fn c_fmin(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, false, true, false) } }
+@export("blc_fminf") pub fn c_fminf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), false, true, false).to_f32() } }
+@export("blc_fminl") pub fn wide_fmin(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, false, true, false) } }
+@export("blc_fmaxmag") pub fn c_fmaxmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, true, true, true) } }
+@export("blc_fmaxmagf") pub fn c_fmaxmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), true, true, true).to_f32() } }
+@export("blc_fmaxmagl") pub fn wide_fmaxmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, true, true, true) } }
+@export("blc_fminmag") pub fn c_fminmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, false, true, true) } }
+@export("blc_fminmagf") pub fn c_fminmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), false, true, true).to_f32() } }
+@export("blc_fminmagl") pub fn wide_fminmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, false, true, true) } }

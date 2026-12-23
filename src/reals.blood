@@ -48,7 +48,7 @@ namespace libc;
     let e = (b >> 52) & 0x7ff
     if e == 0x7ff || (b << 1) == 0 { Raw.st32(exponent, 0); return x + x }
     let less: u32 = 1022
-    if e == 0 { b = bits(x * 18014398509481984.0); e = (b >> 52) & 0x7ff; less = 1076 }
+    if e == 0 { b = bits(Raw.hide(x) * 18014398509481984.0); e = (b >> 52) & 0x7ff; less = 1076 }
     Raw.st32(exponent, e.to_u32() - less)
     real((b & 0x800fffffffffffff) | 0x3fe0000000000000)
 }
@@ -58,13 +58,13 @@ namespace libc;
     if e == 0x7ff || (b << 1) == 0 { return x + x }
     let want = e + n.to_i64()
     if e != 0 && want > 0 && want < 0x7ff { return real((b & 0x800fffffffffffff) | (want.to_u64() << 52)) }
-    if e == 0 { b = bits(x * 18014398509481984.0); want = ((b >> 52) & 0x7ff).to_i64() - 54 + n.to_i64() }
+    if e == 0 { b = bits(Raw.hide(x) * 18014398509481984.0); want = ((b >> 52) & 0x7ff).to_i64() - 54 + n.to_i64() }
     let m = b & 0x800fffffffffffff
-    if want >= 0x7ff { set_errno(ERANGE); return real(m | 0x7fe0000000000000) * 2.0 }
+    if want >= 0x7ff { let r = Raw.hide(real(m | 0x7fe0000000000000)) * 2.0; if size_bits(r) == INF { set_errno(ERANGE) }; return r }
     if want > 0 { return real(m | (want.to_u64() << 52)) }
     // below the normal numbers: one multiplication, so that it is rounded once
-    if want < -54 { want = -54 }
-    let r = real(m | ((want + 54).to_u64() << 52)) * real(0x3c90000000000000)
+    if want < -53 { want = -53 }
+    let r = Raw.hide(real(m | ((want + 54).to_u64() << 52))) * real(0x3c90000000000000)
     if size_bits(r) == 0 { set_errno(ERANGE) }
     r
 }
@@ -108,7 +108,7 @@ namespace libc;
 
 // --- logarithms
 
-@inline(always) @overflow(wrap) fn log2_core(x: f64, fused: bool) -> f64 needs { Raw } {
+@inline(always) @overflow(wrap) fn log2_core(x: f64) -> f64 needs { Raw } {
     let ln_hi = real(0x3ff7154765200000)
     let ln_lo = real(0x3de705fc2eefa200)
     let ix = bits(x)
@@ -118,7 +118,7 @@ namespace libc;
         let r = x - 1.0
         let hi: f64 = 0.0
         let lo: f64 = 0.0
-        if fused { hi = r * ln_hi; lo = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - hi) }
+        if fused() { hi = r * ln_hi; lo = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - hi) }
         else { let rhi = high_half(r); hi = rhi * ln_hi; lo = (r - rhi) * ln_hi + r * ln_lo }
         let r2 = r * r
         let r4 = r2 * r2
@@ -131,7 +131,7 @@ namespace libc;
     }
     let top = (ix >> 48).to_u32()
     if top - 0x10 >= 0x7fe0 {
-        if ix * 2 == 0 { set_errno(ERANGE); return real(0xfff0000000000000) }
+        if ix * 2 == 0 { return pole(true) }
         if ix == INF { return x }
         if (top & 0x8000) != 0 || (top & 0x7ff0) == 0x7ff0 { return no_answer(x) }
         ix = bits(x * 4503599627370496.0) - (52u64 << 52)
@@ -144,7 +144,7 @@ namespace libc;
     let r: f64 = 0.0
     let t1: f64 = 0.0
     let t2: f64 = 0.0
-    if fused { r = std.f64.fma(z, invc, -1.0); t1 = r * ln_hi; t2 = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - t1) }
+    if fused() { r = std.f64.fma(z, invc, -1.0); t1 = r * ln_hi; t2 = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - t1) }
     else { let u = Raw.m_log2_tab2(); r = (z - row(u, i * 2) - row(u, i * 2 + 1)) * invc; let rhi = high_half(r); t1 = rhi * ln_hi; t2 = (r - rhi) * ln_hi + r * ln_lo }
     let t3 = exponent_of(tmp) + row(t, i * 2 + 1)
     let hi = t3 + t1
@@ -155,16 +155,14 @@ namespace libc;
     let p = row(a, 0) + r * row(a, 1) + r2 * (row(a, 2) + r * row(a, 3)) + r4 * (row(a, 4) + r * row(a, 5))
     lo + r2 * p + hi
 }
-fn log2_v3(x: f64) -> f64 needs { Raw } { log2_core(x, true) }
-fn log2_v1(x: f64) -> f64 needs { Raw } { log2_core(x, false) }
-@export("blc_log2") pub fn c_log2(x: f64) -> f64 needs { Raw } { if v3() || v3_after_all() { log2_v3(x) } else { log2_v1(x) } }
+@export("blc_log2") pub fn c_log2(x: f64) -> f64 needs { Raw } { log2_core(x) }
 
 @export("blc_log10") @overflow(wrap) pub fn c_log10(x0: f64) -> f64 needs { Raw } {
     let x = x0
     let b = bits(x)
     let k: i64 = 0
     if b - 0x0010000000000000 >= 0x7fe0000000000000 {
-        if (b << 1) == 0 { set_errno(ERANGE); return real(0xfff0000000000000) }
+        if (b << 1) == 0 { return pole(true) }
         if b == INF { return x }
         if b > INF { return no_answer(x) }
         k = -54
@@ -224,7 +222,7 @@ fn tan_near(x0: f64, y0: f64, odd: bool) -> f64 {
 }
 @export("blc_tan") pub fn c_tan(x: f64) -> f64 needs { Raw } {
     let b = size_bits(x)
-    if b <= 0x3fe921fbffffffff { return if b < 0x3e40000000000000 { x } else { tan_near(x, 0.0, false) } }
+    if b <= 0x3fe921fbffffffff { return if b < 0x3e40000000000000 { tiny(x) } else { tan_near(x, 0.0, false) } }
     if b >= INF { return no_answer(x) }
     let (n, a, c) = reduce(x)
     tan_near(a, c, (n & 1) != 0)
@@ -235,30 +233,55 @@ priv const HALF_PI_LOW: f64 = 6.12323399573676603587e-17
     let p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))))
     p / (1.0 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02))))
 }
-@export("blc_asin") pub fn c_asin(x: f64) -> f64 needs { Raw } {
-    let b = size_bits(x)
-    if b >= 0x3ff0000000000000 { return if b == 0x3ff0000000000000 { x * HALF_PI } else { no_answer(x) } }
-    if b < 0x3fe0000000000000 { return if b < 0x3e50000000000000 { x } else { x + x * arc(x * x) } }
-    let z = (1.0 - real(b)) * 0.5
+/// asin of a size from 2^-26 to 1, as two parts.
+@inline(always) fn asin_parts(a: f64) -> (f64, f64) needs { Raw } {
+    if a < 0.5 { return (a, a * arc(a * a)) }
+    let z = (1.0 - a) * 0.5
     let s = std.f64.sqrt(z)
+    if s == 0.0 { return (HALF_PI, HALF_PI_LOW) }
     let r = arc(z)
-    let a: f64 = 0.0
-    if b >= 0x3fef333300000000 { a = HALF_PI - (2.0 * (s + s * r) - HALF_PI_LOW) } else {
-        let f = high_half(s)
-        let c = (z - f * f) / (s + f)
-        a = 0.5 * HALF_PI - (2.0 * s * r - (HALF_PI_LOW - 2.0 * c) - (0.5 * HALF_PI - 2.0 * f))
-    }
-    if sign_bit(x) != 0 { 0.0 - a } else { a }
-}
-@export("blc_acos") pub fn c_acos(x: f64) -> f64 needs { Raw } {
-    let b = size_bits(x)
-    let neg = sign_bit(x) != 0
-    if b >= 0x3ff0000000000000 { return if b != 0x3ff0000000000000 { no_answer(x) } else if neg { 2.0 * HALF_PI } else { 0.0 } }
-    if b < 0x3fe0000000000000 { return if b <= 0x3c60000000000000 { HALF_PI } else { HALF_PI - (x - (HALF_PI_LOW - x * arc(x * x))) } }
-    let z = (1.0 - real(b)) * 0.5
-    let s = std.f64.sqrt(z)
-    if neg { return 2.0 * (HALF_PI - (s + (arc(z) * s - HALF_PI_LOW))) }
     let f = high_half(s)
     let c = (z - f * f) / (s + f)
-    2.0 * (f + (arc(z) * s + c))
+    // pi/2 - 2 (f + c + s r)
+    let (h, l) = quick_sum(HALF_PI, -2.0 * f)
+    (h, l - (2.0 * (c + s * r) - HALF_PI_LOW))
+}
+/// acos of a number from -1 to 1, as two parts.
+@inline(always) fn acos_parts(x: f64) -> (f64, f64) needs { Raw } {
+    let a = sized(x)
+    if a < 6.938893903907228e-18 { return (HALF_PI, HALF_PI_LOW) }
+    if a < 0.5 { let (h, l) = quick_sum(HALF_PI, 0.0 - x); return (h, l - (x * arc(x * x) - HALF_PI_LOW)) }
+    let z = (1.0 - a) * 0.5
+    let s = std.f64.sqrt(z)
+    if s == 0.0 { return if x > 0.0 { (0.0, 0.0) } else { (2.0 * HALF_PI, 2.0 * HALF_PI_LOW) } }
+    let f = high_half(s)
+    let c = (z - f * f) / (s + f) + arc(z) * s
+    if x > 0.0 { return (2.0 * f, 2.0 * c) }
+    let (h, l) = quick_sum(2.0 * HALF_PI, -2.0 * f)
+    (h, l - 2.0 * (c - HALF_PI_LOW))
+}
+@export("blc_asin") pub fn c_asin(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if !(a <= 1.0) { return no_answer(x) }
+    if size_bits(x) < 0x3e50000000000000 { return tiny(x) }
+    let (h, l) = asin_parts(a)
+    if x < 0.0 { 0.0 - (h + l) } else { h + l }
+}
+@export("blc_acos") pub fn c_acos(x: f64) -> f64 needs { Raw } { if !(sized(x) <= 1.0) { return no_answer(x) }; let (h, l) = acos_parts(x); h + l }
+@export("blc_asinpi") pub fn c_asinpi(x: f64) -> f64 needs { Raw } {
+    let a = sized(x)
+    if !(a <= 1.0) { return no_answer(x) }
+    if size_bits(x) < 0x3e00000000000000 { return tiny_times(x, PER_PI, PER_PI_LOW) }
+    let (h, l) = asin_parts(a)
+    let (s, t) = quick_sum(h, l)
+    let (p, e) = pair_mul(s, t, PER_PI, PER_PI_LOW)
+    if x < 0.0 { 0.0 - (p + e) } else { p + e }
+}
+@export("blc_acospi") pub fn c_acospi(x: f64) -> f64 needs { Raw } {
+    if !(sized(x) <= 1.0) { return no_answer(x) }
+    if x == 1.0 { return 0.0 }
+    let (h, l) = acos_parts(x)
+    let (s, t) = quick_sum(h, l)
+    let (p, e) = pair_mul(s, t, PER_PI, PER_PI_LOW)
+    p + e
 }

@@ -1,0 +1,350 @@
+/// Exponents, neighbours, remainders, fused multiply-add, and arithmetic that rounds once to a smaller type.
+/// Our own. The fused multiply-add without hardware follows S. Boldo and G. Melquiond, "Emulation of a FMA
+/// and Correctly Rounded Sums: Proved Algorithms Using Rounding to Odd", IEEE TC 57 (2008).
+namespace libc;
+
+// --- exponents
+
+@export("blc_modff") pub fn c_modff(x: f32, whole: u64) -> f32 needs { Raw } {
+    let w: [f64; 1] = [0.0]
+    let r = c_modf(x.to_f64(), Raw.at_f64(mut w)).to_f32()
+    Raw.st32(whole, bits32(w[0].to_f32()))
+    r
+}
+@export("blc_modfl") pub fn wide_modf(move x: Wide, whole: u64) -> Wide needs { Raw } {
+    let (w, rest, _) = wide_chop(x)
+    st_wide(whole, quiet(w))
+    if x.is_nan() { quiet(x) } else if rest == 0 { Wide { m: 0, e: x.e & 0x8000 } } else { x.sub(w).signed(x) }
+}
+@export("blc_frexpf") pub fn c_frexpf(x: f32, exponent: u64) -> f32 needs { Raw } { c_frexp(x.to_f64(), exponent).to_f32() }
+@export("blc_frexpl") @overflow(wrap) pub fn wide_frexp(move x: Wide, exponent: u64) -> Wide needs { Raw } {
+    if x.is_no() || x.is_zero() { Raw.st32(exponent, 0); return x.add(x) }
+    let (m, e) = wide_unpack(x)
+    Raw.st32(exponent, (e - 0x3ffe).to_i32().to_u32())
+    Wide { m, e: (x.e & 0x8000) | 0x3ffe }
+}
+/// The fraction with its first bit set, and the exponent as if it were stored without a limit.
+@inline(always) @overflow(wrap) fn wide_unpack(x: Wide) -> (u64, i64) {
+    let e = x.top().to_i64()
+    if e != 0 { return (x.m, e) }
+    let up = std.u64.leading_zeros(x.m)
+    (x.m << up, 1 - up.to_i64())
+}
+@export("blc_scalbnf") pub fn c_scalbnf(x: f32, n: i32) -> f32 needs { Raw } { let r = c_scalbn(x.to_f64(), n).to_f32(); if (size32(r) == 0 || size32(r) == 0x7f800000) && x != 0.0 && size32(x) < 0x7f800000 { set_errno(ERANGE) }; r }
+@export("blc_scalbnl") pub fn wide_scalbn(move x: Wide, n: i32) -> Wide needs { Raw } { wide_scalbln(x, n.to_i64()) }
+@inline(always) fn held(n: i64) -> i64 { if n > 70000 { 70000 } else if n < -70000 { -70000 } else { n } }
+@export("blc_scalbln") pub fn c_scalbln(x: f64, n: i64) -> f64 needs { Raw } { c_scalbn(x, held(n).to_i32()) }
+@export("blc_scalblnf") pub fn c_scalblnf(x: f32, n: i64) -> f32 needs { Raw } { c_scalbnf(x, held(n).to_i32()) }
+@export("blc_scalblnl") pub fn wide_scalbln(move x: Wide, n: i64) -> Wide needs { Raw } {
+    let r = x.times2(held(n))
+    if (r.is_no() || r.is_zero()) && !x.is_no() && !x.is_zero() { set_errno(ERANGE) }
+    r
+}
+/// The exponent of a number that is neither 0 nor infinite.
+@inline(always) @overflow(wrap) fn exponent(x: f64) -> i64 { let (_, e) = unpack(size_bits(x)); e - 1023 }
+@export("blc_logb") pub fn c_logb(x: f64) -> f64 needs { Raw } { if size_bits(x) >= INF { x * x } else if x == 0.0 { -1.0 / Raw.hide(0.0) } else { exponent(x).to_f64() } }
+@export("blc_logbf") pub fn c_logbf(x: f32) -> f32 needs { Raw } { c_logb(x.to_f64()).to_f32() }
+@export("blc_logbl") @overflow(wrap) pub fn wide_logb(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return x.mul(x) }; if x.is_zero() { return wide_one().neg().div(wide_nil()) }; let (_, e) = wide_unpack(x); wide_int(e - 0x3fff) }
+@inline(never) fn no_exponent(inf: bool, large: i64, small: i64) -> i64 needs { Raw } { let _ = no_answer(real(INF)); if inf { large } else { small } }
+@inline(always) fn whole_exponent(x: f64, large: i64, small: i64) -> i64 needs { Raw } { if size_bits(x) >= INF || x == 0.0 { no_exponent(size_bits(x) == INF, large, small) } else { exponent(x) } }
+@inline(always) @overflow(wrap) fn wide_exponent(x: Wide, large: i64, small: i64) -> i64 needs { Raw } { if x.is_no() || x.is_zero() { return no_exponent(x.is_inf(), large, small) }; let (_, e) = wide_unpack(x); e - 0x3fff }
+@export("blc_ilogb") pub fn c_ilogb(x: f64) -> i32 needs { Raw } { whole_exponent(x, 0x7fffffff, -0x80000000).to_i32() }
+@export("blc_ilogbf") pub fn c_ilogbf(x: f32) -> i32 needs { Raw } { whole_exponent(x.to_f64(), 0x7fffffff, -0x80000000).to_i32() }
+@export("blc_ilogbl") pub fn wide_ilogb(move x: Wide) -> i32 needs { Raw } { wide_exponent(x, 0x7fffffff, -0x80000000).to_i32() }
+priv const LEAST: i64 = -0x7fffffffffffffff - 1
+@export("blc_llogb") pub fn c_llogb(x: f64) -> i64 needs { Raw } { whole_exponent(x, 0x7fffffffffffffff, LEAST) }
+@export("blc_llogbf") pub fn c_llogbf(x: f32) -> i64 needs { Raw } { whole_exponent(x.to_f64(), 0x7fffffffffffffff, LEAST) }
+@export("blc_llogbl") pub fn wide_llogb(move x: Wide) -> i64 needs { Raw } { wide_exponent(x, 0x7fffffffffffffff, LEAST) }
+@export("blc_significand") pub fn c_significand(x: f64) -> f64 needs { Raw } { if x == 0.0 || size_bits(x) == INF { let _ = no_answer(real(INF)); return x }; if is_nan(x) { return x + x }; let (m, _) = unpack(size_bits(x)); real((m & 0xfffffffffffff) | 0x3ff0000000000000 | sign_bit(x)) }
+@export("blc_significandf") pub fn c_significandf(x: f32) -> f32 needs { Raw } { c_significand(x.to_f64()).to_f32() }
+@export("blc_significandl") pub fn wide_significand(move x: Wide) -> Wide needs { Raw } { if x.is_zero() { Raw.w_use(wide_one().div(wide_nil())); return x }; if x.is_no() { return x.add(x) }; let (m, _) = wide_unpack(x); Wide { m, e: (x.e & 0x8000) | 0x3fff } }
+/// The oldest of them: a power of two given as a double.
+@export("blc_scalb") pub fn c_scalb(x: f64, n: f64) -> f64 needs { Raw } {
+    if is_nan(x) || is_nan(n) { return x * n }
+    if size_bits(n) == INF {
+        if n > 0.0 { return if x == 0.0 { no_answer(n) } else { x * n } }
+        return if size_bits(x) == INF { no_answer(x) } else { x / (0.0 - n) }
+    }
+    if c_rint(n) != n { return no_answer(real(INF)) }
+    c_scalbn(x, (if n > 65000.0 { 65000.0 } else if n < -65000.0 { -65000.0 } else { n }).to_i32())
+}
+@export("blc_scalbf") pub fn c_scalbf(x: f32, n: f32) -> f32 needs { Raw } { let r = c_scalb(x.to_f64(), n.to_f64()).to_f32(); if (size32(r) == 0 || size32(r) == 0x7f800000) && x != 0.0 && size32(x) < 0x7f800000 && size32(n) < 0x7f800000 { set_errno(ERANGE) }; r }
+@export("blc_scalbl") pub fn wide_scalb(move x: Wide, move n: Wide) -> Wide needs { Raw } {
+    if x.is_nan() || n.is_nan() { return x.mul(n) }
+    if n.is_inf() {
+        if !n.is_neg() { return if x.is_zero() { wide_no_answer(n) } else { x.mul(n) } }
+        return if x.is_inf() { wide_no_answer(x) } else { x.div(n.neg()) }
+    }
+    if !wide_trunc(n).eq(n) { return wide_no_answer(wide_inf(false)) }
+    let limit = wide(70000.0)
+    wide_scalbln(x, if limit.lt(n) { 70000 } else if n.lt(limit.neg()) { -70000 } else { Raw.w_toint(n) })
+}
+
+// --- neighbours
+
+@inline(always) @overflow(wrap) fn step(b: u64, up: bool) -> u64 { if (b << 1) == 0 { if up { 1 } else { 0x8000000000000001 } } else if (b >> 63 == 0) == up { b + 1 } else { b - 1 } }
+@inline(always) @overflow(wrap) fn step32(b: u32, up: bool) -> u32 { if (b << 1) == 0 { if up { 1 } else { 0x80000001 } } else if (b >> 31 == 0) == up { b + 1 } else { b - 1 } }
+@inline(always) @overflow(wrap) fn wide_step(x: Wide, up: bool) -> Wide {
+    if x.is_zero() { return Wide { m: 1, e: if up { 0 } else { 0x8000 } } }
+    if !x.is_neg() == up {
+        let m = x.m + 1
+        // past the last fraction, or from the subnormal numbers to the normal ones
+        if m == 0 { Wide { m: WHOLE, e: x.e + 1 } } else if m == WHOLE { Wide { m, e: x.e | 1 } } else { Wide { m, e: x.e } }
+    } else {
+        let m = x.m - 1
+        if x.m == WHOLE { if x.top() <= 1 { Wide { m, e: x.e & 0x8000 } } else { Wide { m: 0xffffffffffffffff, e: x.e - 1 } } } else { Wide { m, e: x.e } }
+    }
+}
+/// The flags and the error of a neighbour that is infinite or close to 0. The first number beside 0 has only the flag.
+@inline(always) fn told(r: f64, first: bool) -> f64 needs { Raw } {
+    if first { underflow(); return r }
+    if size_bits(r) >= INF { let _ = too_big(false) } else if size_bits(r) < 0x10000000000000 { let _ = too_small(false) }
+    r
+}
+@inline(always) fn told32(r: f32, first: bool) -> f32 needs { Raw } {
+    if first { underflow(); return r }
+    if size32(r) >= 0x7f800000 { let _ = too_big(false) } else if size32(r) < 0x800000 { let _ = too_small(false) }
+    r
+}
+@inline(always) fn wide_told(r: Wide, first: bool) -> Wide needs { Raw } {
+    if first { underflow(); return r }
+    if r.is_no() { let _ = too_big(false) } else if r.top() == 0 { let _ = too_small(false) }
+    r
+}
+@export("blc_nextafter") pub fn c_nextafter(x: f64, y: f64) -> f64 needs { Raw } { if is_nan(x) || is_nan(y) { x + y } else if x == y { y } else { told(real(step(bits(x), x < y)), x == 0.0) } }
+@export("blc_nextafterf") pub fn c_nextafterf(x: f32, y: f32) -> f32 needs { Raw } { if is_nan32(x) || is_nan32(y) { x + y } else if x == y { y } else { told32(real32(step32(bits32(x), x < y)), x == 0.0) } }
+@export("blc_nextafterl") pub fn wide_nextafter(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_nan() || y.is_nan() { x.add(y) } else if x.eq(y) { y } else { wide_told(wide_step(x, x.lt(y)), x.is_zero()) } }
+@export("blc_nexttoward") pub fn wide_nexttoward(x: f64, move y: Wide) -> f64 needs { Raw } { let w = wide(x); if is_nan(x) || y.is_nan() { w.add(y).to() } else if w.eq(y) { y.to() } else { told(real(step(bits(x), w.lt(y))), x == 0.0) } }
+@export("blc_nexttowardf") pub fn wide_nexttowardf(x: f32, move y: Wide) -> f32 needs { Raw } { let w = Raw.w_off(x); if is_nan32(x) || y.is_nan() { Raw.w_tof(w.add(y)) } else if w.eq(y) { Raw.w_tof(y) } else { told32(real32(step32(bits32(x), w.lt(y))), x == 0.0) } }
+@export("blc_nextup") pub fn c_nextup(x: f64) -> f64 needs { Raw } { if is_nan(x) || bits(x) == INF { x + x } else { real(step(bits(x), true)) } }
+@export("blc_nextupf") pub fn c_nextupf(x: f32) -> f32 needs { Raw } { if is_nan32(x) || bits32(x) == 0x7f800000 { x + x } else { real32(step32(bits32(x), true)) } }
+@export("blc_nextupl") pub fn wide_nextup(move x: Wide) -> Wide needs { Raw } { if x.is_nan() || (x.is_inf() && !x.is_neg()) { x.add(x) } else { wide_step(x, true) } }
+@export("blc_nextdown") pub fn c_nextdown(x: f64) -> f64 needs { Raw } { 0.0 - c_nextup(0.0 - x) }
+@export("blc_nextdownf") pub fn c_nextdownf(x: f32) -> f32 needs { Raw } { real32(bits32(c_nextupf(real32(bits32(x) ^ 0x80000000))) ^ 0x80000000) }
+@export("blc_nextdownl") pub fn wide_nextdown(move x: Wide) -> Wide needs { Raw } { wide_nextup(x.neg()).neg() }
+
+@export("blc_fdim") pub fn c_fdim(x: f64, y: f64) -> f64 needs { Raw } {
+    if x <= y { return 0.0 }
+    let r = x - y
+    if size_bits(r) == INF && size_bits(x) < INF && size_bits(y) < INF { set_errno(ERANGE) }
+    r
+}
+@export("blc_fdimf") pub fn c_fdimf(x: f32, y: f32) -> f32 needs { Raw } {
+    if x <= y { return 0.0 }
+    let r = x - y
+    if size32(r) == 0x7f800000 && size32(x) < 0x7f800000 && size32(y) < 0x7f800000 { set_errno(ERANGE) }
+    r
+}
+@export("blc_fdiml") pub fn wide_fdim(move x: Wide, move y: Wide) -> Wide needs { Raw } {
+    if x.le(y) { return wide_zero() }
+    let r = x.sub(y)
+    if r.is_inf() && !x.is_no() && !y.is_no() { set_errno(ERANGE) }
+    r
+}
+
+// --- remainders
+
+@export("blc_fmodf") pub fn c_fmodf(x: f32, y: f32) -> f32 needs { Raw } { c_fmod(x.to_f64(), y.to_f64()).to_f32() }
+/// Whether a remainder has no answer: a division by 0 or of infinity.
+@inline(always) fn no_rest(x: Wide, y: Wide) -> bool { !x.is_nan() && !y.is_nan() && (x.is_inf() || y.is_zero()) }
+@export("blc_fmodl") pub fn wide_fmod(move x: Wide, move y: Wide) -> Wide needs { Raw } {
+    if no_rest(x, y) { return wide_no_answer(wide_inf(false)) }
+    if x.is_no() || y.is_no() { return if x.is_nan() || y.is_nan() { x.add(y) } else { x } }
+    Raw.w_rest(x, y)
+}
+/// The remainder toward zero of two sizes, x < infinity and y > 0, and the last bits of the quotient.
+@inline(always) @overflow(wrap) fn rest_and_quotient(x: f64, y: f64) -> (f64, u64) {
+    if x < y { return (x, 0) }
+    let (ma, ea) = unpack(bits(x))
+    let (mb, eb) = unpack(bits(y))
+    let left = ea - eb
+    let q = ma / mb
+    let r = ma - q * mb
+    while left > 0 {
+        let n = if left > 11 { 11 } else { left }
+        r = r << n.to_u64()
+        let d = r / mb
+        r = r - d * mb
+        q = (q << n.to_u64()) + d
+        left -= n
+    }
+    if r == 0 { return (0.0, q) }
+    let up = std.u64.leading_zeros(r) - 11
+    let e = eb - up.to_i64()
+    (real(if e > 0 { ((r << up) & 0xfffffffffffff) | (e.to_u64() << 52) } else if eb >= 1 { r << (eb - 1).to_u64() } else { r >> (1 - eb).to_u64() }), q)
+}
+@inline(always) @overflow(wrap) fn near_rest(x: f64, y0: f64) -> (f64, i32) needs { Raw } {
+    let y = real(size_bits(y0))
+    let a = real(size_bits(x))
+    if is_nan(x) || is_nan(y0) { return (x + y0, 0) }
+    if size_bits(x) == INF || y == 0.0 { let d = Raw.hide(0.0); return (d / d, 0) }
+    if size_bits(y) == INF { return (x, 0) }
+    let (r, q) = rest_and_quotient(a, y)
+    let other = y - r
+    if r > other || (r == other && (q & 1) != 0) { r = 0.0 - other; q += 1 }
+    let low = (q & 0x7fffffff).to_i32()
+    (real(bits(r) ^ sign_bit(x)), if sign_bit(x) != sign_bit(y0) { 0 - low } else { low })
+}
+@export("blc_remainder") pub fn c_remainder(x: f64, y: f64) -> f64 needs { Raw } { let (r, _) = near_rest(x, y); if is_nan(r) && !is_nan(x) && !is_nan(y) { set_errno(33) }; r }
+@export("blc_remquo") pub fn c_remquo(x: f64, y: f64, quotient: u64) -> f64 needs { Raw } { let (r, q) = near_rest(x, y); Raw.st32(quotient, q.to_u32()); r }
+@export("blc_remainderf") pub fn c_remainderf(x: f32, y: f32) -> f32 needs { Raw } { c_remainder(x.to_f64(), y.to_f64()).to_f32() }
+@export("blc_remquof") pub fn c_remquof(x: f32, y: f32, quotient: u64) -> f32 needs { Raw } { let (r, q) = near_rest(x.to_f64(), y.to_f64()); Raw.st32(quotient, q.to_u32()); r.to_f32() }
+@inline(always) @overflow(wrap) fn wide_near_rest(x: Wide, y: Wide) -> (Wide, i32) needs { Raw } {
+    if no_rest(x, y) { let d = wide_nil(); return (d.div(d), 0) }
+    if x.is_no() || y.is_no() { return (if x.is_nan() || y.is_nan() { x.add(y) } else { x }, 0) }
+    let word: [u64; 1] = [0]
+    let p = Raw.at_u64(mut word)
+    let r = Raw.w_nearest_rest(x, y, p)
+    let q = Raw.ld32(p).to_i32()
+    (if r.is_zero() { r.signed(x) } else { r }, if x.is_neg() != y.is_neg() { 0 - q } else { q })
+}
+@export("blc_remainderl") pub fn wide_remainder(move x: Wide, move y: Wide) -> Wide needs { Raw } { let (r, _) = wide_near_rest(x, y); if no_rest(x, y) { set_errno(33) }; r }
+@export("blc_remquol") pub fn wide_remquo(move x: Wide, move y: Wide, quotient: u64) -> Wide needs { Raw } { let (r, q) = wide_near_rest(x, y); Raw.st32(quotient, q.to_u32()); r }
+
+// --- one rounding to a smaller type
+
+/// The flags an operation of the x87 left, given to SSE's word, and the error a result calls for.
+@inline(always) @overflow(wrap) fn after_odd(flags: u32) needs { Raw } { if (flags & 0x3d) != 0 { Raw.set_mxcsr(Raw.mxcsr() | (flags & 0x3d)) } }
+@inline(always) fn odd_add(a: Wide, b: Wide) -> Wide needs { Raw } { let w: [u64; 1] = [0]; let p = Raw.at_u64(mut w); let r = Raw.w_odd_add(a, b, p); after_odd(Raw.ld32(p)); if r.is_zero() { a.add(b) } else { r } }
+@inline(always) fn odd_mul(a: Wide, b: Wide) -> Wide needs { Raw } { let w: [u64; 1] = [0]; let p = Raw.at_u64(mut w); let r = Raw.w_odd_mul(a, b, p); after_odd(Raw.ld32(p)); r }
+@inline(always) fn odd_div(a: Wide, b: Wide) -> Wide needs { Raw } { let w: [u64; 1] = [0]; let p = Raw.at_u64(mut w); let r = Raw.w_odd_div(a, b, p); after_odd(Raw.ld32(p)); r }
+@inline(always) fn odd_sqrt(a: Wide) -> Wide needs { Raw } { let w: [u64; 1] = [0]; let p = Raw.at_u64(mut w); let r = Raw.w_odd_sqrt(a, p); after_odd(Raw.ld32(p)); r }
+/// The error number for a result that is infinite, zero or no number although `fine` says its arguments were numbers.
+@inline(always) fn judged(r: f64, fine: bool, exact_zero: bool) -> f64 needs { Raw } {
+    if fine { if is_nan(r) { set_errno(33) } else if size_bits(r) == INF || (r == 0.0 && !exact_zero) { set_errno(ERANGE) } }
+    r
+}
+@inline(always) fn judged32(r: f32, fine: bool, exact_zero: bool) -> f32 needs { Raw } {
+    if fine { if is_nan32(r) { set_errno(33) } else if size32(r) == 0x7f800000 || (r == 0.0 && !exact_zero) { set_errno(ERANGE) } }
+    r
+}
+@inline(always) fn Wide.fine(a: Wide) -> bool { !a.is_no() }
+@export("blc_fadd") pub fn wide_fadd(x: f64, y: f64) -> f32 needs { Raw } { let a = wide(x); let b = wide(y); let r = odd_add(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_faddl") pub fn wide_faddl(move a: Wide, move b: Wide) -> f32 needs { Raw } { let r = odd_add(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_daddl") pub fn wide_daddl(move a: Wide, move b: Wide) -> f64 needs { Raw } { let r = odd_add(a, b); judged(r.to(), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_fsub") pub fn wide_fsub(x: f64, y: f64) -> f32 needs { Raw } { let a = wide(x); let b = wide(y); let r = if b.is_nan() { a.add(b) } else { odd_add(a, b.neg()) }; judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_fsubl") pub fn wide_fsubl(move a: Wide, move b: Wide) -> f32 needs { Raw } { let r = if b.is_nan() { a.add(b) } else { odd_add(a, b.neg()) }; judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_dsubl") pub fn wide_dsubl(move a: Wide, move b: Wide) -> f64 needs { Raw } { let r = if b.is_nan() { a.add(b) } else { odd_add(a, b.neg()) }; judged(r.to(), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), r.is_zero()) }
+@export("blc_fmul") pub fn wide_fmul(x: f64, y: f64) -> f32 needs { Raw } { let a = wide(x); let b = wide(y); let r = odd_mul(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_zero()) }
+@export("blc_fmull") pub fn wide_fmull(move a: Wide, move b: Wide) -> f32 needs { Raw } { let r = odd_mul(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_zero()) }
+@export("blc_dmull") pub fn wide_dmull(move a: Wide, move b: Wide) -> f64 needs { Raw } { let r = odd_mul(a, b); judged(r.to(), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_zero()) }
+@export("blc_fdiv") pub fn wide_fdiv(x: f64, y: f64) -> f32 needs { Raw } { let a = wide(x); let b = wide(y); let r = odd_div(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_inf()) }
+@export("blc_fdivl") pub fn wide_fdivl(move a: Wide, move b: Wide) -> f32 needs { Raw } { let r = odd_div(a, b); judged32(Raw.w_tof(r), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_inf()) }
+@export("blc_ddivl") pub fn wide_ddivl(move a: Wide, move b: Wide) -> f64 needs { Raw } { let r = odd_div(a, b); judged(r.to(), (a.fine() && b.fine()) || (r.is_nan() && !a.is_nan() && !b.is_nan()), a.is_zero() || b.is_inf()) }
+// _Float32x and _Float64 are both double here, so there is nothing to narrow
+@export("blc_f32xaddf64") pub fn c_f32xaddf64(x: f64, y: f64) -> f64 needs { Raw } { let r = x + y; judged(r, size_bits(x) < INF && size_bits(y) < INF || is_nan(r) && !is_nan(x) && !is_nan(y), r == 0.0) }
+@export("blc_f32xsubf64") pub fn c_f32xsubf64(x: f64, y: f64) -> f64 needs { Raw } { let r = x - y; judged(r, size_bits(x) < INF && size_bits(y) < INF || is_nan(r) && !is_nan(x) && !is_nan(y), r == 0.0) }
+@export("blc_f32xmulf64") pub fn c_f32xmulf64(x: f64, y: f64) -> f64 needs { Raw } { let r = x * y; judged(r, size_bits(x) < INF && size_bits(y) < INF || is_nan(r) && !is_nan(x) && !is_nan(y), x == 0.0 || y == 0.0) }
+@export("blc_f32xdivf64") pub fn c_f32xdivf64(x: f64, y: f64) -> f64 needs { Raw } { let r = x / y; judged(r, size_bits(x) < INF && size_bits(y) < INF || is_nan(r) && !is_nan(x) && !is_nan(y), x == 0.0 || size_bits(y) == INF) }
+@export("blc_fsqrt") pub fn wide_fsqrt(x: f64) -> f32 needs { Raw } { let a = wide(x); let r = odd_sqrt(a); judged32(Raw.w_tof(r), a.fine() || (r.is_nan() && !a.is_nan()), a.is_zero()) }
+@export("blc_fsqrtl") pub fn wide_fsqrtl(move a: Wide) -> f32 needs { Raw } { let r = odd_sqrt(a); judged32(Raw.w_tof(r), a.fine() || (r.is_nan() && !a.is_nan()), a.is_zero()) }
+@export("blc_dsqrtl") pub fn wide_dsqrtl(move a: Wide) -> f64 needs { Raw } { let r = odd_sqrt(a); judged(r.to(), a.fine() || (r.is_nan() && !a.is_nan()), a.is_zero()) }
+
+// --- fused multiply-add
+
+@inline(always) fn wide_two_sum(a: Wide, b: Wide) -> (Wide, Wide) needs { Raw } { let s = a.add(b); let t = s.sub(a); (s, a.sub(s.sub(t)).add(b.sub(t))) }
+/// The product and what its rounding lost, by halves of 32 bits.
+@inline(always) fn wide_two_mul(a: Wide, b: Wide) -> (Wide, Wide) needs { Raw } {
+    let (ah, al) = wide_halves(a)
+    let (bh, bl) = wide_halves(b)
+    let p = a.mul(b)
+    (p, ah.mul(bh).sub(p).add(ah.mul(bl)).add(al.mul(bh)).add(al.mul(bl)))
+}
+@inline(always) fn wide_halves(a: Wide) -> (Wide, Wide) needs { Raw } { let h = Wide { m: a.m & 0xffffffff00000000, e: a.e }; (h, a.sub(h)) }
+/// a * b + c for doubles, rounded to odd: exact in the x87's 64 bits but for that last rounding.
+@inline(always) fn odd_fma(x: f64, y: f64, z: f64) -> Wide needs { Raw } {
+    let a = wide(x)
+    let b = wide(y)
+    let c = wide(z)
+    let (uh, ul) = wide_two_mul(a, b)
+    if ul.is_zero() { return odd_add(uh, c) }
+    let (th, tl) = wide_two_sum(c, ul)
+    let (vh, vl) = wide_two_sum(uh, th)
+    odd_add(vh, odd_add(tl, vl))
+}
+
+/// x * y + z when one of them is infinite, NaN or 0: nothing is rounded, or only once.
+@inline(never) fn fma_edge(x: f64, y: f64, z: f64) -> f64 needs { Raw } { if is_nan(z) || (size_bits(z) == INF && size_bits(x) < INF && size_bits(y) < INF) { z + z } else { Raw.hide(x) * y + z } }
+@inline(always) fn all_fine(x: f64, y: f64, z: f64) -> bool { size_bits(x) < INF && size_bits(y) < INF && size_bits(z) < INF }
+@export("blc_fma") pub fn c_fma(x: f64, y: f64, z: f64) -> f64 needs { Raw } {
+    if fused() { return std.f64.fma(x, y, z) }
+    if !all_fine(x, y, z) || x == 0.0 || y == 0.0 { return fma_edge(x, y, z) }
+    odd_fma(x, y, z).to()
+}
+@export("blc_fmaf") pub fn c_fmaf(x: f32, y: f32, z: f32) -> f32 needs { Raw } {
+    if fused() { return std.f32.fma(x, y, z) }
+    if is_nan32(z) { return fma_edge(x.to_f64(), y.to_f64(), z.to_f64()).to_f32() }
+    // the product of two floats is a double
+    let p = x.to_f64() * y.to_f64()
+    if size_bits(p) >= INF || size32(z) >= 0x7f800000 || p == 0.0 { return fma_edge(x.to_f64(), y.to_f64(), z.to_f64()).to_f32() }
+    let r = odd_add(wide(p), wide(z.to_f64()))
+    Raw.w_tof(r)
+}
+@overflow(wrap) fn wide_fma_any(x: Wide, y: Wide, z: Wide, odd: bool) -> Wide needs { Raw } {
+    if z.is_nan() { return if (x.is_zero() && y.is_inf()) || (x.is_inf() && y.is_zero()) { x.mul(y).add(z) } else { z.add(z) } }
+    if z.is_no() && !x.is_no() && !y.is_no() { return z }
+    if x.is_no() || y.is_no() || x.is_zero() || y.is_zero() { return x.mul(y).add(z) }
+    // fractions near 1, and one power of two put back at the end
+    let (mx, ex) = wide_unpack(x)
+    let (my, ey) = wide_unpack(y)
+    let a = Wide { m: mx, e: (x.e & 0x8000) | 0x3fff }
+    let b = Wide { m: my, e: (y.e & 0x8000) | 0x3fff }
+    let e = ex + ey - 2 * 0x3fff
+    if z.is_zero() { let (h, l) = wide_two_mul(a, b); if l.is_zero() { let r = h.times2(e); return if r.is_zero() && odd { r.signed(h) } else { r } } }
+    let c = wide_zero()
+    if !z.is_zero() {
+        let (mz, ez) = wide_unpack(z)
+        let far = ez - 0x3fff - e
+        if far > 140 {
+            // the product is a speck beside z
+            let speck = Wide { m: WHOLE, e: ((x.e ^ y.e) & 0x8000) | (0x3fff - 70) }
+            let one = Wide { m: mz, e: (z.e & 0x8000) | 0x3fff }
+            return wide_put_back(one, speck, ez - 0x3fff, odd)
+        }
+        c = Wide { m: mz, e: (z.e & 0x8000) | (0x3fff + (if far < -200 { -200 } else { far })).to_u64() }
+    }
+    let (uh, ul) = wide_two_mul(a, b)
+    let (th, tl) = wide_two_sum(c, ul)
+    let (vh, vl) = wide_two_sum(uh, th)
+    wide_put_back(vh, odd_add(tl, vl), e, odd)
+}
+/// (hi + lo) * 2^n, rounded once, also where the result is subnormal.
+@overflow(wrap) fn wide_put_back(hi: Wide, lo: Wide, n: i64, odd: bool) -> Wide needs { Raw } {
+    let r = if odd { odd_add(hi, lo) } else { hi.add(lo) }
+    if r.is_zero() { return r }
+    let e = r.top().to_i64() + n
+    if e > 0 || odd { return if e > 0 && e < 0x7fff { Wide { m: r.m, e: (r.e & 0x8000) | e.to_u64() } } else { r.times2(n) } }
+    // below the normal numbers: beside 2^63, the last bit is where the smallest number will be
+    let c = Wide { m: WHOLE, e: (r.e & 0x8000) | (0x3fff + 63) }
+    let up = n + 16445
+    let (s, t) = wide_two_sum(c, hi.times2(up))
+    let f = odd_add(t, lo.times2(up))
+    if !f.is_zero() { underflow() }
+    let w = s.add(f).sub(c)
+    // the flags come with the product, which is exact otherwise
+    if w.is_zero() { return wide_pow2(-16382).mul(wide_pow2(-16382)).signed(r) }
+    w.times2(-16445)
+}
+@export("blc_fmal") pub fn wide_fma(move x: Wide, move y: Wide, move z: Wide) -> Wide needs { Raw } { wide_fma_any(x, y, z, false) }
+@export("blc_ffma") pub fn wide_ffma(x: f64, y: f64, z: f64) -> f32 needs { Raw } { if !all_fine(x, y, z) || x == 0.0 || y == 0.0 { return fma_edge(x, y, z).to_f32() }; Raw.w_tof(odd_fma(x, y, z)) }
+@export("blc_ffmal") pub fn wide_ffmal(move x: Wide, move y: Wide, move z: Wide) -> f32 needs { Raw } { Raw.w_tof(wide_fma_any(x, y, z, true)) }
+@export("blc_dfmal") pub fn wide_dfmal(move x: Wide, move y: Wide, move z: Wide) -> f64 needs { Raw } { wide_fma_any(x, y, z, true).to() }
+@export("blc_sqrtf") pub fn c_sqrtf(x: f32) -> f32 needs { Raw } { if x < 0.0 { set_errno(33) }; std.f32.sqrt(x) }
+@export("blc_sqrtl") pub fn wide_sqrt(move x: Wide) -> Wide needs { Raw } { if x.is_neg() && !x.is_nan() && !x.is_zero() { set_errno(33) }; x.sqrt() }
+
+// --- the cube root, from msun by way of musl
+
+@export("blc_cbrt") @overflow(wrap) pub fn c_cbrt(x: f64) -> f64 needs { Raw } {
+    let b = size_bits(x)
+    if b >= INF { return x + x }
+    let h = b >> 32
+    if h < 0x00100000 { if b == 0 { return x }; h = (size_bits(x * 18014398509481984.0) >> 32) / 3 + 696219795 } else { h = h / 3 + 715094163 }
+    let t = real((h << 32) | sign_bit(x))
+    let r = (t * t) * (t / x)
+    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) + ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982))
+    // to 23 bits, so that its square is exact
+    t = real((bits(t) + 0x80000000) & 0xffffffffc0000000)
+    let s = t * t
+    let q = x / s
+    t + t * ((q - t) / (t + t + q))
+}

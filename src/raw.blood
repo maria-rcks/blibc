@@ -5,6 +5,13 @@ namespace libc;
 @repr(C) @derive(Copy) pub struct V16 { a: [u8; 16] }
 @repr(C) @derive(Copy) pub struct V32 { a: [u8; 32] }
 
+/// A long double: the 64 bits of its fraction, then its sign and exponent. `Wide.add` and the others are in src/longdouble.blood.
+@repr(C) @derive(Copy) pub struct Wide { m: u64, e: u64 }
+/// Complex numbers as C returns them.
+@repr(C) @derive(Copy) pub struct Pair { re: f64, im: f64 }
+@repr(C) @derive(Copy) pub struct Pairf { re: f32, im: f32 }
+@repr(C) @derive(Copy) pub struct Pairl { re: Wide, im: Wide }
+
 extern service Raw {
     fn ld8(p: u64) -> u8 = "blp_ld8"
     fn st8(p: u64, v: u8) = "blp_st8"
@@ -149,6 +156,13 @@ extern service Raw {
     fn n_powers() -> u64 = "blp_n_powers"
     fn n_tens() -> u64 = "blp_n_tens"
     fn m_exp_poly() -> u64 = "blp_m_exp_poly"
+    fn m_exp2_poly() -> u64 = "blp_m_exp2_poly"
+    fn m_logf_tab() -> u64 = "blp_m_logf_tab"
+    fn m_log2f_tab() -> u64 = "blp_m_log2f_tab"
+    fn m_bessel_p0() -> u64 = "blp_m_bessel_p0"
+    fn m_bessel_q0() -> u64 = "blp_m_bessel_q0"
+    fn m_bessel_p1() -> u64 = "blp_m_bessel_p1"
+    fn m_bessel_q1() -> u64 = "blp_m_bessel_q1"
     fn m_exp_tab() -> u64 = "blp_m_exp_tab"
     fn m_log_poly1() -> u64 = "blp_m_log_poly1"
     fn m_log_poly() -> u64 = "blp_m_log_poly"
@@ -173,6 +187,50 @@ extern service Raw {
     fn once_undo() -> u64 = "blp_once_undo"
     fn keys() -> u64 = "blp_keys"
     fn jump(buf: u64, v: i32) = "longjmp"
+
+    // floating point: prim/longdouble.ll
+    fn at_f64(mut b: [f64]) -> u64 = "blp_addr"
+    fn at_u64(mut b: [u64]) -> u64 = "blp_addr"
+    fn fused() -> u32 = "blp_fused"
+    fn hide(x: f64) -> f64 = "blp_hide"
+    fn used(x: f64) = "blp_use"
+    fn mxcsr() -> u32 = "blp_mxcsr"
+    fn set_mxcsr(v: u32) = "blp_set_mxcsr"
+    fn x87cw() -> u16 = "blp_x87cw"
+    fn set_x87cw(v: u16) = "blp_set_x87cw"
+    fn x87sw() -> u16 = "blp_x87sw"
+    fn x87clear() = "blp_x87clear"
+    fn x87env(p: u64) = "blp_x87env"
+    fn set_x87env(p: u64) = "blp_set_x87env"
+    fn x87wait() = "blp_x87wait"
+    fn signgam() -> u64 = "blp_signgam"
+    fn w_add(move a: Wide, move b: Wide) -> Wide = "blp_w_add"
+    fn w_sub(move a: Wide, move b: Wide) -> Wide = "blp_w_sub"
+    fn w_mul(move a: Wide, move b: Wide) -> Wide = "blp_w_mul"
+    fn w_div(move a: Wide, move b: Wide) -> Wide = "blp_w_div"
+    fn w_sqrt(move a: Wide) -> Wide = "blp_w_sqrt"
+    fn w_lt(move a: Wide, move b: Wide) -> u32 = "blp_w_lt"
+    fn w_le(move a: Wide, move b: Wide) -> u32 = "blp_w_le"
+    fn w_eq(move a: Wide, move b: Wide) -> u32 = "blp_w_eq"
+    fn w_of(x: f64) -> Wide = "blp_w_of"
+    fn w_off(x: f32) -> Wide = "blp_w_off"
+    fn w_to(move a: Wide) -> f64 = "blp_w_to"
+    fn w_tof(move a: Wide) -> f32 = "blp_w_tof"
+    fn w_ofint(n: i64) -> Wide = "blp_w_ofint"
+    fn w_toint(move a: Wide) -> i64 = "blp_w_toint"
+    fn w_rint(move a: Wide) -> Wide = "blp_w_rint"
+    fn w_f2xm1(move a: Wide) -> Wide = "blp_w_f2xm1"
+    fn w_yl2x(move x: Wide, move y: Wide) -> Wide = "blp_w_yl2x"
+    fn w_yl2xp1(move x: Wide, move y: Wide) -> Wide = "blp_w_yl2xp1"
+    fn w_patan(move x: Wide, move y: Wide) -> Wide = "blp_w_patan"
+    fn w_scale(move x: Wide, move n: Wide) -> Wide = "blp_w_scale"
+    fn w_rest(move x: Wide, move y: Wide) -> Wide = "blp_w_rest"
+    fn w_nearest_rest(move x: Wide, move y: Wide, quotient: u64) -> Wide = "blp_w_nearest_rest"
+    fn w_odd_add(move a: Wide, move b: Wide, flags: u64) -> Wide = "blp_w_odd_add"
+    fn w_odd_mul(move a: Wide, move b: Wide, flags: u64) -> Wide = "blp_w_odd_mul"
+    fn w_odd_div(move a: Wide, move b: Wide, flags: u64) -> Wide = "blp_w_odd_div"
+    fn w_odd_sqrt(move a: Wide, flags: u64) -> Wide = "blp_w_odd_sqrt"
+    fn w_use(move a: Wide) = "blp_w_use"
 
     // public names a program may replace, so that ours call the program's
     fn pub_malloc(n: u64) -> u64 = "malloc"

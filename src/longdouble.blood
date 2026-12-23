@@ -1,0 +1,44 @@
+/// long double. Blood has no type for the x87's 80 bits, so `Wide` holds them as two integers, and each
+/// operation is a primitive of prim/longdouble.ll that ends up as one instruction. A function named `wide_*` is
+/// called by C with long doubles: build/bare.py writes that side of it.
+namespace libc;
+
+@inline(always) fn Wide.add(a: Wide, b: Wide) -> Wide needs { Raw } { Raw.w_add(a, b) }
+@inline(always) fn Wide.sub(a: Wide, b: Wide) -> Wide needs { Raw } { Raw.w_sub(a, b) }
+@inline(always) fn Wide.mul(a: Wide, b: Wide) -> Wide needs { Raw } { Raw.w_mul(a, b) }
+@inline(always) fn Wide.div(a: Wide, b: Wide) -> Wide needs { Raw } { Raw.w_div(a, b) }
+@inline(always) fn Wide.sqrt(a: Wide) -> Wide needs { Raw } { Raw.w_sqrt(a) }
+@inline(always) fn Wide.lt(a: Wide, b: Wide) -> bool needs { Raw } { Raw.w_lt(a, b) != 0 }
+@inline(always) fn Wide.le(a: Wide, b: Wide) -> bool needs { Raw } { Raw.w_le(a, b) != 0 }
+@inline(always) fn Wide.eq(a: Wide, b: Wide) -> bool needs { Raw } { Raw.w_eq(a, b) != 0 }
+@inline(always) fn Wide.to(a: Wide) -> f64 needs { Raw } { Raw.w_to(a) }
+@inline(always) fn wide(x: f64) -> Wide needs { Raw } { Raw.w_of(x) }
+@inline(always) fn wide_int(n: i64) -> Wide needs { Raw } { Raw.w_ofint(n) }
+@inline(always) fn Wide.neg(a: Wide) -> Wide { Wide { m: a.m, e: a.e ^ 0x8000 } }
+@inline(always) fn Wide.size(a: Wide) -> Wide { Wide { m: a.m, e: a.e & 0x7fff } }
+@inline(always) fn Wide.signed(a: Wide, like: Wide) -> Wide { Wide { m: a.m, e: (a.e & 0x7fff) | (like.e & 0x8000) } }
+@inline(always) fn Wide.is_neg(a: Wide) -> bool { (a.e & 0x8000) != 0 }
+/// The exponent as it is stored: 0x3fff for numbers from 1 to 2.
+@inline(always) fn Wide.top(a: Wide) -> u64 { a.e & 0x7fff }
+@inline(always) @overflow(wrap) fn Wide.is_nan(a: Wide) -> bool { (a.e & 0x7fff) == 0x7fff && (a.m << 1) != 0 }
+@inline(always) fn Wide.is_inf(a: Wide) -> bool { (a.e & 0x7fff) == 0x7fff && a.m == 0x8000000000000000 }
+@inline(always) fn Wide.is_zero(a: Wide) -> bool { (a.e & 0x7fff) == 0 && a.m == 0 }
+/// Infinite or not a number.
+@inline(always) fn Wide.is_no(a: Wide) -> bool { (a.e & 0x7fff) == 0x7fff }
+priv const WHOLE: u64 = 0x8000000000000000
+@inline(always) @overflow(wrap) fn wide_pow2(n: i64) -> Wide { Wide { m: WHOLE, e: (n + 0x3fff).to_u64() } }
+@inline(always) fn wide_one() -> Wide { Wide { m: WHOLE, e: 0x3fff } }
+@inline(always) fn wide_zero() -> Wide { Wide { m: 0, e: 0 } }
+/// 0, but the optimizer doesn't know.
+@inline(always) fn wide_nil() -> Wide needs { Raw } { wide(Raw.hide(0.0)) }
+@inline(always) fn wide_inf(neg: bool) -> Wide { Wide { m: WHOLE, e: if neg { 0xffff } else { 0x7fff } } }
+/// x * 2^n, rounded once.
+@inline(always) fn Wide.times2(x: Wide, n: i64) -> Wide needs { Raw } { Raw.w_scale(x, wide_int(n)) }
+
+// --- what C calls when something can't be answered
+
+@inline(never) fn wide_too_big(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let h = Wide { m: WHOLE, e: if neg { 0xfffe } else { 0x7ffe } }; h.mul(wide_pow2(16383)) }
+@inline(never) fn wide_too_small(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let t = Wide { m: WHOLE, e: if neg { 0x8001 } else { 1 } }; t.mul(wide_pow2(-16382)) }
+@inline(never) fn wide_pole(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); (if neg { wide_one().neg() } else { wide_one() }).div(wide_nil()) }
+/// 0/0 for a number, and a number that isn't one quietly back.
+@inline(never) fn wide_no_answer(x: Wide) -> Wide needs { Raw } { if x.is_nan() { return x.add(x) }; set_errno(33); let d = wide_nil(); d.div(d) }

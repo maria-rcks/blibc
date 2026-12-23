@@ -10,9 +10,10 @@ rm -rf "$w" "$lib"; mkdir -p "$w/pkg" "$w/bare" "$w/bc" "$lib"
 cp package.blood src/*.blood "$w/pkg/"
 python3 build/roots.py "$w"/pkg/*.blood >"$w/pkg/main.blood"
 (cd "$w/pkg" && BLOOD_CPU=generic blood build main --emit ir -o ../ir) || { echo "blood refused it" >&2; exit 1; }
-python3 build/bare.py "$w/ir" "$w/bare" symbols.txt prim/*.ll
+python3 build/bare.py "$w/ir" "$w/bare" symbols.txt,symbols-math.txt prim/*.ll
 ls "$w"/bare/*.ll prim/*.ll | xargs -P"$(nproc)" -I{} sh -c '"$1/llvm-as" "$2" -o "$3/$(basename "$2").bc"' _ "$bin" {} "$w/bc"
-"$bin/llvm-link" "$w"/bc/*.bc -o "$w/all.bc"
+"$bin/llvm-link" -S "$w"/bc/*.bc -o "$w/linked.ll"
+python3 build/twice.py "$w/linked.ll" >"$w/all.ll"; "$bin/llvm-as" "$w/all.ll" -o "$w/all.bc"
 # what isn't a public name is private from here on, and falls away if nothing uses it
 sed -nE 's/^@([A-Za-z0-9_]+) = weak .*/\1/p; s/^define weak .*@([A-Za-z0-9_]+)\(.*/\1/p' prim/*.ll >>"$w/bare/public"
 "$bin/opt" -internalize-public-api-file="$w/bare/public" -passes='internalize,globaldce,default<O2>,globaldce' "$w/all.bc" -o "$w/libc.bc"
@@ -32,4 +33,4 @@ missing=$(comm -23 "$w/u" "$w/d" | grep -vxE '__(preinit|init|fini)_array_(start
 wide=$(objdump -d --no-show-raw-insn "$w/libc.o" | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /[yz]mm|\tv[a-z]+ /{print f}' | sort -u | grep -v '_v[34]' || true)
 [ -z "$wide" ] || { echo "AVX in functions for every processor: $wide" >&2; exit 1; }
 size "$w/libc.o" | tail -1 | awk '{print $1" bytes of code, "$2+$3" of data"}'
-[ -n "${KEEP:-}" ] || rm -rf "$w/bc" "$w/all.bc"
+[ -n "${KEEP:-}" ] || rm -rf "$w/bc" "$w/all.bc" "$w/all.ll" "$w/linked.ll"
