@@ -32,8 +32,8 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
 | Mathematics against glibc, 1.6 million values each | never more than one unit in the last place apart, `log10` two; rounding and remainders equal |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
-| musl's libc-test, functional and regression, static | 139 programs: 116 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 10 need something that is missing here. Its mathematics tests aren't counted: most of them don't link |
-| Open POSIX tests from LTP | 1,570 programs: 1,424 pass, 135 end with the same verdict as on glibc, 9 differ, 2 don't link. The 39 for shared memory were run again after a fix |
+| musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics tests aren't counted: most of them don't link |
+| Open POSIX tests from LTP | 1,570 programs: 1,427 pass, 131 end with the same verdict as on glibc, 10 differ, 2 don't link. Eight of the ten need priority ceilings, one was timing and is the same when run again, and `shm_open/37-1` fails for a cause that isn't found |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |

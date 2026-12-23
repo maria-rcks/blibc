@@ -33,7 +33,14 @@ static int quirk(const char *f, long double d) {
   char *x = t + 1; if (*t != '1') return 0; while (*x == '.' || *x == '0') x++; return *x == 'e' && strtold(t, 0) > (d < 0 ? -d : d);
 }
 static int cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return x / 8 < y / 8 ? -1 : x / 8 > y / 8; }
-int main(int c, char **v) {
+/* the generator's numbers are what programs keep, with tables of every size */
+static void seeds(unsigned q) {
+  static const unsigned z[] = {0, 1, 2, 12345, 0x7fffffff, 0x80000000u, 0xffffffffu}; static const int size[] = {8, 31, 32, 64, 100, 128, 256, 300}; static int t[8][80];
+  for (int i = 0; i < 9; i++) { unsigned v = i < 7 ? z[i] : q * 2654435761u + i; srandom(v); for (int k = 0; k < 100; k++) printf("%ld ", random()); srand(v); for (int k = 0; k < 40; k++) printf("%d ", rand()); puts(""); }
+  char *old = initstate(q, (char *)t[0], 8); for (int k = 1; k < 8; k++) { char *p = initstate(q + k, (char *)t[k], size[k]); printf("%d ", p == (char *)t[k - 1]); for (int j = 0; j < 80; j++) printf("%ld ", random()); }
+  for (int k = 0; k < 24; k++) { setstate((char *)t[k * 5 % 8]); printf("%ld %ld ", random(), random()); if (k == 9) srandom(7); } setstate(old); printf("%ld\n", random());
+}
+int main(int c, char **v) { seeds(atoi(v[1]));
   s = strtoull(v[1], 0, 10) * 0x9e3779b97f4a7c15ull + 1; long n = atol(v[2]); static char f[64], b[12000]; char *e;
   static const char *il[] = {"hh", "h", "", "l", "ll", "z", "j", "t"};
   for (long i = 0; i < n; i++) {

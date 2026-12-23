@@ -1,5 +1,4 @@
 functional/iconv_open
-functional/random
 functional/swprintf
 functional/tgmath
 regression/iconv-roundtrips
