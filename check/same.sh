@@ -6,7 +6,7 @@
 set -euo pipefail; cd "$(dirname "$0")/.."
 n=$1 r=$2 k=${3:-$(nproc)} b=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1) t=out/check/$1; rm -rf "$t"; mkdir -p "$t"/{a,b}
 "$b/clang" -O1 -w -fno-builtin -c "check/$n.c" -o "$t/$n.o"
-"$b/clang" "$t/$n.o" -lm -o "$t/glibc"
+"$b/clang" "$t/$n.o" -lm -lresolv -o "$t/glibc"
 extra=(); [ -n "${PLAIN:-}" ] && { "$b/clang" -O1 -w -c check/plain.c -o "$t/plain.o"; extra=("$t/plain.o"); }
 "$b/clang" -static -nostdlib -fuse-ld=lld out/lib/crt1.o "$t/$n.o" ${extra[@]+"${extra[@]}"} out/lib/libc.a -o "$t/blibc"
 known=$PWD/check/known/$n; [ -f "$known" ] || known=/dev/null
