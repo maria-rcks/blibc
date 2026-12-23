@@ -12,6 +12,10 @@ namespace libc;
 @inline(always) fn is_loud(x: f64) -> bool { is_nan(x) && (bits(x) & 0x8000000000000) == 0 }
 @inline(always) fn is_loud32(x: f32) -> bool { is_nan32(x) && (bits32(x) & 0x400000) == 0 }
 @inline(always) fn Wide.is_loud(x: Wide) -> bool { x.is_nan() && (x.m & 0x4000000000000000) == 0 }
+/// Sums that are only meant for one side of a branch. LLVM takes an addition for harmless and may do it on both sides, and then its
+/// flags show where they shouldn't. It can't move what goes through `hide`.
+@inline(always) fn sum_here(x: f64, y: f64) -> f64 needs { Raw } { Raw.hide(x) + y }
+@inline(always) fn Wide.sum_here(x: Wide, y: Wide) -> Wide needs { Raw } { Raw.w_hide(x).add(y) }
 /// A double made into a float, with the error a float's range brings.
 @inline(always) @overflow(wrap) fn to_float(x: f64) -> f32 needs { Raw } {
     let r = x.to_f32()
@@ -44,7 +48,7 @@ namespace libc;
     let rest = real(size_bits(x - w))
     let e = b >> 52
     let odd = if e < 0x3ff { false } else if e == 0x3ff { true } else { ((b | 0x10000000000000) >> (0x433 - e)) & 1 != 0 }
-    if rest > 0.5 || (rest == 0.5 && odd) { real(size_bits(real(b) + 1.0) | sign_bit(x)) } else { w }
+    if rest > 0.5 || (rest == 0.5 && odd) { real(size_bits(sum_here(real(b), 1.0)) | sign_bit(x)) } else { w }
 }
 @export("blc_truncf") pub fn c_truncf(x: f32) -> f32 needs { Raw } { c_trunc(x.to_f64()).to_f32() }
 @export("blc_floorf") pub fn c_floorf(x: f32) -> f32 needs { Raw } { c_floor(x.to_f64()).to_f32() }
@@ -70,7 +74,7 @@ namespace libc;
     let m = w.m + one
     if m < one { Wide { m: WHOLE, e: w.e + 1 } } else { Wide { m, e: w.e } }
 }
-@inline(always) fn quiet(x: Wide) -> Wide needs { Raw } { if x.is_nan() { x.add(x) } else { x } }
+@inline(always) fn quiet(x: Wide) -> Wide needs { Raw } { if x.is_nan() { x.sum_here(x) } else { x } }
 @export("blc_truncl") pub fn wide_trunc(move x: Wide) -> Wide needs { Raw } { let (w, _, _) = wide_chop(x); quiet(w) }
 @export("blc_floorl") pub fn wide_floor(move x: Wide) -> Wide needs { Raw } { let (w, rest, one) = wide_chop(x); if rest != 0 && x.is_neg() { wide_out_one(w, one) } else { quiet(w) } }
 @export("blc_ceill") pub fn wide_ceil(move x: Wide) -> Wide needs { Raw } { let (w, rest, one) = wide_chop(x); if rest != 0 && !x.is_neg() { wide_out_one(w, one) } else { quiet(w) } }
@@ -232,7 +236,7 @@ fn wide_to_width(x: Wide, how: i32, width: u32, unsigned: bool, tell: bool) -> W
 /// The larger or the smaller. `num` passes over a NaN beside a number, and `size` goes by size first.
 @inline(always) fn pick(x: f64, y: f64, large: bool, num: bool, size: bool) -> f64 needs { Raw } {
     if is_nan(x) || is_nan(y) {
-        if !num || (is_nan(x) && is_nan(y)) { return x + y }
+        if !num || (is_nan(x) && is_nan(y)) { return sum_here(x, y) }
         if is_loud(x) || is_loud(y) { Raw.used(Raw.hide(x) + y) }
         return if is_nan(x) { y } else { x }
     }
@@ -241,7 +245,7 @@ fn wide_to_width(x: Wide, how: i32, width: u32, unsigned: bool, tell: bool) -> W
 }
 @inline(always) fn wide_pick(x: Wide, y: Wide, large: bool, num: bool, size: bool) -> Wide needs { Raw } {
     if x.is_nan() || y.is_nan() {
-        if !num || (x.is_nan() && y.is_nan()) { return x.add(y) }
+        if !num || (x.is_nan() && y.is_nan()) { return x.sum_here(y) }
         if x.is_loud() || y.is_loud() { Raw.w_use(x.add(y)) }
         return if x.is_nan() { y } else { x }
     }
@@ -273,15 +277,15 @@ fn wide_to_width(x: Wide, how: i32, width: u32, unsigned: bool, tell: bool) -> W
 @export("blc_fminimum_mag_numf") pub fn c_fminimum_mag_numf(x: f32, y: f32) -> f32 needs { Raw } { pick(x.to_f64(), y.to_f64(), false, true, true).to_f32() }
 @export("blc_fminimum_mag_numl") pub fn wide_fminimum_mag_num(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_pick(x, y, false, true, true) }
 // the older four give a NaN for a loud NaN, where the ones above step over it
-@export("blc_fmax") pub fn c_fmax(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, true, true, false) } }
-@export("blc_fmaxf") pub fn c_fmaxf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), true, true, false).to_f32() } }
-@export("blc_fmaxl") pub fn wide_fmax(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, true, true, false) } }
-@export("blc_fmin") pub fn c_fmin(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, false, true, false) } }
-@export("blc_fminf") pub fn c_fminf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), false, true, false).to_f32() } }
-@export("blc_fminl") pub fn wide_fmin(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, false, true, false) } }
-@export("blc_fmaxmag") pub fn c_fmaxmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, true, true, true) } }
-@export("blc_fmaxmagf") pub fn c_fmaxmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), true, true, true).to_f32() } }
-@export("blc_fmaxmagl") pub fn wide_fmaxmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, true, true, true) } }
-@export("blc_fminmag") pub fn c_fminmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { x + y } else { pick(x, y, false, true, true) } }
-@export("blc_fminmagf") pub fn c_fminmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { x + y } else { pick(x.to_f64(), y.to_f64(), false, true, true).to_f32() } }
-@export("blc_fminmagl") pub fn wide_fminmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.add(y) } else { wide_pick(x, y, false, true, true) } }
+@export("blc_fmax") pub fn c_fmax(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { sum_here(x, y) } else { pick(x, y, true, true, false) } }
+@export("blc_fmaxf") pub fn c_fmaxf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { sum_here(x.to_f64(), y.to_f64()).to_f32() } else { pick(x.to_f64(), y.to_f64(), true, true, false).to_f32() } }
+@export("blc_fmaxl") pub fn wide_fmax(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.sum_here(y) } else { wide_pick(x, y, true, true, false) } }
+@export("blc_fmin") pub fn c_fmin(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { sum_here(x, y) } else { pick(x, y, false, true, false) } }
+@export("blc_fminf") pub fn c_fminf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { sum_here(x.to_f64(), y.to_f64()).to_f32() } else { pick(x.to_f64(), y.to_f64(), false, true, false).to_f32() } }
+@export("blc_fminl") pub fn wide_fmin(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.sum_here(y) } else { wide_pick(x, y, false, true, false) } }
+@export("blc_fmaxmag") pub fn c_fmaxmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { sum_here(x, y) } else { pick(x, y, true, true, true) } }
+@export("blc_fmaxmagf") pub fn c_fmaxmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { sum_here(x.to_f64(), y.to_f64()).to_f32() } else { pick(x.to_f64(), y.to_f64(), true, true, true).to_f32() } }
+@export("blc_fmaxmagl") pub fn wide_fmaxmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.sum_here(y) } else { wide_pick(x, y, true, true, true) } }
+@export("blc_fminmag") pub fn c_fminmag(x: f64, y: f64) -> f64 needs { Raw } { if is_loud(x) || is_loud(y) { sum_here(x, y) } else { pick(x, y, false, true, true) } }
+@export("blc_fminmagf") pub fn c_fminmagf(x: f32, y: f32) -> f32 needs { Raw } { if is_loud32(x) || is_loud32(y) { sum_here(x.to_f64(), y.to_f64()).to_f32() } else { pick(x.to_f64(), y.to_f64(), false, true, true).to_f32() } }
+@export("blc_fminmagl") pub fn wide_fminmag(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_loud() || y.is_loud() { x.sum_here(y) } else { wide_pick(x, y, false, true, true) } }

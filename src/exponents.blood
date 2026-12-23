@@ -14,7 +14,7 @@ namespace libc;
 @export("blc_modfl") pub fn wide_modf(move x: Wide, whole: u64) -> Wide needs { Raw } {
     let (w, rest, _) = wide_chop(x)
     st_wide(whole, quiet(w))
-    if x.is_nan() { quiet(x) } else if rest == 0 { Wide { m: 0, e: x.e & 0x8000 } } else { x.sub(w).signed(x) }
+    if x.is_nan() { quiet(x) } else if rest == 0 { Wide { m: 0, e: x.e & 0x8000 } } else { Raw.w_hide(x).sub(w).signed(x) }
 }
 @export("blc_frexpf") pub fn c_frexpf(x: f32, exponent: u64) -> f32 needs { Raw } { c_frexp(x.to_f64(), exponent).to_f32() }
 @export("blc_frexpl") @overflow(wrap) pub fn wide_frexp(move x: Wide, exponent: u64) -> Wide needs { Raw } {
@@ -116,8 +116,8 @@ priv const LEAST: i64 = -0x7fffffffffffffff - 1
 @export("blc_nextafterl") pub fn wide_nextafter(move x: Wide, move y: Wide) -> Wide needs { Raw } { if x.is_nan() || y.is_nan() { x.add(y) } else if x.eq(y) { y } else { wide_told(wide_step(x, x.lt(y)), x.is_zero()) } }
 @export("blc_nexttoward") pub fn wide_nexttoward(x: f64, move y: Wide) -> f64 needs { Raw } { let w = wide(x); if is_nan(x) || y.is_nan() { w.add(y).to() } else if w.eq(y) { y.to() } else { told(real(step(bits(x), w.lt(y))), x == 0.0) } }
 @export("blc_nexttowardf") pub fn wide_nexttowardf(x: f32, move y: Wide) -> f32 needs { Raw } { let w = Raw.w_off(x); if is_nan32(x) || y.is_nan() { Raw.w_tof(w.add(y)) } else if w.eq(y) { Raw.w_tof(y) } else { told32(real32(step32(bits32(x), w.lt(y))), x == 0.0) } }
-@export("blc_nextup") pub fn c_nextup(x: f64) -> f64 needs { Raw } { if is_nan(x) || bits(x) == INF { x + x } else { real(step(bits(x), true)) } }
-@export("blc_nextupf") pub fn c_nextupf(x: f32) -> f32 needs { Raw } { if is_nan32(x) || bits32(x) == 0x7f800000 { x + x } else { real32(step32(bits32(x), true)) } }
+@export("blc_nextup") pub fn c_nextup(x: f64) -> f64 needs { Raw } { if is_nan(x) || bits(x) == INF { sum_here(x, x) } else { real(step(bits(x), true)) } }
+@export("blc_nextupf") pub fn c_nextupf(x: f32) -> f32 needs { Raw } { if is_nan32(x) || bits32(x) == 0x7f800000 { sum_here(x.to_f64(), x.to_f64()).to_f32() } else { real32(step32(bits32(x), true)) } }
 @export("blc_nextupl") pub fn wide_nextup(move x: Wide) -> Wide needs { Raw } { if x.is_nan() || (x.is_inf() && !x.is_neg()) { x.add(x) } else { wide_step(x, true) } }
 @export("blc_nextdown") pub fn c_nextdown(x: f64) -> f64 needs { Raw } { 0.0 - c_nextup(0.0 - x) }
 @export("blc_nextdownf") pub fn c_nextdownf(x: f32) -> f32 needs { Raw } { real32(bits32(c_nextupf(real32(bits32(x) ^ 0x80000000))) ^ 0x80000000) }

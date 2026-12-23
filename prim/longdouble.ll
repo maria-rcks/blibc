@@ -167,6 +167,12 @@ define double @blp_hide(double %x) alwaysinline nounwind {
   %r = call double asm sideeffect "", "=x,0,~{dirflag},~{fpsr},~{flags}"(double %x)
   ret double %r
 }
+define { i64, i64 } @blp_w_hide({ i64, i64 } %a) alwaysinline nounwind {
+  %m = extractvalue { i64, i64 } %a, 0
+  %r = call i64 asm sideeffect "", "=r,0,~{dirflag},~{fpsr},~{flags}"(i64 %m)
+  %s = insertvalue { i64, i64 } %a, i64 %r, 0
+  ret { i64, i64 } %s
+}
 define void @blp_use(double %x) alwaysinline nounwind {
   call void asm sideeffect "", "x,~{dirflag},~{fpsr},~{flags}"(double %x)
   ret void

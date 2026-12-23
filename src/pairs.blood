@@ -398,8 +398,8 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     let b = size_bits(y)
     if a < b { let t = a; a = b; b = t }
     if a >= INF {
-        if a == INF || b == INF { return if is_loud(x) || is_loud(y) { x + y } else { real(INF) } }
-        return x + y
+        if a == INF || b == INF { return if is_loud(x) || is_loud(y) { sum_here(x, y) } else { real(INF) } }
+        return sum_here(x, y)
     }
     if b == 0 { return real(a) }
     if (a >> 52) - (b >> 52) > 64 { return long_enough(real(a) + real(b)) }

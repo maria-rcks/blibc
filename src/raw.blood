@@ -251,6 +251,7 @@ extern service Raw {
     fn at_u64(mut b: [u64]) -> u64 = "blp_addr"
     fn fused() -> u32 = "blp_fused"
     fn hide(x: f64) -> f64 = "blp_hide"
+    fn w_hide(move x: Wide) -> Wide = "blp_w_hide"
     fn used(x: f64) = "blp_use"
     fn mxcsr() -> u32 = "blp_mxcsr"
     fn set_mxcsr(v: u32) = "blp_set_mxcsr"
