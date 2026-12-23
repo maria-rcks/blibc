@@ -252,15 +252,13 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
         }
         return
     }
-    let flags = (if raw { M_RAW } else { 0 }) | (if (o.flags & GL_PERIOD) != 0 { 0 } else { M_DOT })
+    let flags = (if raw { M_RAW } else { 0 }) | (if (o.flags & GL_PERIOD) != 0 && last { 0 } else { M_DOT })
     loop {
         let r = if alt { Raw.call1(Raw.ld64(o.g + 40), d) } else { c_readdir(d) }
         if r == 0 || o.fail != 0 { break }
         let kind = Raw.ld8(r + 18)
         if !last && kind != 0 && kind != 4 && kind != 10 { continue }
         let f = r + 19
-        // GLOB_PERIOD lets a star find .hidden, but not . and ..
-        if Raw.ld8(f) == 0x2e && Raw.ld8(p) != 0x2e && (Raw.ld8(f + 1) == 0 || (Raw.ld8(f + 1) == 0x2e && Raw.ld8(f + 2) == 0)) { continue }
         if !pattern_fits(p, e, f, f + length(f), flags, true) { continue }
         let k = length(f)
         if n + k >= 4095 { continue }

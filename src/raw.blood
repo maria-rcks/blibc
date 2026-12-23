@@ -116,6 +116,7 @@ extern service Raw {
     fn glob_order() -> u64 = "blp_glob_order"
     fn records() -> u64 = "blp_records"
     fn v_error_count() -> u64 = "blp_error_count"
+    fn net_room() -> u64 = "blp_net_room"
     fn once_undo() -> u64 = "blp_once_undo"
     fn keys() -> u64 = "blp_keys"
     fn jump(buf: u64, v: i32) = "longjmp"

@@ -1,0 +1,723 @@
+/// POSIX regular expressions, basic and extended, with GNU's additions.
+///
+/// A pattern becomes a small program. One pass runs all its threads at once over the text and finds
+/// the longest match from the leftmost place, in time that grows with text times pattern, never
+/// more. Only when the caller wants to know where the groups are does a second pass walk the match
+/// again, and it remembers every place it failed at, so it can't get lost either. Back-references
+/// can't be done that way: such a pattern is searched by trying.
+///
+/// regex_t is 64 bytes: our program at 0, its size at 8, the flags at 24 (as in glibc), the number of
+/// groups at 48, which programs read.
+namespace libc;
+
+priv const R_EXTENDED: u32 = 1
+priv const R_ICASE: u32 = 2
+priv const R_NEWLINE: u32 = 4
+priv const R_NOSUB: u32 = 8
+
+// the program: 16 bytes for each step, what it does, x and y
+priv const OP_CHAR: u32 = 1        // the character x
+priv const OP_ANY: u32 = 2         // any character
+priv const OP_SET: u32 = 3         // the set at offset x
+priv const OP_SPLIT: u32 = 4       // go on at x, and at y
+priv const OP_JUMP: u32 = 5
+priv const OP_SAVE: u32 = 6        // remember this place in slot x
+priv const OP_BOL: u32 = 7
+priv const OP_EOL: u32 = 8
+priv const OP_WORD: u32 = 9        // a word's edge; x: 0 any, 1 start, 2 end, 3 not an edge, 4 start of text, 5 end of text
+priv const OP_BACK: u32 = 10       // what group x held
+priv const OP_MATCH: u32 = 11
+priv const OP_MARK: u32 = 12       // remember this place in slot x of the loops
+priv const OP_MOVED: u32 = 13      // go on only if the loop has taken something since
+
+// the head of a compiled pattern
+priv const H_COUNT: u64 = 0        // u32: steps
+priv const H_SLOTS: u64 = 4        // u32: how many places a match remembers
+priv const H_BACK: u64 = 8         // u32: it has back-references
+priv const H_SETS: u64 = 12        // u32: where the sets start
+priv const H_FIRST: u64 = 16       // u32: the byte every match starts with plus one, or 0
+priv const H_BOL: u64 = 20         // u32: a match can only start at the start of the text
+priv const H_SIZE: u64 = 24
+priv const H_PLAIN: u64 = 32       // u32: only single bytes matter, no groups or edges
+priv const H_CODE: u64 = 64
+
+/// While a pattern is read. `out` grows; `err` is REG_*.
+struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32, setcap: u32, flags: u32, groups: u32, done: u32, err: i32, back: bool, loops: u32, depth: u32 }
+
+@overflow(wrap) fn emit(mut c: Comp, op: u32, x: u32, y: u32) -> u32 needs { Raw } {
+    if c.n == c.cap {
+        // no pattern worth its name needs more
+        let more = c.cap * 2 + 32
+        let q = if more > 400000 { 0 } else { c_realloc(c.out, more.to_u64() * 16) }
+        if q == 0 { c.err = 12; return 0 }
+        c.out = q
+        c.cap = more
+    }
+    let e = c.out + c.n.to_u64() * 16
+    Raw.st32(e, op)
+    Raw.st32(e + 4, x)
+    Raw.st32(e + 8, y)
+    Raw.st32(e + 12, 0)
+    c.n += 1
+    c.n - 1
+}
+@inline(always) @overflow(wrap) fn step_at(out: u64, i: u32) -> u64 { out + i.to_u64() * 16 }
+@inline(always) @overflow(wrap) fn moves(op: u32) -> bool { op == OP_SPLIT || op == OP_JUMP }
+/// Makes room for `k` steps at `at` and moves the jumps inside what follows.
+@overflow(wrap) fn open_gap(mut c: Comp, at: u32, k: u32) needs { Raw } {
+    for _ in 0..k { let _ = emit(mut c, OP_JUMP, 0, 0); if c.err != 0 { return } }
+    let len = (c.n - k - at).to_u64() * 16
+    let _ = copy(step_at(c.out, at + k), step_at(c.out, at), len)
+    for i in at + k..c.n {
+        let e = step_at(c.out, i)
+        if moves(Raw.ld32(e)) {
+            if Raw.ld32(e + 4) >= at { Raw.st32(e + 4, Raw.ld32(e + 4) + k) }
+            if Raw.ld32(e) == OP_SPLIT && Raw.ld32(e + 8) >= at { Raw.st32(e + 8, Raw.ld32(e + 8) + k) }
+        }
+    }
+}
+@overflow(wrap) fn put_step(c: Comp, i: u32, op: u32, x: u32, y: u32) needs { Raw } { let e = step_at(c.out, i); Raw.st32(e, op); Raw.st32(e + 4, x); Raw.st32(e + 8, y) }
+
+/// Adds a copy of the steps from `from` to `to` at the end.
+@overflow(wrap) fn repeat_steps(mut c: Comp, from: u32, to: u32) needs { Raw } {
+    let base = c.n
+    for i in from..to {
+        let e = step_at(c.out, i)
+        let op = Raw.ld32(e)
+        let x = Raw.ld32(e + 4)
+        let y = Raw.ld32(e + 8)
+        if moves(op) { x = x - from + base; y = y - from + base }
+        let _ = emit(mut c, op, x, y)
+        if c.err != 0 { return }
+    }
+}
+
+// a set: how many ranges, whether it is turned around, class bits, then pairs of characters
+@overflow(wrap) fn set_put(mut c: Comp, v: u32) needs { Raw } {
+    if c.setn == c.setcap {
+        let more = c.setcap * 2 + 64
+        let q = c_realloc(c.sets, more.to_u64() * 4)
+        if q == 0 { c.err = 12; return }
+        c.sets = q
+        c.setcap = more
+    }
+    Raw.st32(c.sets + c.setn.to_u64() * 4, v)
+    c.setn += 1
+}
+/// One end of a range: a character, [.x.] or [=x=].
+@overflow(wrap) fn set_end(mut c: Comp) -> u32 needs { Raw } {
+    if Raw.ld8(c.p) == 0x5b && c.p + 1 < c.end && (Raw.ld8(c.p + 1) == 0x2e || Raw.ld8(c.p + 1) == 0x3d) {
+        let kind = Raw.ld8(c.p + 1)
+        let (v, n) = char_at(c.p + 2)
+        if c.p + 3 + n < c.end && Raw.ld8(c.p + 2 + n) == kind && Raw.ld8(c.p + 3 + n) == 0x5d { c.p += n + 4; return v }
+        c.err = 3
+        return 0
+    }
+    let (v, n) = char_at(c.p)
+    c.p += n
+    v
+}
+@overflow(wrap) fn read_set(mut c: Comp) needs { Raw } {
+    let at = c.setn
+    if c.p >= c.end { c.err = 2; return }
+    let not = Raw.ld8(c.p) == 0x5e
+    if not { c.p += 1; if c.p >= c.end { c.err = 2; return } }
+    set_put(mut c, 0)
+    set_put(mut c, if not { 1 } else { 0 })
+    set_put(mut c, 0)
+    let ranges: u32 = 0
+    let classes: u32 = 0
+    let first = true
+    loop {
+        if c.err != 0 { return }
+        if c.p >= c.end { c.err = 7; return }
+        let x = Raw.ld8(c.p)
+        if x == 0x5d && !first { c.p += 1; break }
+        first = false
+        if x == 0x5b && c.p + 1 < c.end && Raw.ld8(c.p + 1) == 0x3a {
+            let q = c.p + 2
+            while q + 1 < c.end && !(Raw.ld8(q) == 0x3a && Raw.ld8(q + 1) == 0x5d) { q += 1 }
+            if q + 1 >= c.end { c.err = 7; return }
+            let k = class_named(c.p + 2, q - c.p - 2)
+            if k < 0 { c.err = 4; return }
+            // with folded case, upper and lower are the same letters
+            if (c.flags & R_ICASE) != 0 && k < 2 { classes = classes | 4 } else { classes = classes | (1u32 << k.to_u32()) }
+            c.p = q + 2
+            continue
+        }
+        let lo = set_end(mut c)
+        let hi = lo
+        if c.p + 1 < c.end && Raw.ld8(c.p) == 0x2d && Raw.ld8(c.p + 1) != 0x5d {
+            c.p += 1
+            hi = set_end(mut c)
+            if c.err == 0 && hi < lo { c.err = 11; return }
+        }
+        set_put(mut c, lo)
+        set_put(mut c, hi)
+        ranges += 1
+    }
+    if c.err != 0 { return }
+    Raw.st32(c.sets + at.to_u64() * 4, ranges)
+    Raw.st32(c.sets + at.to_u64() * 4 + 8, classes)
+    let _ = emit(mut c, OP_SET, at, 0)
+}
+/// \w \W \s \S as sets.
+@overflow(wrap) fn class_set(mut c: Comp, class: u32, not: bool, line: bool) needs { Raw } {
+    let at = c.setn
+    set_put(mut c, if line { 1 } else { 0 })
+    // 2 is "not" as well, but unlike [^x] it may take a line's end under REG_NEWLINE
+    set_put(mut c, if not { 2 } else { 0 })
+    set_put(mut c, class)
+    if line { set_put(mut c, 0x5f); set_put(mut c, 0x5f) }
+    if c.err == 0 { let _ = emit(mut c, OP_SET, at, 0) }
+}
+
+/// alternatives: a|b|c
+@overflow(wrap) fn read_alternatives(mut c: Comp, inner: bool) needs { Raw } {
+    c.depth += 1
+    if c.depth > 250 { c.err = 12; return }
+    let ext = (c.flags & R_EXTENDED) != 0
+    let start = c.n
+    // the ends of finished alternatives are jumps, chained through y until the end is known
+    let chain: u32 = 0xffffffff
+    loop {
+        let from = c.n
+        read_branch(mut c, inner)
+        if c.err != 0 { return }
+        let more = if ext { c.p < c.end && Raw.ld8(c.p) == 0x7c } else { c.p + 1 < c.end && Raw.ld8(c.p) == 0x5c && Raw.ld8(c.p + 1) == 0x7c }
+        if !more { break }
+        c.p += if ext { 1 } else { 2 }
+        open_gap(mut c, from, 1)
+        if c.err != 0 { return }
+        // the chain's links lie before `from`, so the gap didn't move them
+        let j = emit(mut c, OP_JUMP, 0xffffffff, chain)
+        if c.err != 0 { return }
+        put_step(c, from, OP_SPLIT, from + 1, c.n)
+        chain = j
+    }
+    while chain != 0xffffffff { let e = step_at(c.out, chain); chain = Raw.ld32(e + 8); Raw.st32(e + 4, c.n); Raw.st32(e + 8, 0) }
+    let _ = start
+    c.depth -= 1
+}
+@overflow(wrap) fn at_close(c: Comp, inner: bool) -> bool needs { Raw } {
+    if (c.flags & R_EXTENDED) != 0 { inner && Raw.ld8(c.p) == 0x29 } else { c.p + 1 < c.end && Raw.ld8(c.p) == 0x5c && Raw.ld8(c.p + 1) == 0x29 }
+}
+@overflow(wrap) fn read_branch(mut c: Comp, inner: bool) needs { Raw } {
+    let ext = (c.flags & R_EXTENDED) != 0
+    let first = true
+    loop {
+        if c.p >= c.end || c.err != 0 { return }
+        let x = Raw.ld8(c.p)
+        if at_close(c, inner) { if !inner { c.err = 8 }; return }
+        if ext && x == 0x7c { return }
+        if !ext && x == 0x5c && c.p + 1 < c.end && Raw.ld8(c.p + 1) == 0x7c { return }
+        let from = c.n
+        let groups0 = c.groups
+        let simple = read_atom(mut c, first, inner)
+        if c.err != 0 { return }
+        let anchor = !simple
+        first = false
+        // any number of * + ? {m,n} may follow
+        let twice = false
+        loop {
+            if c.p >= c.end { break }
+            let q = Raw.ld8(c.p)
+            let lo: u32 = 0
+            let hi: u32 = 0xffffffff
+            if q == 0x2a { if anchor && !ext { break }; c.p += 1 }
+            else if ext && q == 0x2b { lo = 1; c.p += 1 }
+            else if ext && q == 0x3f { hi = 1; c.p += 1 }
+            else if !ext && !anchor && q == 0x5c && c.p + 1 < c.end && (Raw.ld8(c.p + 1) == 0x2b || Raw.ld8(c.p + 1) == 0x3f) { if Raw.ld8(c.p + 1) == 0x2b { lo = 1 } else { hi = 1 }; c.p += 2 }
+            else if (ext && q == 0x7b) || (!ext && q == 0x5c && c.p + 1 < c.end && Raw.ld8(c.p + 1) == 0x7b) {
+                let s = c.p + (if ext { 1 } else { 2 })
+                if anchor || (twice && !ext) { c.err = 13; return }
+                read_bounds(mut c, s, mut lo, mut hi)
+                if c.err != 0 { return }
+            } else { break }
+            // an extended pattern can't repeat an anchor
+            if anchor && ext { c.err = 13; return }
+            // and a basic one can't repeat a repetition
+            if twice && !ext { c.err = 13; return }
+            twice = true
+            repeat(mut c, from, lo, hi, c.groups != groups0)
+            if c.err != 0 { return }
+        }
+    }
+}
+@overflow(wrap) fn bound(mut p: u64, end: u64) -> i64 needs { Raw } {
+    if p >= end || !is_digit(Raw.ld8(p)) { return -1 }
+    let v: i64 = 0
+    while p < end && is_digit(Raw.ld8(p)) { if v < 100000 { v = v * 10 + (Raw.ld8(p) - 0x30).to_i64() }; p += 1 }
+    v
+}
+@overflow(wrap) fn read_bounds(mut c: Comp, s: u64, mut lo: u32, mut hi: u32) needs { Raw } {
+    let ext = (c.flags & R_EXTENDED) != 0
+    let p = s
+    let a = bound(mut p, c.end)
+    let b = a
+    let bad = false
+    if p < c.end && Raw.ld8(p) == 0x2c { p += 1; b = bound(mut p, c.end); if b < 0 { b = -2 }; if a < 0 { a = 0 } } else if a < 0 { bad = true }
+    let close = if ext { p < c.end && Raw.ld8(p) == 0x7d } else { p + 1 < c.end && Raw.ld8(p) == 0x5c && Raw.ld8(p + 1) == 0x7d }
+    if bad || !close {
+        // which error it is depends on what ends the part that isn't a number
+        let q = if bad { s } else { p }
+        while q < c.end && Raw.ld8(q) != 0x2c && !(Raw.ld8(q) == 0x7d && ext != (Raw.ld8(q - 1) == 0x5c)) { q += 1 }
+        c.err = if q >= c.end { 9 } else { 10 }
+        return
+    }
+    if b != -2 && b < a { c.err = 10; return }
+    if a > 32767 || b > 32767 { c.err = 15; return }
+    lo = a.to_u32()
+    hi = if b == -2 { 0xffffffff } else { b.to_u32() }
+    c.p = p + (if ext { 1 } else { 2 })
+}
+/// Whether the steps can match nothing at all.
+@overflow(wrap) fn can_be_empty(c: Comp, from: u32, to: u32) -> bool needs { Raw } {
+    // walk forward: a step that takes a character is a wall, and jumps only go where a path leads
+    let i = from
+    let reach = from
+    while i < to {
+        let e = step_at(c.out, i)
+        let op = Raw.ld32(e)
+        if i <= reach || i == from {
+            if op == OP_SPLIT { let y = Raw.ld32(e + 8); let x = Raw.ld32(e + 4); if y > reach { reach = y }; if x > reach { reach = x } }
+            else if op == OP_JUMP { if Raw.ld32(e + 4) > reach { reach = Raw.ld32(e + 4) } }
+            else if op != OP_CHAR && op != OP_ANY && op != OP_SET { if i + 1 > reach { reach = i + 1 } }
+        }
+        i += 1
+    }
+    reach >= to
+}
+@overflow(wrap) fn repeat(mut c: Comp, from: u32, lo: u32, hi: u32, groups: bool) needs { Raw } {
+    let to = c.n
+    if hi == 0 { c.n = from; return }
+    if lo == 1 && hi == 1 { return }
+    let len = to - from
+    if len.to_u64() * (if hi == 0xffffffff { lo + 1 } else { hi }).to_u64() > 200000 { c.err = 12; return }
+    let empty = can_be_empty(c, from, to)
+    // the copies that must be there, all but the last
+    if lo > 1 { for _ in 1..lo { repeat_steps(mut c, from, to); if c.err != 0 { return } } }
+    if hi == 0xffffffff {
+        // the last copy loops
+        let last = c.n - len
+        if empty {
+            let slot = c.loops
+            c.loops += 1
+            if lo == 0 {
+                // L: split M, end; M: mark; body; moved; jump L
+                open_gap(mut c, last, 2)
+                if c.err != 0 { return }
+                let _ = emit(mut c, OP_MOVED, slot, 0)
+                let _ = emit(mut c, OP_JUMP, last, 0)
+                if c.err != 0 { return }
+                put_step(c, last, OP_SPLIT, last + 1, c.n)
+                put_step(c, last + 1, OP_MARK, slot, 0)
+            } else {
+                // the first turn may be empty
+                let body = last
+                let l = c.n
+                let _ = emit(mut c, OP_SPLIT, l + 1, 0)
+                let _ = emit(mut c, OP_MARK, slot, 0)
+                repeat_steps(mut c, body, l)
+                let _ = emit(mut c, OP_MOVED, slot, 0)
+                let _ = emit(mut c, OP_JUMP, l, 0)
+                if c.err != 0 { return }
+                put_step(c, l, OP_SPLIT, l + 1, c.n)
+            }
+        } else if lo == 0 {
+            open_gap(mut c, last, 1)
+            if c.err != 0 { return }
+            let _ = emit(mut c, OP_JUMP, last, 0)
+            if c.err != 0 { return }
+            put_step(c, last, OP_SPLIT, last + 1, c.n)
+        } else { let _ = emit(mut c, OP_SPLIT, last, c.n + 1) }
+        return
+    }
+    // copies that may be there: each is entered only through the one before
+    let extra = if lo == 0 { hi - 1 } else { hi - lo }
+    let first_split: u32 = 0xffffffff
+    let count: u32 = 0
+    let base = if lo == 0 { from } else { c.n }
+    if lo == 0 {
+        open_gap(mut c, from, 1)
+        if c.err != 0 { return }
+        first_split = from
+        count = 1
+    }
+    let unit = if lo == 0 { from + 1 } else { from }
+    for _ in 0..extra {
+        let s = emit(mut c, OP_SPLIT, c.n + 1, 0)
+        if first_split == 0xffffffff { first_split = s }
+        repeat_steps(mut c, unit, unit + len)
+        if c.err != 0 { return }
+        count += 1
+    }
+    let i = first_split
+    for _ in 0..count { put_step(c, i, OP_SPLIT, i + 1, c.n); i += len + 1 }
+    let _ = base
+}
+/// One atom. Answers false for an anchor, which a basic pattern can't repeat.
+@overflow(wrap) fn read_atom(mut c: Comp, first: bool, inner: bool) -> bool needs { Raw } {
+    let ext = (c.flags & R_EXTENDED) != 0
+    let (v, n) = char_at(c.p)
+    let x = Raw.ld8(c.p)
+    if x == 0x5b { c.p += 1; read_set(mut c); return true }
+    if x == 0x2e { c.p += 1; let _ = emit(mut c, OP_ANY, 0, 0); return true }
+    if x == 0x5e && (ext || first) { c.p += 1; let _ = emit(mut c, OP_BOL, 0, 0); return false }
+    if x == 0x24 {
+        let q = c.p + 1
+        let last = q >= c.end || (q + 1 < c.end && Raw.ld8(q) == 0x5c && ((Raw.ld8(q + 1) == 0x29 && inner) || Raw.ld8(q + 1) == 0x7c))
+        if ext || last { c.p += 1; let _ = emit(mut c, OP_EOL, 0, 0); return false }
+    }
+    if ext && x == 0x28 || !ext && x == 0x5c && c.p + 1 < c.end && Raw.ld8(c.p + 1) == 0x28 {
+        c.p += if ext { 1 } else { 2 }
+        c.groups += 1
+        let g = c.groups
+        let _ = emit(mut c, OP_SAVE, g * 2, 0)
+        read_alternatives(mut c, true)
+        if c.err != 0 { return true }
+        if c.p >= c.end || !at_close(c, true) { c.err = 8; return true }
+        c.p += if ext { 1 } else { 2 }
+        let _ = emit(mut c, OP_SAVE, g * 2 + 1, 0)
+        if g < 10 { c.done = c.done | (1u32 << g) }
+        return true
+    }
+    // an extended pattern has nothing to repeat here
+    if ext && (x == 0x2a || x == 0x2b || x == 0x3f || x == 0x7b) { c.err = 13; return true }
+    if x == 0x5c {
+        if c.p + 1 >= c.end { c.err = 5; return true }
+        let y = Raw.ld8(c.p + 1)
+        let (w, k) = char_at(c.p + 1)
+        c.p += 1 + k
+        if y >= 0x31 && y <= 0x39 {
+            let g = (y - 0x30).to_u32()
+            if ((c.done >> g) & 1) == 0 { c.err = 6; return true }
+            c.back = true
+            let _ = emit(mut c, OP_BACK, g, 0)
+            return true
+        }
+        match y {
+            0x77 => { class_set(mut c, 2048, false, true); return true },
+            0x57 => { class_set(mut c, 2048, true, true); return true },
+            0x73 => { class_set(mut c, 32, false, false); return true },
+            0x53 => { class_set(mut c, 32, true, false); return true },
+            0x62 => { let _ = emit(mut c, OP_WORD, 0, 0); return false },
+            0x3c => { let _ = emit(mut c, OP_WORD, 1, 0); return false },
+            0x3e => { let _ = emit(mut c, OP_WORD, 2, 0); return false },
+            0x42 => { let _ = emit(mut c, OP_WORD, 3, 0); return false },
+            0x60 => { let _ = emit(mut c, OP_WORD, 4, 0); return false },
+            0x27 => { let _ = emit(mut c, OP_WORD, 5, 0); return false },
+            0x7b => { if !ext { c.err = 13; return true } },
+            _ => {},
+        }
+        let _ = emit(mut c, OP_CHAR, if (c.flags & R_ICASE) != 0 { fold_char(w) } else { w }, 0)
+        return true
+    }
+    c.p += n
+    let _ = emit(mut c, OP_CHAR, if (c.flags & R_ICASE) != 0 { fold_char(v) } else { v }, 0)
+    true
+}
+
+@overflow(wrap) fn compile(r: u64, p: u64, n: u64, flags: u32) -> i32 needs { Raw } {
+    let c = Comp { p: p, end: p + n, out: 0, n: 0, cap: 0, sets: 0, setn: 0, setcap: 0, flags: flags, groups: 0, done: 0, err: 0, back: false, loops: 0, depth: 0 }
+    read_alternatives(mut c, false)
+    if c.err == 0 && c.p < c.end { c.err = 8 }
+    if c.err == 0 { let _ = emit(mut c, OP_MATCH, 0, 0) }
+    let slots = (c.groups + 1) * 2 + c.loops
+    let code = c.n.to_u64() * 16
+    let size = H_CODE + code + c.setn.to_u64() * 4
+    let h = if c.err == 0 { Raw.pub_malloc(size) } else { 0 }
+    if c.err == 0 && h == 0 { c.err = 12 }
+    if c.err == 0 {
+        let _ = fill(h, 0, H_CODE)
+        Raw.st32(h + H_COUNT, c.n)
+        Raw.st32(h + H_SLOTS, slots)
+        Raw.st32(h + H_BACK, if c.back { 1 } else { 0 })
+        Raw.st32(h + H_SETS, (H_CODE + code).to_u32())
+        Raw.st64(h + H_SIZE, size)
+        let _ = copy(h + H_CODE, c.out, code)
+        let _ = copy(h + H_CODE + code, c.sets, c.setn.to_u64() * 4)
+        // the loops' places come after the groups'
+        for i in 0..c.n { let e = step_at(h + H_CODE, i); let op = Raw.ld32(e); if op == OP_MARK || op == OP_MOVED { Raw.st32(e + 4, Raw.ld32(e + 4) + (c.groups + 1) * 2) } }
+        let i: u32 = 0
+        while Raw.ld32(step_at(h + H_CODE, i)) == OP_SAVE { i += 1 }
+        let e = step_at(h + H_CODE, i)
+        if Raw.ld32(e) == OP_CHAR && (flags & R_ICASE) == 0 {
+            let v = Raw.ld32(e + 4)
+            let b: [u8; 8] = [0u8; 8]
+            let bp = Raw.addr(mut b)
+            if v >= 0x40000000 { Raw.st8(bp, v.to_u8()) } else if v < 0x80 || !utf8() { Raw.st8(bp, v.to_u8()) } else { let _ = put_utf8(bp, v) }
+            Raw.st32(h + H_FIRST, Raw.ld8(bp).to_u32() + 1)
+        }
+        if Raw.ld32(e) == OP_BOL && (flags & R_NEWLINE) == 0 { Raw.st32(h + H_BOL, 1) }
+        Raw.st64(r, h)
+        Raw.st64(r + 8, size)
+        Raw.st64(r + 24, flags.to_u64())
+        Raw.st64(r + 48, c.groups.to_u64())
+    } else { Raw.st64(r, 0) }
+    c_free(c.out)
+    c_free(c.sets)
+    c.err
+}
+
+/// What a search needs to know: the text, where it is, and what its ends mean.
+@derive(Copy) struct Subject { h: u64, s: u64, end: u64, flags: u32, eflags: u32 }
+
+@overflow(wrap) fn in_class_set(h: u64, at: u32, v: u32, flags: u32) -> bool needs { Raw } {
+    let p = h + Raw.ld32(h + H_SETS).to_u64() + at.to_u64() * 4
+    let not = Raw.ld32(p + 4) != 0
+    if Raw.ld32(p + 4) == 1 && v == 10 && (flags & R_NEWLINE) != 0 { return false }
+    let yes = set_holds(p, v)
+    if !yes && (flags & R_ICASE) != 0 { yes = set_holds(p, upper_char(v)) || set_holds(p, lower_char(v)) }
+    yes != not
+}
+@overflow(wrap) fn set_holds(p: u64, v: u32) -> bool needs { Raw } {
+    let q = p + 12
+    for _ in 0..Raw.ld32(p) { if v >= Raw.ld32(q) && v <= Raw.ld32(q + 4) { return true }; q += 8 }
+    let k = Raw.ld32(p + 8)
+    k != 0 && v < 0x40000000 && (v < 0x80 || utf8()) && (facts(v) & k & 0xfff) != 0
+}
+@overflow(wrap) fn takes(t: Subject, e: u64, v: u32) -> bool needs { Raw } {
+    let op = Raw.ld32(e)
+    if op == OP_CHAR { return Raw.ld32(e + 4) == v || ((t.flags & R_ICASE) != 0 && Raw.ld32(e + 4) == fold_char(v)) }
+    if op == OP_ANY { return !(v == 10 && (t.flags & R_NEWLINE) != 0) && (v < 0x40000000 || !utf8()) }
+    in_class_set(t.h, Raw.ld32(e + 4), v, t.flags)
+}
+@overflow(wrap) fn word_char(v: u32) -> bool needs { Raw } { v == 0x5f || (v < 0x40000000 && (v < 0x80 || utf8()) && (facts(v) & 2048) != 0) }
+@overflow(wrap) fn word_before(t: Subject, p: u64) -> bool needs { Raw } {
+    if p == t.s { return false }
+    let q = p - 1
+    while q > t.s && utf8() && (Raw.ld8(q) & 0xc0) == 0x80 { q -= 1 }
+    let (v, _) = char_at(q)
+    word_char(v)
+}
+/// Whether an anchor or edge holds between the characters at `p`.
+@overflow(wrap) fn holds(t: Subject, e: u64, p: u64) -> bool needs { Raw } {
+    let op = Raw.ld32(e)
+    if op == OP_BOL { return (p == t.s && (t.eflags & 1) == 0) || (p > t.s && (t.flags & R_NEWLINE) != 0 && Raw.ld8(p - 1) == 10) }
+    if op == OP_EOL { return (p == t.end && (t.eflags & 2) == 0) || (p < t.end && (t.flags & R_NEWLINE) != 0 && Raw.ld8(p) == 10) }
+    let x = Raw.ld32(e + 4)
+    if x == 4 { return p == t.s }
+    if x == 5 { return p == t.end }
+    let a = word_before(t, p)
+    let b = false
+    if p < t.end { let (v, _) = char_at(p); b = word_char(v) }
+    if x == 0 { a != b } else if x == 1 { !a && b } else if x == 2 { a && !b } else { a == b }
+}
+
+// the threads of one pass: a list of steps in the order they came, and for each step where it is in the
+// list, and where its match started. A thread that started further left is always kept
+@derive(Copy) struct Threads { list: u64, seen: u64, from: u64, n: u32 }
+
+@overflow(wrap) fn add_thread(t: Subject, mut l: Threads, stack: u64, first: u32, p: u64, from: u64) needs { Raw } {
+    let code = t.h + H_CODE
+    Raw.st32(stack, first)
+    let k: u64 = 1
+    while k > 0 {
+        k -= 1
+        let i = Raw.ld32(stack + k * 4)
+        let at = Raw.ld32(l.seen + i.to_u64() * 4)
+        if at < l.n && Raw.ld32(l.list + at.to_u64() * 4) == i { if Raw.ld64(l.from + i.to_u64() * 8) <= from { continue } }
+        else { Raw.st32(l.seen + i.to_u64() * 4, l.n); Raw.st32(l.list + l.n.to_u64() * 4, i); l.n += 1 }
+        Raw.st64(l.from + i.to_u64() * 8, from)
+        let e = step_at(code, i)
+        let op = Raw.ld32(e)
+        if op == OP_JUMP { Raw.st32(stack + k * 4, Raw.ld32(e + 4)); k += 1 }
+        else if op == OP_SPLIT { Raw.st32(stack + k * 4, Raw.ld32(e + 8)); Raw.st32(stack + k * 4 + 4, Raw.ld32(e + 4)); k += 2 }
+        else if op == OP_SAVE || op == OP_MARK || op == OP_MOVED || ((op == OP_BOL || op == OP_EOL || op == OP_WORD) && holds(t, e, p)) { Raw.st32(stack + k * 4, i + 1); k += 1 }
+    }
+}
+/// The leftmost match from `start` on, and the longest from there. False when there is none.
+@overflow(wrap) fn sweep(t: Subject, start: u64, work: u64, mut from: u64, mut to: u64) -> bool needs { Raw } {
+    let n = Raw.ld32(t.h + H_COUNT).to_u64()
+    let code = t.h + H_CODE
+    let a = Threads { list: work, seen: work + n * 4, from: work + n * 8, n: 0 }
+    let b = Threads { list: work + n * 16, seen: work + n * 20, from: work + n * 24, n: 0 }
+    let stack = work + n * 32
+    let first = Raw.ld32(t.h + H_FIRST)
+    let bol = Raw.ld32(t.h + H_BOL) != 0
+    let found = false
+    let p = start
+    loop {
+        if a.n == 0 {
+            if found { return true }
+            if bol && p != t.s { return false }
+            if first != 0 { p = find(p, (first - 1).to_u8(), t.end - p); if p == 0 { return false } }
+        }
+        if !found && !(bol && p != t.s) { add_thread(t, mut a, stack, 0, p, p) }
+        let (v, k) = if p < t.end { char_at(p) } else { (0u32, 1u64) }
+        if p + k > t.end && p < t.end { v = 0x40000000 | Raw.ld8(p).to_u32(); k = 1 }
+        b.n = 0
+        for i in 0..a.n {
+            let s = Raw.ld32(a.list + i.to_u64() * 4)
+            let e = step_at(code, s)
+            let op = Raw.ld32(e)
+            let f = Raw.ld64(a.from + s.to_u64() * 8)
+            if found && f > from { continue }
+            if op == OP_MATCH { if !found || f < from || p > to { from = f; to = p; found = true } }
+            else if p < t.end && (op == OP_CHAR || op == OP_ANY || op == OP_SET) && takes(t, e, v) { add_thread(t, mut b, stack, s + 1, p + k, f) }
+        }
+        if p >= t.end { return found }
+        p += k
+        let x = a
+        a = b
+        b = x
+    }
+}
+
+/// Walks one match again, to its known end, and notes the groups. `slots` holds the places so far;
+/// `seen` has a bit for each step and place it has failed at. Only back-references need `any_end`.
+priv const FIRST_TURN: u64 = 0x4000000000000000
+struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64, any_end: bool, best: u64, best_end: u64, steps: u64, depth: u32 }
+
+@overflow(wrap) fn walk(mut w: Walk, first: u32, at: u64) -> bool needs { Raw } {
+    let i = first
+    let p = at
+    let code = w.t.h + H_CODE
+    w.depth += 1
+    // deep nesting would run over the stack
+    if w.depth > 20000 { w.steps = std.u64.MAX; w.depth -= 1; return false }
+    let ok = false
+    loop {
+        w.steps += 1
+        if w.any_end && w.steps > 20000000 { break }
+        if w.seen != 0 {
+            let bit = i.to_u64() * (w.end - w.base + 1) + (p - w.base)
+            let c = w.seen + (bit >> 6) * 8
+            let m = 1u64 << (bit & 63)
+            if (Raw.ld64(c) & m) != 0 { break }
+            Raw.st64(c, Raw.ld64(c) | m)
+        }
+        let e = step_at(code, i)
+        let op = Raw.ld32(e)
+        let x = Raw.ld32(e + 4)
+        if op == OP_MATCH {
+            if !w.any_end { ok = p == w.end; break }
+            if w.best_end == 0 || p > w.best_end { w.best_end = p; let _ = copy(w.best, w.slots, w.count.to_u64() * 8) }
+            break
+        }
+        if op == OP_JUMP { i = x; continue }
+        if op == OP_SPLIT {
+            if walk(mut w, x, p) { ok = true; break }
+            i = Raw.ld32(e + 8)
+            continue
+        }
+        if op == OP_SAVE || op == OP_MARK {
+            let s = w.slots + x.to_u64() * 8
+            let old = Raw.ld64(s)
+            // a group that is entered again forgets the groups inside it
+            // a loop's place also says whether this is its first turn
+            Raw.st64(s, if op == OP_MARK && old == std.u64.MAX { p | FIRST_TURN } else { p })
+            if walk(mut w, i + 1, p) { ok = true; break }
+            Raw.st64(s, old)
+            break
+        }
+        if op == OP_MOVED {
+            let v = Raw.ld64(w.slots + x.to_u64() * 8)
+            if v == p { break }
+            // a first turn that took nothing still counts, and ends the loop
+            i = if v == p | FIRST_TURN { Raw.ld32(step_at(code, Raw.ld32(step_at(code, i + 1) + 4)) + 8) } else { i + 1 }
+            continue
+        }
+        if op == OP_BACK {
+            let a = Raw.ld64(w.slots + x.to_u64() * 16)
+            let b = Raw.ld64(w.slots + x.to_u64() * 16 + 8)
+            if a == std.u64.MAX || b == std.u64.MAX { break }
+            let n = b - a
+            if n > w.end - p { break }
+            if (if (w.t.flags & R_ICASE) != 0 { c_strncasecmp(a, p, n) } else { compare(a, p, n) }) != 0 { break }
+            p += n
+            i += 1
+            continue
+        }
+        if op == OP_CHAR || op == OP_ANY || op == OP_SET {
+            if p >= w.end { break }
+            let (v, k) = char_at(p)
+            if !takes(w.t, e, v) { break }
+            p += k
+            i += 1
+            continue
+        }
+        if !holds(w.t, e, p) { break }
+        i += 1
+    }
+    w.depth -= 1
+    ok
+}
+
+@overflow(wrap) fn execute(r: u64, s: u64, start: u64, end: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
+    let h = Raw.ld64(r)
+    if h == 0 { return 1 }
+    let flags = Raw.ld64(r + 24).to_u32()
+    let t = Subject { h: h, s: s, end: end, flags: flags, eflags: eflags }
+    let n = Raw.ld32(h + H_COUNT).to_u64()
+    let slots = Raw.ld32(h + H_SLOTS)
+    let small: [u8; 2048] = [0u8; 2048]
+    let need = n * 48 + 16
+    let work = if need <= 2048 { Raw.addr(mut small) } else { c_calloc(1, need) }
+    if work == 0 { return 12 }
+    let from: u64 = 0
+    let to: u64 = 0
+    let wants = (flags & R_NOSUB) == 0 && count > 0
+    let groups = Raw.ld64(r + 48)
+    let answer: i32 = 1
+    let places: u64 = 0
+    if Raw.ld32(h + H_BACK) == 0 {
+        if sweep(t, start, work, mut from, mut to) { answer = 0 }
+        if answer == 0 && wants && count > 1 && groups > 0 {
+            places = c_malloc(slots.to_u64() * 16)
+            let bits = (n * (to - from + 1) + 64) / 64 * 8
+            let seen = if places == 0 { 0 } else { c_calloc(1, bits) }
+            if seen == 0 { answer = 12 } else {
+                let _ = fill(places, 255, slots.to_u64() * 16)
+                let w = Walk { t: t, end: to, slots: places, count: slots, seen: seen, base: from, any_end: false, best: 0, best_end: 0, steps: 0, depth: 0 }
+                let _ = walk(mut w, 0, from)
+                c_free(seen)
+            }
+        }
+    } else {
+        places = c_malloc(slots.to_u64() * 16)
+        if places == 0 { answer = 12 } else {
+            let p = start
+            let spent: u64 = 0
+            loop {
+                let _ = fill(places, 255, slots.to_u64() * 16)
+                let w = Walk { t: t, end: end, slots: places, count: slots, seen: 0, base: p, any_end: true, best: places + slots.to_u64() * 8, best_end: 0, steps: spent, depth: 0 }
+                let _ = walk(mut w, 0, p)
+                spent = w.steps
+                if w.best_end != 0 { from = p; to = w.best_end; answer = 0; let _ = copy(places, w.best, slots.to_u64() * 8); break }
+                if w.steps > 20000000 { answer = 12; break }
+                if p >= end || (Raw.ld32(h + H_BOL) != 0) { break }
+                let (_, k) = char_at(p)
+                p += k
+            }
+        }
+    }
+    if answer == 0 && wants {
+        // two 32-bit offsets for each group, -1 where it took no part
+        for i in 0..count {
+            let a: u64 = std.u64.MAX
+            let b: u64 = std.u64.MAX
+            if i == 0 { a = from; b = to } else if i <= groups && places != 0 { a = Raw.ld64(places + i * 16); b = Raw.ld64(places + i * 16 + 8); if b == std.u64.MAX || a > b { a = std.u64.MAX; b = a } }
+            Raw.st32(out + i * 8, if a == std.u64.MAX { 0xffffffff } else { (a - s).to_u32() })
+            Raw.st32(out + i * 8 + 4, if b == std.u64.MAX { 0xffffffff } else { (b - s).to_u32() })
+        }
+    }
+    if places != 0 { c_free(places) }
+    if need > 2048 { c_free(work) }
+    answer
+}
+
+@export("blc_regcomp") pub fn c_regcomp(r: u64, p: u64, flags: u32) -> i32 needs { Raw } { let _ = fill(r, 0, 64); compile(r, p, length(p), flags & 15) }
+@export("blc_regexec") @overflow(wrap) pub fn c_regexec(r: u64, s: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
+    // REG_STARTEND: the text is a part of `s`, and `out` says which
+    if (eflags & 4) != 0 { return execute(r, s, s + Raw.ld32(out).to_u64(), s + Raw.ld32(out + 4).to_u64(), count, out, eflags) }
+    execute(r, s, s, s + length(s), count, out, eflags)
+}
+@export("blc_regfree") pub fn c_regfree(r: u64) needs { Raw } { Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0) }
+@export("blc_regerror") @overflow(wrap) pub fn c_regerror(e: i32, r: u64, p: u64, n: u64) -> u64 needs { Raw } {
+    let t = nth("Success\0No match\0Invalid regular expression\0Invalid collation character\0Invalid character class name\0Trailing backslash\0Invalid back reference\0Unmatched [, [^, [:, [., or [=\0Unmatched ( or \\(\0Unmatched \\{\0Invalid content of \\{\\}\0Invalid range end\0Memory exhausted\0Invalid preceding regular expression\0Premature end of regular expression\0Regular expression too big\0Unmatched ) or \\)\0", e, 17)
+    if t == 0 { t = Raw.at("Success\0") }
+    if n != 0 { let _ = c_strlcpy(p, t, n) }
+    length(t) + 1
+}

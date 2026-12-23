@@ -79,6 +79,7 @@ pub const T_BINS: u64 = 0x330      // malloc: the slab in use for each of 36 siz
 pub const T_BIG: u64 = 0x450       // malloc: big blocks kept, for each of 24 sizes
 pub const T_BIG_BYTES: u64 = 0x510
 pub const T_LOCALE: u64 = 0x518    // this thread's own locale, or 0
+pub const T_H_ERRNO: u64 = 0x520   // u32
 pub const T_SIZE: u64 = 0x540
 
 /// Whether the processor has AVX2 and its companions.

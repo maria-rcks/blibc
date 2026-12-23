@@ -177,3 +177,8 @@ getutid getutxid
 getutline getutxline
 pututline pututxline
 updwtmp updwtmpx
+ntohl htonl
+ntohs htons
+__res_init res_init
+__res_query res_query
+__res_mkquery res_mkquery

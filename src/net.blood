@@ -1,0 +1,1014 @@
+/// Addresses and names on the network. Names come from /etc/hosts and from the servers in
+/// /etc/resolv.conf, in the order /etc/nsswitch.conf gives; there are no plugins.
+namespace libc;
+
+// --- addresses as text
+
+@export("blc_inet_aton") @overflow(wrap) pub fn c_inet_aton(s: u64, out: u64) -> i32 needs { Raw } {
+    // one to four numbers, each decimal, octal or hexadecimal; the last fills what is left
+    let v: u32 = 0
+    let p = s
+    for i in 0u32..4u32 {
+        if !is_digit(Raw.ld8(p)) { return 0 }
+        let e: [u8; 8] = [0u8; 8]
+        let ep = Raw.addr(mut e)
+        let n = to_unsigned(p, ep, 0, false)
+        p = Raw.ld64(ep)
+        let c = Raw.ld8(p)
+        if c == 0x2e && i < 3 { if n > 255 { return 0 }; v = (v << 8) | n.to_u32(); p += 1; continue }
+        if c != 0 && !is_space(c) { return 0 }
+        let bits = 32 - i * 8
+        if bits < 32 && n >= (1u64 << bits.to_u64()) || n > 0xffffffff { return 0 }
+        v = if i == 0 { n.to_u32() } else { (v << bits) | n.to_u32() }
+        if out != 0 { Raw.st32(out, std.u32.swap_bytes(v)) }
+        return 1
+    }
+    0
+}
+@export("blc_inet_addr") pub fn c_inet_addr(s: u64) -> u32 needs { Raw } { let b: [u8; 4] = [0u8; 4]; let p = Raw.addr(mut b); if c_inet_aton(s, p) == 0 { 0xffffffff } else { Raw.ld32(p) } }
+@overflow(wrap) fn parse4(s: u64, end: u64, out: u64) -> bool needs { Raw } {
+    let p = s
+    for i in 0..4 {
+        let v: u32 = 0
+        let n: u32 = 0
+        while p < end && is_digit(Raw.ld8(p)) { if n > 0 && v == 0 { return false }; v = v * 10 + (Raw.ld8(p) - 0x30).to_u32(); if v > 255 { return false }; n += 1; p += 1 }
+        if n == 0 { return false }
+        Raw.st8(out + i, v.to_u8())
+        if i < 3 { if p >= end || Raw.ld8(p) != 0x2e { return false }; p += 1 }
+    }
+    p == end
+}
+@overflow(wrap) fn parse6(s: u64, end: u64, out: u64) -> bool needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let o = Raw.addr(mut b)
+    let n: u64 = 0
+    let gap: i64 = -1
+    let p = s
+    if p < end && Raw.ld8(p) == 0x3a { p += 1; if p >= end || Raw.ld8(p) != 0x3a { return false } }
+    loop {
+        if p >= end { break }
+        if Raw.ld8(p) == 0x3a { if gap >= 0 { return false }; gap = n.to_i64(); p += 1; if p >= end { break }; continue }
+        if n >= 16 { return false }
+        let q = p
+        let v: u32 = 0
+        while q < end && digit_value(Raw.ld8(q)) < 16 { v = (v << 4) | digit_value(Raw.ld8(q)).to_u32(); q += 1; if q - p > 4 { return false } }
+        if q < end && Raw.ld8(q) == 0x2e { if n > 12 || !parse4(p, end, o + n) { return false }; n += 4; p = end; break }
+        if q == p { return false }
+        Raw.st8(o + n, (v >> 8).to_u8())
+        Raw.st8(o + n + 1, v.to_u8())
+        n += 2
+        p = q
+        if p < end { if Raw.ld8(p) != 0x3a { return false }; p += 1; if p >= end { return false } }
+    }
+    if gap >= 0 { if n >= 16 { return false }; let g = gap.to_u64(); let _ = copy(o + 16 - (n - g), o + g, n - g); let _ = fill(o + g, 0, 16 - n) } else if n != 16 { return false }
+    let _ = copy(out, o, 16)
+    true
+}
+@export("blc_inet_pton") @overflow(wrap) pub fn c_inet_pton(f: i32, s: u64, out: u64) -> i32 needs { Raw } {
+    let e = s + length(s)
+    if f == 2 { let b: [u8; 4] = [0u8; 4]; let p = Raw.addr(mut b); if !parse4(s, e, p) { return 0 }; Raw.st32(out, Raw.ld32(p)); return 1 }
+    if f == 10 { return if parse6(s, e, out) { 1 } else { 0 } }
+    set_errno(97)
+    -1
+}
+@overflow(wrap) fn show4(a: u64, p: u64) needs { Raw } { let q = p; for i in 0..4 { add_decimal(q, Raw.ld8(a + i).to_u64()); q += length(q); if i < 3 { Raw.st8(q, 0x2e); q += 1 } } }
+@overflow(wrap) fn show6(a: u64, p: u64) needs { Raw } {
+    // the longest run of zeros, two groups or more, becomes ::
+    let best: u64 = 8
+    let most: u64 = 1
+    let i: u64 = 0
+    while i < 8 { let j = i; while j < 8 && Raw.ld16(a + j * 2) == 0 { j += 1 }; if j - i > most { most = j - i; best = i }; i = if j == i { i + 1 } else { j } }
+    let q = p
+    i = 0
+    while i < 8 {
+        if i == best { Raw.st8(q, 0x3a); q += 1; i += most; if i == 8 { Raw.st8(q, 0x3a); q += 1 }; continue }
+        if i != 0 { Raw.st8(q, 0x3a); q += 1 }
+        // an IPv4 address inside is shown as one
+        if i == 6 && best == 0 && (most == 6 || (most == 7 && Raw.ld16(a + 14) != 0x100) || (most == 5 && Raw.ld16(a + 10) == 0xffff)) { show4(a + 12, q); return }
+        let v = std.u16.swap_bytes(Raw.ld16(a + i * 2)).to_u64()
+        let b: [u8; 8] = [0u8; 8]
+        let e = Raw.addr(mut b) + 8
+        let d = put_digits(e, v, 16, false)
+        if d == e { d -= 1; Raw.st8(d, 0x30) }
+        let _ = copy(q, d, e - d)
+        q += e - d
+        i += 1
+    }
+    Raw.st8(q, 0)
+}
+@export("blc_inet_ntop") pub fn c_inet_ntop(f: i32, a: u64, out: u64, n: u32) -> u64 needs { Raw } {
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    if f == 2 { show4(a, p) } else if f == 10 { show6(a, p) } else { set_errno(97); return 0 }
+    if length(p) >= n.to_u64() { set_errno(28); return 0 }
+    c_strcpy(out, p)
+}
+@export("blc_inet_ntoa") @overflow(wrap) pub fn c_inet_ntoa(a: u32) -> u64 needs { Raw } { let b: [u8; 4] = [0u8; 4]; let p = Raw.addr(mut b); Raw.st32(p, a); let o = Raw.records() + 448; show4(p, o); o }
+@export("blc_inet_network") pub fn c_inet_network(s: u64) -> u32 needs { Raw } { let v = c_inet_addr(s); std.u32.swap_bytes(v) }
+@export("blc_inet_makeaddr") pub fn c_inet_makeaddr(n: u32, h: u32) -> u32 needs { Raw } { std.u32.swap_bytes(if n < 128 { (n << 24) | (h & 0xffffff) } else if n < 65536 { (n << 16) | (h & 0xffff) } else { (n << 8) | (h & 255) }) }
+@export("blc_inet_netof") pub fn c_inet_netof(a: u32) -> u32 needs { Raw } { let v = std.u32.swap_bytes(a); if (v >> 31) == 0 { v >> 24 } else if (v >> 30) == 2 { v >> 16 } else { v >> 8 } }
+@export("blc_inet_lnaof") pub fn c_inet_lnaof(a: u32) -> u32 needs { Raw } { let v = std.u32.swap_bytes(a); if (v >> 31) == 0 { v & 0xffffff } else if (v >> 30) == 2 { v & 0xffff } else { v & 255 } }
+@export("blc_htonl") pub fn c_htonl(v: u32) -> u32 needs { Raw } { std.u32.swap_bytes(v) }
+@export("blc_htons") pub fn c_htons(v: u32) -> u32 needs { Raw } { std.u16.swap_bytes(v.to_u16()).to_u32() }
+@export("blc_ether_aton_r") @overflow(wrap) pub fn c_ether_aton_r(s: u64, out: u64) -> u64 needs { Raw } {
+    let p = s
+    for i in 0..6 {
+        let v = digit_value(Raw.ld8(p))
+        if v > 15 { return 0 }
+        p += 1
+        let w = digit_value(Raw.ld8(p))
+        if w < 16 { v = v * 16 + w; p += 1 }
+        if i < 5 { if Raw.ld8(p) != 0x3a { return 0 }; p += 1 }
+        Raw.st8(out + i, v.to_u8())
+    }
+    if Raw.ld8(p) != 0 && !is_space(Raw.ld8(p)) { 0 } else { out }
+}
+@export("blc_ether_aton") @overflow(wrap) pub fn c_ether_aton(s: u64) -> u64 needs { Raw } { c_ether_aton_r(s, Raw.records() + 472) }
+@export("blc_ether_ntoa_r") @overflow(wrap) pub fn c_ether_ntoa_r(a: u64, out: u64) -> u64 needs { Raw } {
+    let q = out
+    for i in 0..6 { let v = Raw.ld8(a + i); let hi = v >> 4; let lo = v & 15; if hi != 0 { Raw.st8(q, if hi < 10 { hi + 0x30 } else { hi + 0x57 }); q += 1 }; Raw.st8(q, if lo < 10 { lo + 0x30 } else { lo + 0x57 }); q += 1; if i < 5 { Raw.st8(q, 0x3a); q += 1 } }
+    Raw.st8(q, 0)
+    out
+}
+@export("blc_ether_ntoa") @overflow(wrap) pub fn c_ether_ntoa(a: u64) -> u64 needs { Raw } { c_ether_ntoa_r(a, Raw.records() + 480) }
+@export("blc_ether_hostton") pub fn c_ether_hostton(name: u64, out: u64) -> i32 needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/ethers\0"), Raw.at("re\0"))
+    if f == 0 { return -1 }
+    let b: [u8; 512] = [0u8; 512]
+    let p = Raw.addr(mut b)
+    let r: i32 = -1
+    while r < 0 && text_line(f, p, 512) > 0 { let q = p; let a = mount_word(mut q); let h = mount_word(mut q); if c_strcasecmp(h, name) == 0 && c_ether_aton_r(a, out) != 0 { r = 0 } }
+    let _ = c_fclose(f)
+    r
+}
+
+// --- interfaces
+
+@overflow(wrap) fn if_ask(what: u64, req: u64) -> i64 needs { Raw } {
+    let fd = Raw.sys3(41, 1, 0x80002, 0)
+    if fd < 0 { return fd }
+    let r = Raw.sys3(16, fd.to_u64(), what, req)
+    let _ = Raw.sys1(3, fd.to_u64())
+    r
+}
+@export("blc_if_nametoindex") @overflow(wrap) pub fn c_if_nametoindex(name: u64) -> u32 needs { Raw } {
+    let b: [u8; 40] = [0u8; 40]
+    let p = Raw.addr(mut b)
+    if length(name) >= 16 { set_errno(19); return 0 }
+    let _ = c_strcpy(p, name)
+    if ret(if_ask(0x8933, p)) < 0 { 0 } else { Raw.ld32(p + 16) }
+}
+@export("blc_if_indextoname") @overflow(wrap) pub fn c_if_indextoname(i: u32, out: u64) -> u64 needs { Raw } {
+    let b: [u8; 40] = [0u8; 40]
+    let p = Raw.addr(mut b)
+    Raw.st32(p + 16, i)
+    let r = if_ask(0x8910, p)
+    if r < 0 { set_errno(if r == -19 { 6 } else { (0 - r).to_i32() }); return 0 }
+    c_strcpy(out, p)
+}
+
+/// One netlink dump: 18 links, 22 addresses. The answer is a list of blocks, each with its size first.
+@overflow(wrap) fn netlink_dump(kind: u32) -> u64 needs { Raw } {
+    let fd = Raw.sys3(41, 16, 0x80003, 0)
+    if fd < 0 { let _ = ret(fd); return 0 }
+    let q: [u8; 32] = [0u8; 32]
+    let m = Raw.addr(mut q)
+    Raw.st32(m, 20)
+    Raw.st16(m + 4, kind.to_u16())
+    Raw.st16(m + 6, 0x301)
+    Raw.st32(m + 8, 1)
+    let first: u64 = 0
+    let last: u64 = 0
+    let done = Raw.sys6(44, fd.to_u64(), m, 20, 0, 0, 0) < 0
+    while !done {
+        let b = Raw.pub_malloc(32784)
+        if b == 0 { break }
+        let r = Raw.sys6(45, fd.to_u64(), b + 16, 32768, 0, 0, 0)
+        Raw.st64(b, 0)
+        Raw.st64(b + 8, if r > 0 { r.to_u64() } else { 0 })
+        if last == 0 { first = b } else { Raw.st64(last, b) }
+        last = b
+        if r <= 0 { break }
+        let p = b + 16
+        while p + 16 <= b + 16 + r.to_u64() { let t = Raw.ld16(p + 4); if t == 3 || t == 2 { done = true; break }; let k = Raw.ld32(p).to_u64(); if k < 16 { done = true; break }; p += (k + 3) & 0xfffffffffffffffc }
+    }
+    let _ = Raw.sys1(3, fd.to_u64())
+    first
+}
+@overflow(wrap) fn blocks_free(l: u64) needs { Raw } { let b = l; while b != 0 { let n = Raw.ld64(b); Raw.pub_free(b); b = n } }
+/// Attribute `want` of a message, or 0.
+@overflow(wrap) fn attribute(m: u64, head: u64, want: u16) -> u64 needs { Raw } {
+    let p = m + 16 + head
+    let e = m + Raw.ld32(m).to_u64()
+    while p + 4 <= e { let k = Raw.ld16(p).to_u64(); if k < 4 { return 0 }; if (Raw.ld16(p + 2) & 0x3fff) == want { return p }; p += (k + 3) & 0xfffffffffffffffc }
+    0
+}
+// struct ifaddrs is 56 bytes; behind it come the name and three addresses, all in one block
+@export("blc_getifaddrs") @overflow(wrap) pub fn c_getifaddrs(out: u64) -> i32 needs { Raw } {
+    let links = netlink_dump(18)
+    let addrs = netlink_dump(22)
+    Raw.st64(out, 0)
+    let tail = out
+    let bad = links == 0 || addrs == 0
+    for turn in 0..2 {
+        let b = if turn == 0 { links } else { addrs }
+        while b != 0 {
+            let p = b + 16
+            let e = p + Raw.ld64(b + 8)
+            while p + 16 <= e && !bad {
+                let k = Raw.ld32(p).to_u64()
+                if k < 16 { break }
+                let t = Raw.ld16(p + 4)
+                let d = p + 16
+                let index = Raw.ld32(d + 4)
+                if (turn == 0 && t == 16) || (turn == 1 && t == 20 && (Raw.ld8(d) == 2 || Raw.ld8(d) == 10)) {
+                    let x = c_calloc(1, 400)
+                    if x == 0 { bad = true; break }
+                    Raw.st64(x + 8, x + 56)
+                    if turn == 0 {
+                        let name = attribute(p, 16, 3)
+                        if name != 0 { let _ = c_strlcpy(x + 56, name + 4, 16) }
+                        Raw.st32(x + 16, Raw.ld32(d + 8))
+                        // struct sockaddr_ll
+                        for w in 0..2 {
+                            let a = attribute(p, 16, if w == 0 { 1 } else { 2 })
+                            if a != 0 { let s = x + 80 + w * 64; Raw.st16(s, 17); Raw.st32(s + 4, index); Raw.st16(s + 8, Raw.ld16(d + 2)); let n = Raw.ld16(a).to_u64() - 4; Raw.st8(s + 11, n.to_u8()); let _ = copy(s + 12, a + 4, if n > 40 { 40 } else { n }); Raw.st64(x + (if w == 0 { 24 } else { 40 }), s) }
+                        }
+                        let st = attribute(p, 16, 7)
+                        if st != 0 { let _ = copy(x + 208, st + 4, if Raw.ld16(st) > 100 { 96 } else { Raw.ld16(st).to_u64() - 4 }); Raw.st64(x + 48, x + 208) }
+                    } else {
+                        // the link of the same number has the name and the flags
+                        let l = Raw.ld64(out)
+                        while l != 0 { if Raw.ld64(l + 24) != 0 && Raw.ld16(Raw.ld64(l + 24)) == 17 && Raw.ld32(Raw.ld64(l + 24) + 4) == index { let _ = c_strcpy(x + 56, l + 56); Raw.st32(x + 16, Raw.ld32(l + 16)); break }; l = Raw.ld64(l) }
+                        let label = attribute(p, 8, 3)
+                        if label != 0 { let _ = c_strlcpy(x + 56, label + 4, 16) }
+                        let fam = Raw.ld8(d).to_u16()
+                        let n: u64 = if fam == 2 { 4 } else { 16 }
+                        let off: u64 = if fam == 2 { 4 } else { 8 }
+                        let local = attribute(p, 8, 2)
+                        let addr = attribute(p, 8, 1)
+                        let one = if local != 0 { local } else { addr }
+                        if one != 0 { let s = x + 80; Raw.st16(s, fam); let _ = copy(s + off, one + 4, n); if fam == 10 && Raw.ld16(s + 8) == 0x80fe { Raw.st32(s + 24, index) }; Raw.st64(x + 24, s) }
+                        let s2 = x + 112
+                        Raw.st16(s2, fam)
+                        let bits = Raw.ld8(d + 1).to_u64()
+                        for i in 0..n { let left = if bits > i * 8 { bits - i * 8 } else { 0 }; Raw.st8(s2 + off + i, if left >= 8 { 255 } else { (0xff00u32 >> left.to_u32()).to_u8() }) }
+                        Raw.st64(x + 32, s2)
+                        let other = if local != 0 && addr != 0 && compare(local + 4, addr + 4, n) != 0 { addr } else { attribute(p, 8, 4) }
+                        if other != 0 { let s = x + 144; Raw.st16(s, fam); let _ = copy(s + off, other + 4, n); Raw.st64(x + 40, s) }
+                    }
+                    Raw.st64(tail, x)
+                    tail = x
+                }
+                p += (k + 3) & 0xfffffffffffffffc
+            }
+            b = Raw.ld64(b)
+        }
+    }
+    blocks_free(links)
+    blocks_free(addrs)
+    if bad { c_freeifaddrs(Raw.ld64(out)); Raw.st64(out, 0); return -1 }
+    0
+}
+@export("blc_freeifaddrs") pub fn c_freeifaddrs(l: u64) needs { Raw } { blocks_free(l) }
+
+// --- services and protocols. struct servent: name, other names, port, protocol
+
+/// Looks for a service by name, or by port when the name is 0. Fills `se` (32 bytes) from the line kept in `b`.
+@overflow(wrap) fn service(name: u64, port: u32, proto: u64, se: u64, b: u64, n: u64) -> bool needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/services\0"), Raw.at("re\0"))
+    if f == 0 { return false }
+    let hit = false
+    while !hit && text_line(f, b, n - 160) > 0 {
+        let h = find_or_end(b, 0x23)
+        Raw.st8(h, 0)
+        let p = b
+        let first = mount_word(mut p)
+        let num = mount_word(mut p)
+        let sl = find_or_end(num, 0x2f)
+        if Raw.ld8(sl) == 0 { continue }
+        Raw.st8(sl, 0)
+        if proto != 0 && c_strcmp(sl + 1, proto) != 0 { continue }
+        let v = to_unsigned(num, 0, 10, false).to_u32()
+        let l = (b + n - 152) & 0xfffffffffffffff8
+        let k: u64 = 0
+        let ok = if name != 0 { c_strcmp(first, name) == 0 } else { v == port }
+        loop { let a = mount_word(mut p); if Raw.ld8(a) == 0 || k > 16 { break }; Raw.st64(l + k * 8, a); k += 1; if name != 0 && c_strcmp(a, name) == 0 { ok = true } }
+        Raw.st64(l + k * 8, 0)
+        if ok { Raw.st64(se, first); Raw.st64(se + 8, l); Raw.st32(se + 16, std.u16.swap_bytes(v.to_u16()).to_u32()); Raw.st64(se + 24, sl + 1); hit = true }
+    }
+    let _ = c_fclose(f)
+    hit
+}
+@export("blc_getservbyname") @overflow(wrap) pub fn c_getservbyname(name: u64, proto: u64) -> u64 needs { Raw } { let s = Raw.net_room(); if service(name, 0, proto, s, s + 32, 1000) { s } else { 0 } }
+@export("blc_getservbyport") @overflow(wrap) pub fn c_getservbyport(port: i32, proto: u64) -> u64 needs { Raw } { let s = Raw.net_room(); if service(0, std.u16.swap_bytes(port.to_u16()).to_u32(), proto, s, s + 32, 1000) { s } else { 0 } }
+@overflow(wrap) fn protocol(name: u64, num: i32) -> u64 needs { Raw } {
+    // the ones that are in every kernel, so that a missing /etc/protocols doesn't matter
+    let s = Raw.net_room() + 1056
+    let p = Raw.at("ip\0\0icmp\0\x01tcp\0\x06udp\0\x11ipv6\0\x29ipv6-icmp\0\x3aigmp\0\x02gre\0\x2fesp\0\x32ah\0\x33")
+    for _ in 0..10 {
+        let v = Raw.ld8(p + length(p) + 1).to_i32()
+        if (name != 0 && c_strcmp(p, name) == 0) || (name == 0 && v == num) { Raw.st64(s, p); Raw.st64(s + 24, 0); Raw.st64(s + 8, s + 24); Raw.st32(s + 16, v.to_u32()); return s }
+        p += length(p) + 2
+    }
+    0
+}
+@export("blc_getprotobyname") pub fn c_getprotobyname(name: u64) -> u64 needs { Raw } { protocol(name, 0) }
+@export("blc_getprotobynumber") pub fn c_getprotobynumber(n: i32) -> u64 needs { Raw } { protocol(0, n) }
+
+// --- names. Answers are kept as rows of 24 bytes: family, scope, 16 bytes of address
+
+struct Found { rows: u64, n: u64, cap: u64, name: u64 }
+@overflow(wrap) fn found_add(mut o: Found, f: u32, a: u64, scope: u32) needs { Raw } {
+    let n: u64 = if f == 2 { 4 } else { 16 }
+    for i in 0..o.n { if Raw.ld32(o.rows + i * 24) == f && compare(o.rows + i * 24 + 8, a, n) == 0 { return } }
+    if o.n >= o.cap { return }
+    let r = o.rows + o.n * 24
+    Raw.st32(r, f)
+    Raw.st32(r + 4, scope)
+    let _ = copy(r + 8, a, n)
+    o.n += 1
+}
+@overflow(wrap) fn from_numbers(mut o: Found, name: u64, family: i32) -> bool needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    if c_inet_aton(name, p) != 0 { if family != 10 { found_add(mut o, 2, p, 0) }; return true }
+    let pc = find_or_end(name, 0x25)
+    if parse6(name, pc, p) {
+        let scope: u32 = 0
+        if Raw.ld8(pc) != 0 { scope = if is_digit(Raw.ld8(pc + 1)) { to_unsigned(pc + 1, 0, 10, false).to_u32() } else { c_if_nametoindex(pc + 1) }; if scope == 0 { return true } }
+        if family != 2 { found_add(mut o, 10, p, scope) }
+        return true
+    }
+    false
+}
+@overflow(wrap) fn from_hosts(mut o: Found, name: u64, family: i32) needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/hosts\0"), Raw.at("re\0"))
+    if f == 0 { return }
+    let t: [u8; 1024] = [0u8; 1024]
+    let b = Raw.addr(mut t)
+    let a: [u8; 16] = [0u8; 16]
+    let ap = Raw.addr(mut a)
+    loop {
+        let k = text_line(f, b, 1024)
+        if k == 0 { break }
+        if k < 0 { continue }
+        Raw.st8(find_or_end(b, 0x23), 0)
+        let p = b
+        let num = mount_word(mut p)
+        let real = p
+        while Raw.ld8(real) == 32 || Raw.ld8(real) == 9 { real += 1 }
+        let hit = false
+        loop { let w = mount_word(mut p); if Raw.ld8(w) == 0 { break }; if c_strcasecmp(w, name) == 0 { hit = true; break } }
+        if !hit { continue }
+        let before = o.n
+        if parse4(num, num + length(num), ap) { if family != 10 { found_add(mut o, 2, ap, 0) } } else if parse6(num, find_or_end(num, 0x25), ap) { if family != 2 { found_add(mut o, 10, ap, 0) } }
+        if o.n != before && Raw.ld8(o.name) == 0 { let _ = c_strlcpy(o.name, real, 256) }
+    }
+    let _ = c_fclose(f)
+}
+
+// what /etc/resolv.conf says
+struct Dns { servers: u64, n: u64, ndots: u64, wait: u64, tries: u64, search: u64, tcp: bool }
+@overflow(wrap) fn dns_setup(mut d: Dns) needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/resolv.conf\0"), Raw.at("re\0"))
+    let t: [u8; 1024] = [0u8; 1024]
+    let b = Raw.addr(mut t)
+    if f != 0 {
+        loop {
+            let k = text_line(f, b, 1024)
+            if k == 0 { break }
+            if k < 0 || Raw.ld8(b) == 0x3b { continue }
+            let p = b
+            let w = mount_word(mut p)
+            if c_strcmp(w, Raw.at("nameserver\0")) == 0 && d.n < 3 {
+                let a = mount_word(mut p)
+                let s = d.servers + d.n * 32
+                let _ = fill(s, 0, 32)
+                if parse4(a, a + length(a), s + 4) { Raw.st16(s, 2) } else {
+                    let pc = find_or_end(a, 0x25)
+                    if !parse6(a, pc, s + 8) { continue }
+                    Raw.st16(s, 10)
+                    if Raw.ld8(pc) != 0 { Raw.st32(s + 24, c_if_nametoindex(pc + 1)) }
+                }
+                Raw.st16(s + 2, 0x3500)
+                d.n += 1
+            } else if c_strcmp(w, Raw.at("search\0")) == 0 || c_strcmp(w, Raw.at("domain\0")) == 0 { let _ = c_strlcpy(d.search, p, 512) }
+            else if c_strcmp(w, Raw.at("options\0")) == 0 {
+                loop {
+                    let x = mount_word(mut p)
+                    if Raw.ld8(x) == 0 { break }
+                    let v = to_unsigned(find_or_end(x, 0x3a) + (if Raw.ld8(find_or_end(x, 0x3a)) == 0 { 0 } else { 1 }), 0, 10, false)
+                    if compare_text(x, Raw.at("ndots:"), 6) == 0 { d.ndots = if v > 15 { 15 } else { v } }
+                    if compare_text(x, Raw.at("timeout:"), 8) == 0 { d.wait = if v > 30 { 30 } else if v == 0 { 1 } else { v } }
+                    if compare_text(x, Raw.at("attempts:"), 9) == 0 { d.tries = if v > 5 { 5 } else if v == 0 { 1 } else { v } }
+                    if c_strcmp(x, Raw.at("use-vc\0")) == 0 { d.tcp = true }
+                }
+            }
+        }
+        let _ = c_fclose(f)
+    }
+    if d.n == 0 { let s = d.servers; let _ = fill(s, 0, 32); Raw.st16(s, 2); Raw.st16(s + 2, 0x3500); Raw.st32(s + 4, 0x100007f); d.n = 1 }
+}
+/// A question for `name`: answers its length, or 0 when the name can't be asked for.
+@overflow(wrap) fn dns_question(name: u64, kind: u32, id: u32, out: u64) -> u64 needs { Raw } {
+    let _ = fill(out, 0, 12)
+    Raw.st16(out, id.to_u16())
+    Raw.st8(out + 2, 1)
+    Raw.st8(out + 5, 1)
+    let q = out + 12
+    let p = name
+    while Raw.ld8(p) != 0 {
+        let e = find_or_end(p, 0x2e)
+        let k = e - p
+        if k == 0 || k > 63 || q - out - 12 + k > 253 { return 0 }
+        Raw.st8(q, k.to_u8())
+        let _ = copy(q + 1, p, k)
+        q += k + 1
+        p = if Raw.ld8(e) == 0 { e } else { e + 1 }
+    }
+    Raw.st8(q, 0)
+    Raw.st16(q + 1, std.u16.swap_bytes(kind.to_u16()))
+    Raw.st16(q + 3, 0x100)
+    q + 5 - out
+}
+/// Reads a name in a message, following its pointers. Answers where it ends in the message, or 0.
+@overflow(wrap) fn dns_name(m: u64, end: u64, at: u64, out: u64, room: u64) -> u64 needs { Raw } {
+    let p = at
+    let after: u64 = 0
+    let w: u64 = 0
+    let hops: u32 = 0
+    loop {
+        if p >= end { return 0 }
+        let k = Raw.ld8(p).to_u64()
+        if k == 0 { if after == 0 { after = p + 1 }; break }
+        if k >= 0xc0 {
+            if p + 2 > end { return 0 }
+            if after == 0 { after = p + 2 }
+            // a pointer must lead back, or two of them could go round for ever
+            let to = m + ((k & 63) << 8 | Raw.ld8(p + 1).to_u64())
+            hops += 1
+            if to >= p || hops > 128 { return 0 }
+            p = to
+            continue
+        }
+        if k > 63 || p + 1 + k > end || w + k + 2 > room { return 0 }
+        if w != 0 { Raw.st8(out + w, 0x2e); w += 1 }
+        for i in 0..k {
+            // only what may stand in a host's name: the answer comes from strangers
+            let c = Raw.ld8(p + 1 + i)
+            if !(is_digit(c) || (c | 32).wrapping_sub(0x61) < 26 || c == 0x2d || c == 0x5f || c == 0x2f) { return 0 }
+            Raw.st8(out + w, c)
+            w += 1
+        }
+        p += k + 1
+    }
+    if room > 0 { Raw.st8(out + w, 0) }
+    after
+}
+@overflow(wrap) fn now_ms() -> i64 needs { Raw } { let b: [u8; 16] = [0u8; 16]; let p = Raw.addr(mut b); let _ = clock(1, p); Raw.ld64(p).to_i64() * 1000 + Raw.ld64(p + 8).to_i64() / 1000000 }
+/// Asks one server over TCP, for answers that don't fit a packet.
+@overflow(wrap) fn dns_tcp(s: u64, q: u64, qn: u64, a: u64, room: u64, wait: u64) -> i64 needs { Raw } {
+    let fd = Raw.sys3(41, Raw.ld16(s).to_u64(), 0x80001, 0)
+    if fd < 0 { return -1 }
+    let f = fd.to_u64()
+    let b: [u8; 532] = [0u8; 532]
+    let p = Raw.addr(mut b)
+    Raw.st64(p, wait)
+    let _ = Raw.sys5(54, f, 1, 20, p, 16)
+    let _ = Raw.sys5(54, f, 1, 21, p, 16)
+    let r: i64 = -1
+    if Raw.sys3(42, f, s, if Raw.ld16(s) == 2 { 16 } else { 28 }) == 0 {
+        Raw.st16(p, std.u16.swap_bytes(qn.to_u16()))
+        let _ = copy(p + 2, q, qn)
+        if Raw.sys6(44, f, p, qn + 2, 0x4000, 0, 0) == (qn + 2).to_i64() && Raw.sys6(45, f, p, 2, 0x100, 0, 0) == 2 {
+            let n = std.u16.swap_bytes(Raw.ld16(p)).to_u64()
+            let got: u64 = 0
+            while got < n && got < room { let k = Raw.sys6(45, f, a + got, (if n < room { n } else { room }) - got, 0, 0, 0); if k <= 0 { break }; got += k.to_u64() }
+            if got == n { r = n.to_i64() }
+        }
+    }
+    let _ = Raw.sys1(3, f)
+    r
+}
+/// Asks for one name and up to two kinds at once. Answers go to `ans`, 4096 bytes for each, with their
+/// lengths in `lens`. True when every question has an answer, whatever it says.
+@overflow(wrap) fn dns_ask(d: Dns, name: u64, kinds: u64, nk: u64, ans: u64, lens: u64) -> bool needs { Raw } {
+    let t: [u8; 1056] = [0u8; 1056]
+    let q = Raw.addr(mut t)
+    let r: [u8; 8] = [0u8; 8]
+    let rp = Raw.addr(mut r)
+    let _ = Raw.sys3(318, rp, 8, 0)
+    let qn: u64 = 0
+    for i in 0..nk { qn = dns_question(name, Raw.ld32(kinds + i * 4), Raw.ld16(rp + i * 2).to_u32(), q + i * 512); if qn == 0 { return false }; Raw.st32(lens + i * 4, 0) }
+    let left = nk
+    for turn in 0..d.tries {
+        for si in 0..d.n {
+            let s = d.servers + si * 32
+            if d.tcp { for i in 0..nk { if Raw.ld32(lens + i * 4) == 0 { let k = dns_tcp(s, q + i * 512, qn, ans + i * 4096, 4096, d.wait); if k >= 12 { Raw.st32(lens + i * 4, k.to_u32()); left -= 1 } } }; if left == 0 { return true }; continue }
+            // connected, so that only this server's answers arrive, from a port nobody can guess
+            let fd = Raw.sys3(41, Raw.ld16(s).to_u64(), 0x80802, 0)
+            if fd < 0 { continue }
+            let f = fd.to_u64()
+            if Raw.sys3(42, f, s, if Raw.ld16(s) == 2 { 16 } else { 28 }) == 0 {
+                for i in 0..nk { if Raw.ld32(lens + i * 4) == 0 { let _ = Raw.sys6(44, f, q + i * 512, qn, 0x4000, 0, 0) } }
+                let until = now_ms() + (d.wait * 1000).to_i64()
+                while left > 0 {
+                    let ms = until - now_ms()
+                    if ms <= 0 { break }
+                    let pf: [u8; 8] = [0u8; 8]
+                    let pp = Raw.addr(mut pf)
+                    Raw.st32(pp, f.to_u32())
+                    Raw.st16(pp + 4, 1)
+                    let e = Raw.sys3(7, pp, 1, ms.to_u64())
+                    if e == -4 { continue }
+                    if e <= 0 { break }
+                    let b: [u8; 4096] = [0u8; 4096]
+                    let a = Raw.addr(mut b)
+                    let k = Raw.sys6(45, f, a, 4096, 0, 0, 0)
+                    if k < 0 { break }
+                    if k < 12 || (Raw.ld8(a + 2) & 0x80) == 0 { continue }
+                    for i in 0..nk {
+                        // the number and the question must both be ours
+                        if Raw.ld32(lens + i * 4) != 0 || Raw.ld16(a) != Raw.ld16(q + i * 512) || k.to_u64() < qn || c_strncasecmp_n(a + 12, q + i * 512 + 12, qn - 12) != 0 { continue }
+                        let code = Raw.ld8(a + 3) & 15
+                        if code != 0 && code != 3 { break }
+                        let n = k
+                        if (Raw.ld8(a + 2) & 2) != 0 { n = dns_tcp(s, q + i * 512, qn, a, 4096, d.wait); if n < 12 { n = k } }
+                        let _ = copy(ans + i * 4096, a, n.to_u64())
+                        Raw.st32(lens + i * 4, n.to_u32())
+                        left -= 1
+                        break
+                    }
+                }
+            }
+            let _ = Raw.sys1(3, f)
+            if left == 0 { return true }
+        }
+    }
+    false
+}
+@overflow(wrap) fn c_strncasecmp_n(a: u64, b: u64, n: u64) -> i32 needs { Raw } { for i in 0..n { if lower(Raw.ld8(a + i)) != lower(Raw.ld8(b + i)) { return 1 } }; 0 }
+/// Takes the addresses, or the name for a PTR question, out of one answer.
+@overflow(wrap) fn dns_read(mut o: Found, m: u64, n: u64, kind: u32) needs { Raw } {
+    let end = m + n
+    let p = m + 12
+    let t: [u8; 512] = [0u8; 512]
+    let nm = Raw.addr(mut t)
+    for _ in 0..std.u16.swap_bytes(Raw.ld16(m + 4)) { p = dns_name(m, end, p, nm, 256); if p == 0 { return }; p += 4 }
+    let want = nm + 256
+    let _ = c_strcpy(want, nm)
+    for _ in 0..std.u16.swap_bytes(Raw.ld16(m + 6)) {
+        p = dns_name(m, end, p, nm, 256)
+        if p == 0 || p + 10 > end { return }
+        let k = std.u16.swap_bytes(Raw.ld16(p)).to_u32()
+        let len = std.u16.swap_bytes(Raw.ld16(p + 8)).to_u64()
+        let d = p + 10
+        if d + len > end { return }
+        let ours = c_strcasecmp(nm, want) == 0
+        if k == 5 && ours { if dns_name(m, end, d, nm, 256) == 0 { return }; let _ = c_strcpy(want, nm) }
+        else if k == kind && ours {
+            if kind == 1 && len == 4 { found_add(mut o, 2, d, 0) }
+            if kind == 28 && len == 16 { found_add(mut o, 10, d, 0) }
+            if kind == 12 { if dns_name(m, end, d, o.name, 256) == 0 { Raw.st8(o.name, 0) }; o.n = 1; return }
+        }
+        p = d + len
+    }
+    if o.n > 0 && Raw.ld8(o.name) == 0 { let _ = c_strcpy(o.name, want) }
+}
+/// Whether one of the answers says that the name exists, though it has no such address.
+@overflow(wrap) fn name_exists(work: u64, lens: u64, nk: u64) -> bool needs { Raw } { for i in 0..nk { if Raw.ld32(lens + i * 4) != 0 && (Raw.ld8(work + i * 4096 + 3) & 15) == 0 { return true } }; false }
+/// Answers 0, or an EAI_ code: -2 no such name, -3 try again, -5 a name without such an address.
+@overflow(wrap) fn from_dns(mut o: Found, name: u64, family: i32) -> i32 needs { Raw } {
+    let n = length(name)
+    if n == 0 || n > 253 { return -2 }
+    let work = Raw.pub_malloc(8192 + 512 + 96 + 512 + 16)
+    if work == 0 { return -10 }
+    let d = Dns { servers: work + 8704, n: 0, ndots: 1, wait: 5, tries: 2, search: work + 8192, tcp: false }
+    Raw.st8(d.search, 0)
+    dns_setup(mut d)
+    let kinds = work + 9312
+    let nk: u64 = 0
+    if family != 10 { Raw.st32(kinds, 1); nk = 1 }
+    if family != 2 { Raw.st32(kinds + nk * 4, 28); nk += 1 }
+    let lens = kinds + 8
+    let dots: u64 = 0
+    for i in 0..n { if Raw.ld8(name + i) == 0x2e { dots += 1 } }
+    let full = work + 8800
+    let whole = Raw.ld8(name + n - 1) == 0x2e
+    let r: i32 = -2
+    let as_is = false
+    // as it is first when it has enough dots, then with each suffix, and last as it is if it wasn't yet
+    for step in 0..3 {
+        if o.n > 0 { break }
+        if step == 0 && !(whole || dots >= d.ndots) { continue }
+        if step == 1 && whole { continue }
+        if step == 2 && as_is { continue }
+        if step != 1 {
+            as_is = true
+            let _ = c_strcpy(full, name)
+            if dns_ask(d, full, kinds, nk, work, lens) { for i in 0..nk { dns_read(mut o, work + i * 4096, Raw.ld32(lens + i * 4).to_u64(), Raw.ld32(kinds + i * 4)) } } else { r = -3; for i in 0..nk { if Raw.ld32(lens + i * 4) != 0 { dns_read(mut o, work + i * 4096, Raw.ld32(lens + i * 4).to_u64(), Raw.ld32(kinds + i * 4)) } } }
+            if o.n == 0 && r != -3 && name_exists(work, lens, nk) { r = -5 }
+            continue
+        }
+        let p = d.search
+        loop {
+            while Raw.ld8(p) == 32 || Raw.ld8(p) == 9 { p += 1 }
+            if Raw.ld8(p) == 0 { break }
+            let e = p
+            while Raw.ld8(e) != 0 && Raw.ld8(e) != 32 && Raw.ld8(e) != 9 { e += 1 }
+            if n + 1 + (e - p) < 254 && !(e == p + 1 && Raw.ld8(p) == 0x2e) {
+                let _ = copy(full, name, n)
+                Raw.st8(full + n, 0x2e)
+                let _ = copy(full + n + 1, p, e - p)
+                Raw.st8(full + n + 1 + (e - p), 0)
+                if dns_ask(d, full, kinds, nk, work, lens) { for i in 0..nk { dns_read(mut o, work + i * 4096, Raw.ld32(lens + i * 4).to_u64(), Raw.ld32(kinds + i * 4)) } } else { r = -3 }
+                if o.n == 0 && r != -3 && name_exists(work, lens, nk) { r = -5 }
+                if o.n > 0 { break }
+            }
+            p = e
+        }
+    }
+    Raw.pub_free(work)
+    if o.n > 0 { 0 } else { r }
+}
+/// RFC 6761: localhost is this machine, whatever a server says.
+@overflow(wrap) fn is_localhost(name: u64) -> bool needs { Raw } { let n = length(name); let m = if n > 0 && Raw.ld8(name + n - 1) == 0x2e { n - 1 } else { n }; m >= 9 && c_strncasecmp_n(name + m - 9, Raw.at("localhost"), 9) == 0 && (m == 9 || Raw.ld8(name + m - 10) == 0x2e) }
+/// The order of hosts and dns in /etc/nsswitch.conf: true when files come first, or nothing is said.
+@overflow(wrap) fn files_first() -> bool needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/nsswitch.conf\0"), Raw.at("re\0"))
+    if f == 0 { return true }
+    let t: [u8; 512] = [0u8; 512]
+    let b = Raw.addr(mut t)
+    let r = true
+    while text_line(f, b, 512) > 0 { if compare_text(b, Raw.at("hosts:"), 6) == 0 { let a = c_strstr(b, Raw.at("files\0")); let c = c_strstr(b, Raw.at("dns\0")); r = c == 0 || (a != 0 && a < c) } }
+    let _ = c_fclose(f)
+    r
+}
+@overflow(wrap) fn resolve(mut o: Found, name: u64, family: i32, numbers_only: bool) -> i32 needs { Raw } {
+    if from_numbers(mut o, name, family) { if o.n > 0 { let _ = c_strlcpy(o.name, name, 256); return 0 }; return -9 }
+    if numbers_only { return -2 }
+    let e: i32 = -2
+    let first = files_first()
+    if first { from_hosts(mut o, name, family) }
+    if o.n == 0 && is_localhost(name) {
+        let a: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        let b: [u8; 4] = [127, 0, 0, 1]
+        if family != 2 { found_add(mut o, 10, Raw.addr(mut a), 0) }
+        if family != 10 { found_add(mut o, 2, Raw.addr(mut b), 0) }
+        let _ = c_strcpy(o.name, Raw.at("localhost\0"))
+    }
+    if o.n == 0 { e = from_dns(mut o, name, family) }
+    if o.n == 0 && !first { from_hosts(mut o, name, family) }
+    if o.n > 0 { 0 } else { e }
+}
+
+/// RFC 6724, as far as a client can tell: how good an address is, by what the kernel would send from.
+@overflow(wrap) fn rank(row: u64) -> u64 needs { Raw } {
+    let six = Raw.ld32(row) == 10
+    let s: [u8; 64] = [0u8; 64]
+    let a = Raw.addr(mut s)
+    Raw.st16(a, if six { 10 } else { 2 })
+    Raw.st16(a + 2, 0x3500)
+    let _ = copy(a + (if six { 8 } else { 4 }), row + 8, if six { 16 } else { 4 })
+    if six { Raw.st32(a + 24, Raw.ld32(row + 4)) }
+    let fd = Raw.sys3(41, if six { 10 } else { 2 }, 0x80002, 17)
+    if fd < 0 { return 0 }
+    let f = fd.to_u64()
+    let r: u64 = 0
+    if Raw.sys3(42, f, a, if six { 28 } else { 16 }) == 0 {
+        r = 1000
+        Raw.st32(a + 32, 28)
+        let src = a + 36
+        if Raw.sys3(51, f, src, a + 32) == 0 {
+            let d = row + 8
+            let from = src + (if six { 8 } else { 4 })
+            if scope_of(d, six) == scope_of(from, six) { r += 500 }
+            let l = label_of(d, six)
+            if l == label_of(from, six) { r += 200 }
+            r += l & 0xff
+            if six { let same: u64 = 0; while same < 64 && ((Raw.ld8(d + same / 8) ^ Raw.ld8(from + same / 8)) >> (7 - same % 8).to_u8()) & 1 == 0 { same += 1 }; r = r * 100 + same } else { r = r * 100 }
+        }
+    }
+    let _ = Raw.sys1(3, f)
+    r
+}
+@overflow(wrap) fn scope_of(a: u64, six: bool) -> u32 needs { Raw } {
+    if !six { return if Raw.ld8(a) == 127 || Raw.ld16(a) == 0xfea9 { 2 } else { 14 } }
+    if Raw.ld8(a) == 255 { return (Raw.ld8(a + 1) & 15).to_u32() }
+    if Raw.ld8(a) == 0xfe && (Raw.ld8(a + 1) & 0xc0) == 0x80 { return 2 }
+    if Raw.ld64(a) == 0 && Raw.ld64(a + 8) == 0x100000000000000 { return 2 }
+    if Raw.ld8(a) == 0xfe && (Raw.ld8(a + 1) & 0xc0) == 0xc0 { return 5 }
+    14
+}
+/// The label in the upper part and the precedence in the lower eight bits.
+@overflow(wrap) fn label_of(a: u64, six: bool) -> u64 needs { Raw } {
+    if !six { return 0x423 }
+    if Raw.ld64(a) == 0 && Raw.ld64(a + 8) == 0x100000000000000 { return 50 }
+    if Raw.ld16(a) == 0x0220 { return 0x21e }
+    if Raw.ld32(a) == 0x120 { return 0x505 }
+    if (Raw.ld8(a) & 0xfe) == 0xfc { return 0xd03 }
+    0x128
+}
+
+// struct addrinfo is 48 bytes: flags, family, type, protocol, length, address, name, next
+@export("blc_getaddrinfo") @overflow(wrap) pub fn c_getaddrinfo(name: u64, serv: u64, hint: u64, out: u64) -> i32 needs { Raw } {
+    let flags: u32 = if hint == 0 { 0x28 } else { Raw.ld32(hint) }
+    let family: i32 = if hint == 0 { 0 } else { Raw.ld32(hint + 4).to_i32() }
+    let kind: i32 = if hint == 0 { 0 } else { Raw.ld32(hint + 8).to_i32() }
+    let proto: i32 = if hint == 0 { 0 } else { Raw.ld32(hint + 12).to_i32() }
+    if name == 0 && serv == 0 { return -2 }
+    if (flags & 0xfffff800) != 0 || ((flags & 2) != 0 && name == 0) { return -1 }
+    if family != 0 && family != 2 && family != 10 { return -6 }
+    // the kinds of socket that fit: stream and tcp, datagram and udp, raw
+    let ports: [u8; 48] = [0u8; 48]
+    let pp = Raw.addr(mut ports)
+    let np: u64 = 0
+    for i in 0..3 {
+        let k: i32 = if i == 0 { 1 } else if i == 1 { 2 } else { 3 }
+        let pr: i32 = if i == 0 { 6 } else if i == 1 { 17 } else { 0 }
+        if kind != 0 && kind != k || (proto != 0 && pr != 0 && proto != pr) || (kind == 0 && proto != 0 && pr == 0 && (proto == 6 || proto == 17)) { continue }
+        let port: u32 = 0
+        if serv != 0 {
+            let e: [u8; 8] = [0u8; 8]
+            let ep = Raw.addr(mut e)
+            let v = to_unsigned(serv, ep, 10, false)
+            if Raw.ld8(serv) != 0 && Raw.ld8(Raw.ld64(ep)) == 0 { port = std.u16.swap_bytes(v.to_u16()).to_u32() } else {
+                if (flags & 0x400) != 0 { return -2 }
+                if i == 2 { if kind == 3 { return -8 }; continue }
+                let b: [u8; 1040] = [0u8; 1040]
+                let sp = Raw.addr(mut b)
+                if !service(serv, 0, if i == 0 { Raw.at("tcp\0") } else { Raw.at("udp\0") }, sp, sp + 32, 1000) { continue }
+                port = Raw.ld32(sp + 16)
+            }
+        }
+        let r = pp + np * 12
+        Raw.st32(r, k.to_u32())
+        Raw.st32(r + 4, (if i == 2 { proto } else { pr }).to_u32())
+        Raw.st32(r + 8, port)
+        np += 1
+    }
+    if np == 0 { return if serv != 0 { -8 } else { -7 } }
+    let work = Raw.pub_malloc(48 * 24 + 48 * 16 + 256)
+    if work == 0 { return -10 }
+    let o = Found { rows: work, n: 0, cap: 48, name: work + 1920 }
+    Raw.st8(o.name, 0)
+    if name == 0 {
+        let a: [u8; 16] = [0u8; 16]
+        let ap = Raw.addr(mut a)
+        let passive = (flags & 1) != 0
+        if family != 2 && !passive { Raw.st8(ap + 15, 1) }
+        if family != 2 && !(passive && family == 0) { found_add(mut o, 10, ap, 0) }
+        Raw.st8(ap + 15, 0)
+        if family != 10 { Raw.st32(ap, if passive { 0 } else { 0x100007f }); found_add(mut o, 2, ap, 0) }
+        if family == 0 && passive { let _ = fill(ap, 0, 16); found_add(mut o, 10, ap, 0) }
+    } else {
+        // AI_V4MAPPED: IPv4 addresses in IPv6's clothes when there are no others
+        let e = resolve(mut o, name, family, (flags & 4) != 0)
+        if o.n == 0 && family == 10 && (flags & 8) != 0 { e = resolve(mut o, name, 2, (flags & 4) != 0) }
+        if family == 10 { for i in 0..o.n { let r = o.rows + i * 24; if Raw.ld32(r) == 2 { Raw.st32(r, 10); let v = Raw.ld32(r + 8); Raw.st64(r + 8, 0); Raw.st32(r + 16, 0xffff0000); Raw.st32(r + 20, v) } } }
+        if e != 0 && o.n == 0 { Raw.pub_free(work); return e }
+        if o.n > 1 {
+            // best first; those that are equal stay in the order they came
+            let ranks = work + 1152
+            for i in 0..o.n { Raw.st64(ranks + i * 8, rank(o.rows + i * 24)) }
+            for i in 1..o.n {
+                let j = i
+                while j > 0 && Raw.ld64(ranks + j * 8) > Raw.ld64(ranks + (j - 1) * 8) { swap(ranks + j * 8, ranks + (j - 1) * 8, 8); swap(o.rows + j * 24, o.rows + (j - 1) * 24, 24); j -= 1 }
+            }
+        }
+    }
+    let size = o.n * np * 80 + 256
+    let mem = c_calloc(1, size)
+    if mem == 0 { Raw.pub_free(work); return -10 }
+    let real = mem + o.n * np * 80
+    let _ = c_strlcpy(real, if Raw.ld8(o.name) != 0 { o.name } else if name != 0 { name } else { Raw.at("\0") }, 256)
+    let k: u64 = 0
+    for i in 0..o.n {
+        for j in 0..np {
+            let a = mem + k * 80
+            let r = o.rows + i * 24
+            let f = Raw.ld32(r)
+            let s = a + 48
+            Raw.st32(a, flags)
+            Raw.st32(a + 4, f)
+            Raw.st32(a + 8, Raw.ld32(pp + j * 12))
+            Raw.st32(a + 12, Raw.ld32(pp + j * 12 + 4))
+            Raw.st32(a + 16, if f == 2 { 16 } else { 28 })
+            Raw.st64(a + 24, s)
+            if k == 0 && (flags & 2) != 0 { Raw.st64(a + 32, real) }
+            Raw.st16(s, f.to_u16())
+            Raw.st16(s + 2, Raw.ld32(pp + j * 12 + 8).to_u16())
+            if f == 2 { Raw.st32(s + 4, Raw.ld32(r + 8)) } else { let _ = copy(s + 8, r + 8, 16); Raw.st32(s + 24, Raw.ld32(r + 4)) }
+            k += 1
+            if k < o.n * np { Raw.st64(a + 40, a + 80) }
+        }
+    }
+    Raw.pub_free(work)
+    Raw.st64(out, mem)
+    0
+}
+@export("blc_freeaddrinfo") pub fn c_freeaddrinfo(a: u64) needs { Raw } { Raw.pub_free(a) }
+@export("blc_gai_strerror") pub fn c_gai_strerror(e: i32) -> u64 needs { Raw } {
+    match e {
+        0 => Raw.at("Success\0"), -1 => Raw.at("Bad value for ai_flags\0"), -2 => Raw.at("Name or service not known\0"), -3 => Raw.at("Temporary failure in name resolution\0"), -4 => Raw.at("Non-recoverable failure in name resolution\0"),
+        -5 => Raw.at("No address associated with hostname\0"), -6 => Raw.at("ai_family not supported\0"), -7 => Raw.at("ai_socktype not supported\0"), -8 => Raw.at("Servname not supported for ai_socktype\0"), -9 => Raw.at("Address family for hostname not supported\0"), -10 => Raw.at("Memory allocation failure\0"), -11 => Raw.at("System error\0"), -12 => Raw.at("Argument buffer overflow\0"),
+        _ => Raw.at("Unknown error\0"),
+    }
+}
+/// The name that belongs to an address, from /etc/hosts or a PTR question.
+@overflow(wrap) fn reverse(f: i32, a: u64, out: u64) -> bool needs { Raw } {
+    let n: u64 = if f == 2 { 4 } else { 16 }
+    let t: [u8; 1024] = [0u8; 1024]
+    let b = Raw.addr(mut t)
+    let h = c_fopen(Raw.at("/etc/hosts\0"), Raw.at("re\0"))
+    if h != 0 {
+        let x: [u8; 16] = [0u8; 16]
+        let xp = Raw.addr(mut x)
+        loop {
+            let k = text_line(h, b, 1024)
+            if k == 0 { break }
+            if k < 0 { continue }
+            Raw.st8(find_or_end(b, 0x23), 0)
+            let p = b
+            let num = mount_word(mut p)
+            let ok = if f == 2 { parse4(num, num + length(num), xp) } else { parse6(num, num + length(num), xp) }
+            if ok && compare(xp, a, n) == 0 { let w = mount_word(mut p); if Raw.ld8(w) != 0 { let _ = c_strlcpy(out, w, 256); let _ = c_fclose(h); return true } }
+        }
+        let _ = c_fclose(h)
+    }
+    let q = b
+    if f == 2 { for i in 0..4 { add_decimal(q, Raw.ld8(a + 3 - i).to_u64()); q += length(q); Raw.st8(q, 0x2e); q += 1 }; let _ = c_strcpy(q, Raw.at("in-addr.arpa\0")) } else {
+        for i in 0..16 { let v = Raw.ld8(a + 15 - i); for half in 0..2 { let d = if half == 0 { v & 15 } else { v >> 4 }; Raw.st8(q, if d < 10 { d + 0x30 } else { d + 0x57 }); Raw.st8(q + 1, 0x2e); q += 2 } }
+        let _ = c_strcpy(q, Raw.at("ip6.arpa\0"))
+    }
+    let work = Raw.pub_malloc(4096 + 512 + 96 + 16)
+    if work == 0 { return false }
+    let d = Dns { servers: work + 4608, n: 0, ndots: 1, wait: 5, tries: 2, search: work + 4096, tcp: false }
+    dns_setup(mut d)
+    Raw.st32(work + 4704, 12)
+    let o = Found { rows: 0, n: 0, cap: 0, name: out }
+    Raw.st8(out, 0)
+    if dns_ask(d, b, work + 4704, 1, work, work + 4712) { dns_read(mut o, work, Raw.ld32(work + 4712).to_u64(), 12) }
+    Raw.pub_free(work)
+    Raw.ld8(out) != 0
+}
+@export("blc_getnameinfo") @overflow(wrap) pub fn c_getnameinfo(sa: u64, sl: u32, host: u64, hn: u32, serv: u64, sn: u32, flags: i32) -> i32 needs { Raw } {
+    let f = Raw.ld16(sa).to_i32()
+    if (f != 2 && f != 10) || (f == 2 && sl < 16) || (f == 10 && sl < 28) { return -6 }
+    let a = sa + (if f == 2 { 4 } else { 8 })
+    let b: [u8; 1088] = [0u8; 1088]
+    let p = Raw.addr(mut b)
+    if host != 0 && hn != 0 {
+        if (flags & 1) != 0 || !reverse(f, a, p) {
+            if (flags & 8) != 0 { return -2 }
+            if f == 2 { show4(a, p) } else { show6(a, p); let sc = Raw.ld32(sa + 24); if sc != 0 { let e = p + length(p); Raw.st8(e, 0x25); if scope_of(a, true) != 2 || c_if_indextoname(sc, e + 1) == 0 { add_decimal(e + 1, sc.to_u64()) } } }
+        }
+        if c_strlcpy(host, p, hn.to_u64()) >= hn.to_u64() { return -12 }
+    }
+    if serv != 0 && sn != 0 {
+        let port = std.u16.swap_bytes(Raw.ld16(sa + 2)).to_u32()
+        if (flags & 2) == 0 && service(0, port, if (flags & 16) != 0 { Raw.at("udp\0") } else { Raw.at("tcp\0") }, p, p + 32, 1000) { p = Raw.ld64(p) } else { add_decimal(p, port.to_u64()) }
+        if c_strlcpy(serv, p, sn.to_u64()) >= sn.to_u64() { return -12 }
+    }
+    0
+}
+
+// struct hostent: name, other names, family, length, addresses. The answer lives in the library's room
+@export("blc___h_errno_location") @overflow(wrap) pub fn c_h_errno_location() -> u64 needs { Raw } { Raw.tp() + T_H_ERRNO }
+@export("blc_hstrerror") pub fn c_hstrerror(e: i32) -> u64 needs { Raw } { match e { 0 => Raw.at("Resolver Error 0 (no error)\0"), 1 => Raw.at("Unknown host\0"), 2 => Raw.at("Host name lookup failure\0"), 3 => Raw.at("Unknown server error\0"), 4 => Raw.at("No address associated with name\0"), _ => if e < 0 { Raw.at("Resolver internal error\0") } else { Raw.at("Unknown resolver error\0") } } }
+@export("blc_herror") pub fn c_herror(s: u64) needs { Raw } { let f = Raw.ld64(Raw.v_stderr()); if s != 0 && Raw.ld8(s) != 0 { let _ = c_fputs(s, f); let _ = c_fputs(Raw.at(": \0"), f) }; let _ = c_fputs(c_hstrerror(Raw.ld32(c_h_errno_location()).to_i32()), f); let _ = c_fputc(10, f) }
+@overflow(wrap) fn host_entry(h: u64, b: u64, n: u64, name: u64, f: u32, rows: u64, count: u64) -> bool needs { Raw } {
+    let k: u64 = if f == 2 { 4 } else { 16 }
+    let nn = length(name) + 1
+    let l = (b + 7) & 0xfffffffffffffff8
+    let need = (l - b) + 16 + count * 8 + count * k + nn
+    if need > n { return false }
+    Raw.st64(l, 0)
+    let list = l + 8
+    let data = list + (count + 1) * 8
+    let m: u64 = 0
+    for i in 0..count { let r = rows + i * 24; if Raw.ld32(r) != f { continue }; let _ = copy(data + m * k, r + 8, k); Raw.st64(list + m * 8, data + m * k); m += 1 }
+    Raw.st64(list + m * 8, 0)
+    let s = data + count * k
+    let _ = copy(s, name, nn)
+    Raw.st64(h, s)
+    Raw.st64(h + 8, l)
+    Raw.st32(h + 16, f)
+    Raw.st32(h + 20, k.to_u32())
+    Raw.st64(h + 24, list)
+    true
+}
+@export("blc_gethostbyname2_r") @overflow(wrap) pub fn c_gethostbyname2_r(name: u64, f: i32, h: u64, b: u64, n: u64, out: u64, err: u64) -> i32 needs { Raw } {
+    let t: [u8; 1424] = [0u8; 1424]
+    let w = Raw.addr(mut t)
+    Raw.st64(out, 0)
+    let o = Found { rows: w, n: 0, cap: 48, name: w + 1160 }
+    let e = resolve(mut o, name, f, false)
+    if o.n == 0 { Raw.st32(err, if e == -3 { 2 } else if e == -5 { 4 } else { 1 }); return if e == -3 { EAGAIN } else { 0 } }
+    if !host_entry(h, b, n, if Raw.ld8(o.name) != 0 { o.name } else { name }, f.to_u32(), w, o.n) { Raw.st32(err, 0xffffffff); return ERANGE }
+    Raw.st64(out, h)
+    0
+}
+@export("blc_gethostbyname_r") pub fn c_gethostbyname_r(name: u64, h: u64, b: u64, n: u64, out: u64, err: u64) -> i32 needs { Raw } { c_gethostbyname2_r(name, 2, h, b, n, out, err) }
+@export("blc_gethostbyname2") @overflow(wrap) pub fn c_gethostbyname2(name: u64, f: i32) -> u64 needs { Raw } { let r = Raw.net_room() + 1104; let e = c_gethostbyname2_r(name, f, r + 8, r + 48, 2800, r, c_h_errno_location()); let _ = e; Raw.ld64(r) }
+@export("blc_gethostbyname") pub fn c_gethostbyname(name: u64) -> u64 needs { Raw } { c_gethostbyname2(name, 2) }
+@export("blc_gethostbyaddr_r") @overflow(wrap) pub fn c_gethostbyaddr_r(a: u64, len: u32, f: i32, h: u64, b: u64, n: u64, out: u64, err: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    if !((f == 2 && len == 4) || (f == 10 && len == 16)) { Raw.st32(err, 3); return EINVAL }
+    let t: [u8; 288] = [0u8; 288]
+    let w = Raw.addr(mut t)
+    if !reverse(f, a, w + 24) { Raw.st32(err, 1); return 0 }
+    Raw.st32(w, f.to_u32())
+    let _ = copy(w + 8, a, len.to_u64())
+    if !host_entry(h, b, n, w + 24, f.to_u32(), w, 1) { Raw.st32(err, 0xffffffff); return ERANGE }
+    Raw.st64(out, h)
+    0
+}
+@export("blc_gethostbyaddr") @overflow(wrap) pub fn c_gethostbyaddr(a: u64, len: u32, f: i32) -> u64 needs { Raw } { let r = Raw.net_room() + 1104; let e = c_gethostbyaddr_r(a, len, f, r + 8, r + 48, 2800, r, c_h_errno_location()); let _ = e; Raw.ld64(r) }
+
+// --- the resolver's own interface, as far as busybox's nslookup and programs like it use it
+
+@export("blc_ns_get16") pub fn c_ns_get16(p: u64) -> u32 needs { Raw } { std.u16.swap_bytes(Raw.ld16(p)).to_u32() }
+@export("blc_ns_get32") pub fn c_ns_get32(p: u64) -> u64 needs { Raw } { std.u32.swap_bytes(Raw.ld32(p)).to_u64() }
+@export("blc_ns_put16") pub fn c_ns_put16(v: u32, p: u64) needs { Raw } { Raw.st16(p, std.u16.swap_bytes(v.to_u16())) }
+@export("blc_ns_put32") pub fn c_ns_put32(v: u64, p: u64) needs { Raw } { Raw.st32(p, std.u32.swap_bytes(v.to_u32())) }
+@export("blc_res_mkquery") @overflow(wrap) pub fn c_res_mkquery(op: i32, name: u64, class: i32, kind: i32, d: u64, dn: i32, nr: u64, b: u64, n: i32) -> i32 needs { Raw } {
+    let t: [u8; 512] = [0u8; 512]
+    let q = Raw.addr(mut t)
+    let r: [u8; 8] = [0u8; 8]
+    let rp = Raw.addr(mut r)
+    let _ = Raw.sys3(318, rp, 8, 0)
+    let k = dns_question(name, kind.to_u32(), Raw.ld16(rp).to_u32(), q)
+    if k == 0 || k > n.to_u64() { return -1 }
+    Raw.st16(q + k - 2, std.u16.swap_bytes(class.to_u16()))
+    Raw.st8(q + 2, ((op & 15) << 3).to_u8() | 1)
+    let _ = copy(b, q, k)
+    k.to_i32()
+}
+// ns_msg, 80 bytes: start, end, id, flags, four counts, four starts, then where reading is: section, number, place
+@overflow(wrap) fn skip_records(m: u64, end: u64, at: u64, sect: u64, n: u64) -> u64 needs { Raw } {
+    let p = at
+    for _ in 0..n {
+        loop { if p >= end { return 0 }; let k = Raw.ld8(p); if k == 0 { p += 1; break }; if k >= 0xc0 { p += 2; break }; p += k.to_u64() + 1 }
+        if sect == 0 { p += 4 } else { if p + 10 > end { return 0 }; p += 10 + std.u16.swap_bytes(Raw.ld16(p + 8)).to_u64() }
+        if p > end { return 0 }
+    }
+    p
+}
+@export("blc_ns_initparse") @overflow(wrap) pub fn c_ns_initparse(m: u64, n: i32, h: u64) -> i32 needs { Raw } {
+    let end = m + n.to_i64().to_u64()
+    if n < 12 { set_errno(90); return -1 }
+    Raw.st64(h, m)
+    Raw.st64(h + 8, end)
+    Raw.st16(h + 16, std.u16.swap_bytes(Raw.ld16(m)))
+    Raw.st16(h + 18, std.u16.swap_bytes(Raw.ld16(m + 2)))
+    let p = m + 12
+    for i in 0..4 {
+        let c = std.u16.swap_bytes(Raw.ld16(m + 4 + i * 2))
+        Raw.st16(h + 20 + i * 2, c)
+        Raw.st64(h + 32 + i * 8, if c == 0 { 0 } else { p })
+        p = skip_records(m, end, p, i, c.to_u64())
+        if p == 0 { set_errno(90); return -1 }
+    }
+    if p != end { set_errno(90); return -1 }
+    Raw.st32(h + 64, 4)
+    Raw.st32(h + 68, 0xffffffff)
+    Raw.st64(h + 72, 0)
+    0
+}
+// ns_rr: name (1025), type at 1026, class, ttl at 1032, length at 1036, data at 1040
+@export("blc_ns_parserr") @overflow(wrap) pub fn c_ns_parserr(h: u64, sect: u32, want: i32, rr: u64) -> i32 needs { Raw } {
+    let s = sect.to_u64()
+    if s >= 4 { set_errno(19); return -1 }
+    let i = if want < 0 { if Raw.ld32(h + 64) == sect { Raw.ld32(h + 68).to_i32() } else { 0 } } else { want }
+    if i < 0 || i >= Raw.ld16(h + 20 + s * 2).to_i32() { set_errno(19); return -1 }
+    let m = Raw.ld64(h)
+    let end = Raw.ld64(h + 8)
+    let p = skip_records(m, end, Raw.ld64(h + 32 + s * 8), s, i.to_u64())
+    let q = if p == 0 { 0 } else { dns_name(m, end, p, rr, 1025) }
+    if q == 0 { set_errno(90); return -1 }
+    Raw.st16(rr + 1026, std.u16.swap_bytes(Raw.ld16(q)))
+    Raw.st16(rr + 1028, std.u16.swap_bytes(Raw.ld16(q + 2)))
+    if s == 0 { Raw.st32(rr + 1032, 0); Raw.st16(rr + 1036, 0); Raw.st64(rr + 1040, 0) } else { Raw.st32(rr + 1032, std.u32.swap_bytes(Raw.ld32(q + 4))); Raw.st16(rr + 1036, std.u16.swap_bytes(Raw.ld16(q + 8))); Raw.st64(rr + 1040, q + 10) }
+    Raw.st32(h + 64, sect)
+    Raw.st32(h + 68, (i + 1).to_u32())
+    0
+}
+@export("blc_ns_name_uncompress") @overflow(wrap) pub fn c_ns_name_uncompress(m: u64, end: u64, p: u64, out: u64, n: u64) -> i32 needs { Raw } { let q = dns_name(m, end, p, out, n); if q == 0 { set_errno(90); -1 } else { (q - p).to_i32() } }
+@export("blc_res_init") pub fn c_res_init() -> i32 needs { Raw } { 0 }
+@export("blc_res_query") @overflow(wrap) pub fn c_res_query(name: u64, class: i32, kind: i32, ans: u64, n: i32) -> i32 needs { Raw } {
+    let work = Raw.pub_malloc(4096 + 512 + 96 + 16)
+    if work == 0 { return -1 }
+    let d = Dns { servers: work + 4608, n: 0, ndots: 1, wait: 5, tries: 2, search: work + 4096, tcp: false }
+    dns_setup(mut d)
+    Raw.st32(work + 4704, kind.to_u32())
+    let r: i32 = -1
+    if dns_ask(d, name, work + 4704, 1, work, work + 4712) {
+        r = Raw.ld32(work + 4712).to_i32()
+        let _ = copy(ans, work, if r < n { r.to_u64() } else { n.to_u64() })
+        if (Raw.ld8(work + 3) & 15) == 3 || Raw.ld16(work + 6) == 0 { Raw.st32(c_h_errno_location(), if (Raw.ld8(work + 3) & 15) == 3 { 1 } else { 4 }); r = -1 }
+    } else { Raw.st32(c_h_errno_location(), 2) }
+    Raw.pub_free(work)
+    r
+}

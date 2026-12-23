@@ -49,7 +49,7 @@ struct In { f: u64, n: u64 }
             Raw.st8(b + k, 0x30); k += 1; left -= 1; ok = true
             c = if left > 0 { next(mut i) } else { -1 }
             let l = c | 32
-            if left > 0 && c > 0 && ((l == 0x78 && (base == 0 || base == 16)) || (l == 0x62 && (base == 2 || base == 20))) {
+            if left > 0 && c > 0 && ((l == 0x78 && (base == 0 || base == 16 || base == 20)) || (l == 0x62 && (base == 2 || base == 20))) {
                 // like glibc, 0x and 0b alone leave the 0
                 Raw.st8(b + k, c.to_u8()); k += 1; left -= 1
                 base = if l == 0x78 { 16 } else { 2 }

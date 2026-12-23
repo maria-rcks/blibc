@@ -74,6 +74,11 @@ define i64 @blp_records() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_rec
 @error_print_progname = weak global ptr null, align 8
 @error_one_per_line = weak global i32 0, align 4
 define i64 @blp_error_count() alwaysinline nounwind { ret i64 ptrtoint (ptr @error_message_count to i64) }
+; answers that getservbyname and gethostbyname own
+@blc_net_room = internal global [4096 x i8] zeroinitializer, align 64
+define i64 @blp_net_room() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_net_room to i64) }
+@in6addr_any = weak constant [16 x i8] zeroinitializer, align 4
+@in6addr_loopback = weak constant [16 x i8] c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\01", align 4
 declare void @blc_once_undo(i64)
 define i64 @blp_once_undo() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_once_undo to i64) }
 define i64 @blp_on_ids() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_ids to i64) }
