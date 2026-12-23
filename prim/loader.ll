@@ -19,3 +19,8 @@ define i64 @blp_late() alwaysinline nounwind { ret i64 ptrtoint (ptr @__blibc_la
 @obstack_alloc_failed_handler = weak global i64 0, align 8
 @obstack_exit_failure = weak global i32 1, align 4
 define i64 @blp_obstack_failed() alwaysinline nounwind { ret i64 ptrtoint (ptr @obstack_alloc_failed_handler to i64) }
+; for src/start.blood, which must not name them
+declare void @blc_start_loaded(i64, i64, i64, i64)
+define i64 @blp_start_loaded_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_start_loaded to i64) }
+declare void @blc_place_images(i64)
+define i64 @blp_place_images_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_place_images to i64) }

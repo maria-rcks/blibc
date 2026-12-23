@@ -354,7 +354,9 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     // what others need comes first; the library is bound once more, now that the program may have taken names over
     m = Raw.ld64(g + G_MODULES_LAST)
     while m != 0 { bind(m, scope, n); m = Raw.ld64(m + M_PREV) }
-    place_images(Raw.tp())
+    c_place_images(Raw.tp())
+    Raw.st64(g + G_PLACE_IMAGES, Raw.place_images_at())
+    Raw.st64(g + G_START_LOADED, Raw.start_loaded_at())
     run_words(program, D_PREINIT_ARRAY, D_PREINIT_ARRAYSZ)
     start_module(own)
     for i in 1..n { start_module(Raw.ld64(scope + i * 8)) }
@@ -1014,7 +1016,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     Raw.st64(g + G_TLS_ALIGN, most)
 }
 /// The first values of all variables, in a thread's block that is ready otherwise.
-@overflow(wrap) pub fn place_images(tp: u64) needs { Raw } {
+@export("blc_place_images") @overflow(wrap) pub fn c_place_images(tp: u64) needs { Raw } {
     let g = Raw.g()
     let table = Raw.ld64(g + G_TLS_TABLE)
     for i in 0..Raw.ld64(g + G_TLS_COUNT) {
@@ -1075,7 +1077,8 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
 }
 /// __libc_start_main for a program this loader brought up. Older programs bring a function that runs their constructors.
-@overflow(wrap) pub fn start_loaded(main: u64, argc: u64, argv: u64, init: u64, end: u64) -> i32 needs { Raw } {
+@export("blc_start_loaded") @overflow(wrap) pub fn c_start_loaded(main: u64, argv: u64, init: u64, end: u64) needs { Raw } {
+    let argc = Raw.ld64(argv - 8)
     let envp = Raw.ld64(Raw.g_environ())
     if end != 0 { let _ = c_atexit(end) }
     if init != 0 { let _ = Raw.call3(init, argc, argv, envp) } else {
@@ -1084,7 +1087,6 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         run_words(m, D_INIT_ARRAY, D_INIT_ARRAYSZ)
     }
     c_exit(Raw.call3(main, argc, argv, envp).to_i32())
-    0
 }
 
 // --- what programs call. In a static program there are no libraries to look in

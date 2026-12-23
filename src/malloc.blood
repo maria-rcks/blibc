@@ -53,6 +53,13 @@ priv const M_JAIL: u64 = 4752      // its ring of freed blocks: 8192 entries of 
 priv const M_JAIL_IN: u64 = 4760
 priv const M_JAIL_OUT: u64 = 4768
 priv const M_JAIL_BYTES: u64 = 4776
+// The library calls these only through here, once there is a heap, a second thread or an object with a
+// destructor. A direct call would put all of malloc and the threads into every program, however small
+pub const M_REST: u64 = 4792       // blc_heap_rest
+pub const M_END: u64 = 4800        // blc_heap_end
+pub const M_QUIET: u64 = 4808      // blc_call_quietly
+pub const M_STOP: u64 = 4816       // blc_cancel_now
+pub const M_DTORS: u64 = 4824      // blc_run_dtors
 pub const M_JAIL_LOCK: u64 = 4784
 priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
@@ -158,6 +165,7 @@ priv const REGION_MAX: u64 = 1024
 @overflow(wrap) fn region_take(k: u64) -> (u64, u64, bool) needs { Raw } {
     let g = Raw.g()
     let first = Raw.ld64(g + M_FIRST)
+    if first == 0 { Raw.st64(g + M_REST, Raw.heap_rest_at()); Raw.st64(g + M_END, Raw.heap_end_at()); Raw.st64(g + M_QUIET, Raw.call_quietly_at()) }
     // what was used before costs no page faults
     let old = Raw.ld64(g + M_DIRTY) >= k
     loop {
@@ -216,15 +224,15 @@ priv const REGION_MAX: u64 = 1024
 }
 /// Gives back what has been free for half a second. `idle`: this thread has done nothing for as long, so
 /// what it keeps to itself goes too.
-@inline(never) @overflow(wrap) pub fn heap_rest(idle: bool) needs { Raw } {
+@export("blc_heap_rest") @overflow(wrap) pub fn c_heap_rest(idle: u64) needs { Raw } {
     let g = Raw.g()
     let e = errno()
     let t = quarter_seconds()
-    if idle { stacks_empty(Raw.tp()); big_leave(Raw.tp()) } else if t == Raw.ld32(g + M_CLEANED) { return }
+    if idle != 0 { stacks_empty(Raw.tp()); big_leave(Raw.tp()) } else if t == Raw.ld32(g + M_CLEANED) { return }
     lock(g + M_LOCK)
     Raw.st32(g + M_CLEANED, t)
     // alone, there is nobody else who could want it soon
-    let age: u32 = if idle && Raw.ld32(g + G_THREADED) == 0 { 0 } else { 2 }
+    let age: u32 = if idle != 0 && Raw.ld32(g + G_THREADED) == 0 { 0 } else { 2 }
     let _ = regions_clean(t, age)
     if Raw.ld64(g + M_BIG) != 0 && t - Raw.ld32(g + M_BIG_TIME) >= age { let _ = kept_drop() }
     unlock(g + M_LOCK)
@@ -516,7 +524,7 @@ priv const REGION_MAX: u64 = 1024
     if !ok { die("malloc: a block was written to after it was freed\n") }
 }
 /// At the end of the program: looks at everything that still waits.
-@overflow(wrap) pub fn heap_end() needs { Raw } {
+@export("blc_heap_end") @overflow(wrap) pub fn c_heap_end() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + M_HARD) != 2 { return }
     let o = Raw.ld64(g + M_JAIL_OUT)

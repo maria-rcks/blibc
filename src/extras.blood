@@ -2,7 +2,8 @@
 /// obstacks, translated messages, and saved contexts. From the public headers and man pages, and by watching glibc.
 namespace libc;
 
-// --- system calls
+// --- system calls. They don't go through c_read and c_write: with a second caller those are no longer merged into
+// read and write, and every small program grows by a kilobyte
 
 @export("blc_setfsuid") pub fn c_setfsuid(id: u32) -> i32 needs { Raw } { Raw.sys1(122, id.to_u64()).to_i32() }
 @export("blc_setfsgid") pub fn c_setfsgid(id: u32) -> i32 needs { Raw } { Raw.sys1(123, id.to_u64()).to_i32() }
@@ -22,8 +23,8 @@ namespace libc;
 /// Whether the program's own rights, not those of who started it, allow it.
 @export("blc_euidaccess") pub fn c_euidaccess(path: u64, mode: u64) -> i32 needs { Raw } { c_faccessat(0xffffffffffffff9c, path, mode, 0x200) }
 @export("blc___openat64_2") @overflow(wrap) pub fn c_openat64_2(dir: u64, path: u64, flags: u64) -> i32 needs { Raw } { if (flags & 0x40) != 0 || (flags & 0x410000) == 0x410000 { c_chk_fail() }; c_openat4(dir, path, flags, 0) }
-@export("blc_eventfd_read") pub fn c_eventfd_read(fd: u64, to: u64) -> i32 needs { Raw } { if c_read(fd, to, 8) == 8 { 0 } else { -1 } }
-@export("blc_eventfd_write") pub fn c_eventfd_write(fd: u64, v: u64) -> i32 needs { Raw } { let w: [u64; 1] = [v]; if c_write(fd, Raw.at_u64(mut w), 8) == 8 { 0 } else { -1 } }
+@export("blc_eventfd_read") pub fn c_eventfd_read(fd: u64, to: u64) -> i32 needs { Raw } { if ret(cancellable(0, fd, to, 8, 0, 0, 0)) == 8 { 0 } else { -1 } }
+@export("blc_eventfd_write") pub fn c_eventfd_write(fd: u64, v: u64) -> i32 needs { Raw } { let w: [u64; 1] = [v]; if ret(cancellable(1, fd, Raw.at_u64(mut w), 8, 0, 0, 0)) == 8 { 0 } else { -1 } }
 /// The end of the kernel's old kind of heap. blibc's own memory doesn't come from there.
 @export("blc_brk") pub fn c_brk(to: u64) -> i32 needs { Raw } { if Raw.sys1(12, to).to_u64() < to { set_errno(ENOMEM); return -1 }; 0 }
 @export("blc_sbrk") @overflow(wrap) pub fn c_sbrk(by: i64) -> u64 needs { Raw } { let old = Raw.sys1(12, 0).to_u64(); if by == 0 { return old }; let to = old + by.to_u64(); if (by > 0) != (to > old) || Raw.sys1(12, to).to_u64() != to { set_errno(ENOMEM); return std.u64.MAX }; old }

@@ -24,8 +24,8 @@ define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 sret = re.compile(r'call fastcc (void) @("?blood\$[^"(]+"?)\((ptr [^,]*sret\(.*)\)$')
 names = {}
-# for build/twice.py, not for programs
-INSIDE = {'fused_now'}
+# for build/twice.py and the loader, not for programs
+INSIDE = {'fused_now', 'start_loaded', 'place_images'}
 # called so often that the jump from the C function to Blood's own counts
 HOT = set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr strchrnul strcmp strncmp strcpy stpcpy'.split())
 
