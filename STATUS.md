@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,541 functions and 699 more names for them, in 771 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,565 functions and 725 more names for them, in 771 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -43,6 +43,8 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
 | Debian 13's own programs on the shared library, in a container (`check/debian.sh`) | 33 of 33 lines give the same output and exit code as on glibc |
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
+| T3 Code 0.1.17 in a container (`check/t3code.sh`): its server, pairing, search, git, terminals and database; its native modules (ONNX, koffi, ffi-rs, node-pty, tree-sitter, speech); Claude Code, Codex and OpenCode start; one whole turn of Claude in a thread, against a stand-in for its API | the same as on glibc |
+| Debian's lines once more, each program with a `malloc` of its own (`FOREIGN=1 check/debian.sh`) | the library never mixes up whose memory is whose |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:

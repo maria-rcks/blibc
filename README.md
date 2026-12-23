@@ -30,7 +30,7 @@ clang -static -nostdlib -fuse-ld=lld -Wl,--gc-sections out/lib/crt1.o hello.o ou
 
 It needs Blood 0.0.19, clang, lld and LLVM 18 or newer, Python 3 and binutils. A program that needs the compiler's own helpers, such as 128-bit division, also needs `$(clang -print-libgcc-file-name)` at the end. For `-static-pie`, use `rcrt1.o` in place of `crt1.o`. `DESIGN.md` explains how it works, `STATUS.md` what works.
 
-There is also a shared library, `out/lib/libc.so.6`, which is its own loader. It is new, and it is **only for containers**. In one, Debian 13's own coreutils, bash, git, perl, python3 and node run on it unchanged: `STATUS.md` lists what was tried.
+There is also a shared library, `out/lib/libc.so.6`, which is its own loader. It is new, and it is **only for containers**. In one, Debian 13's own coreutils, bash, git, perl, python3 and node run on it unchanged, and so does [T3 Code](https://github.com/pingdotgg/t3code) with its server, its terminals and its agents' programs: `STATUS.md` lists what was tried.
 
 Never put it in place of a system's own C library. Try it in a container or a virtual machine.
 
