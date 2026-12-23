@@ -75,9 +75,25 @@ Where we differ from glibc on purpose:
 
 Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
+### Known faults
+
+An independent check of c74ce42 found these, and they aren't fixed yet. Don't use blibc where a login or a secret is at stake.
+
+- `res_send` writes past its buffer when a query of more than about 530 bytes goes over TCP.
+- `realloc` with a size close to `SIZE_MAX` can succeed, and `posix_memalign` with a huge size crashes.
+- `calloc` can return old data after `mlock`.
+- `arc4random` doesn't notice when the kernel gives it no random bytes.
+- `fnmatch` can loop for ever or read past the end of a broken pattern.
+- `fclose` and `fflush(NULL)` in different threads can wait for each other for ever, and a cancelled thread leaves its stream locked.
+- `popen` passes the pipes of earlier calls on to later children.
+- A damaged time zone file and a very long name for `openlog` crash the program.
+- `sscanf` misreads numbers of more than 1,500 characters, and `strtold` rounds some hexadecimal numbers wrongly.
+- `tm_zone` and `tzname` from before a change of `TZ` become empty.
+- `check/all.sh` shows differences from glibc 2.41 in `patterns`, `seldom`, `texts` and `times` that `check/known` doesn't explain.
+
 ### Mistakes with memory
 
-- **Always on:** a double free, a pointer into a block and one that was never handed out stop the program. So does a link between free blocks that was written over, when it is used.
+- **Always on:** a double free and a pointer that was never handed out stop the program. A pointer into a block does too, but not always: when an aligned block has the same size class, it can be accepted. So does a link between free blocks that was written over, when it is used.
 - **Not always noticed:** a write to a block after it was freed. The blocks a thread keeps for its next `malloc` hold no links, so such a write changes nothing the allocator relies on, and the program goes on. It can still damage the program's own data, once the block is handed out again.
 - **`BLIBC_CHECK_HEAP=1` in the environment finds those writes.** Freed blocks are filled with a pattern and wait behind up to 8191 others or 64 MiB. A damaged one stops the program when its turn comes, or when the program ends. Blocks over 16 KiB can't be touched while they wait. The mode costs time and memory, and is off for set-uid programs.
 
