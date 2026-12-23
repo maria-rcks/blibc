@@ -7,7 +7,7 @@
 #include <time.h>
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
 static char a[1 << 22], b[1 << 22]; static volatile long sink; static int arr[100000], tmp[100000]; static int cmp(const void *x, const void *y) { return *(int *)x < *(int *)y ? -1 : *(int *)x > *(int *)y; }
-#define B(name, n, ...) do { double best = 1e18; long N = n; for (int r = 0; r < 7; r++) { double s = now(); for (long i = 0; i < N; i++) { __VA_ARGS__; } double e = (now() - s) / N; if (e < best) best = e; } printf("%-22s %.2f\n", name, best); } while (0)
+#define B(name, n, ...) do { double best = 1e18; long N = n; for (int r = 0; r < 7; r++) { double begin_ = now(); for (long i = 0; i < N; i++) { __VA_ARGS__; } double e = (now() - begin_) / N; if (e < best) best = e; } printf("%-22s %.2f\n", name, best); } while (0)
 int main(int c, char **v) {
   memset(a, 'x', sizeof a); a[sizeof a - 1] = 0; memset(b, 'x', sizeof b); b[sizeof b - 1] = 0; void *(*volatile cp)(void *, const void *, size_t) = memcpy; void *(*volatile st)(void *, int, size_t) = memset; size_t (*volatile sl)(const char *) = strlen; int (*volatile mc)(const void *, const void *, size_t) = memcmp; char t[400]; static const unsigned char mix[16] = {3, 17, 8, 60, 33, 5, 100, 24, 12, 1, 200, 40, 7, 16, 64, 90};
   B("memcpy mixed small", 400000, cp(a + i % 64, b, mix[i & 15])); B("memcpy 256", 300000, cp(a, b, 256)); B("memcpy 4K", 50000, cp(a, b, 4096)); B("memcpy 64K", 3000, cp(a, b, 65536)); B("memcpy 4M", 20, cp(a, b, sizeof a));

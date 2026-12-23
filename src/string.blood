@@ -15,6 +15,7 @@ namespace libc;
         if m != 0 { return p - s + std.u32.trailing_zeros(m).to_u64() }
         p += 32
     }
+    while Raw.any128_v3(p, 0) == 0 { p += 128 }
     loop {
         let a = Raw.eq32_v3(p, 0)
         let b = Raw.eq32_v3(p + 32, 0)
@@ -53,6 +54,7 @@ namespace libc;
         }
         if end - p <= 32 { return 0 }
         p += 32
+        if (p & 127) == 0 { while end - p > 128 && Raw.any128_v3(p, c) == 0 { p += 128 } }
         m = Raw.eq32_v3(p, c)
     }
 }
@@ -139,6 +141,26 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
         Raw.stv32_v3(d + 32, b)
         Raw.stv32_v3(d + n - 64, c)
         Raw.stv32_v3(d + n - 32, e)
+        return
+    }
+    if n <= 256 {
+        // all eight are read before the first is written
+        let a = Raw.ldv32_v3(s)
+        let b = Raw.ldv32_v3(s + 32)
+        let c = Raw.ldv32_v3(s + 64)
+        let e = Raw.ldv32_v3(s + 96)
+        let f = Raw.ldv32_v3(s + n - 128)
+        let g = Raw.ldv32_v3(s + n - 96)
+        let h = Raw.ldv32_v3(s + n - 64)
+        let i = Raw.ldv32_v3(s + n - 32)
+        Raw.stv32_v3(d, a)
+        Raw.stv32_v3(d + 32, b)
+        Raw.stv32_v3(d + 64, c)
+        Raw.stv32_v3(d + 96, e)
+        Raw.stv32_v3(d + n - 128, f)
+        Raw.stv32_v3(d + n - 96, g)
+        Raw.stv32_v3(d + n - 64, h)
+        Raw.stv32_v3(d + n - 32, i)
         return
     }
     if d - s >= n {
@@ -240,6 +262,12 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 
 @overflow(wrap) fn fill_v3(d: u64, c: u8, n: u64) needs { Raw } {
     if n < 32 { fill_small(d, c, n); return }
+    if n <= 128 {
+        Raw.set32_v3(d, c)
+        Raw.set32_v3(d + n - 32, c)
+        if n > 64 { Raw.set32_v3(d + 32, c); Raw.set32_v3(d + n - 64, c) }
+        return
+    }
     if n >= 2048 && (Raw.ld64(Raw.g()) & CPU_ERMS) != 0 {
         Raw.set32_v3(d, c)
         let skip = 32 - (d & 31)
@@ -335,6 +363,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 @overflow(wrap) fn compare_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n < 32 { return compare_small(a, b, n) }
     let i: u64 = 0
+    while i + 128 <= n && Raw.diff128_v3(a + i, b + i) == 0 { i += 128 }
     while i + 32 <= n {
         let m = Raw.ne32_v3(a + i, b + i)
         if m != 0 { let k = i + std.u32.trailing_zeros(m).to_u64(); return byte_diff(a + k, b + k) }
@@ -382,8 +411,28 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 }
 @inline(always) pub fn compare(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if v3() { compare_v3(a, b, n) } else { compare_v1(a, b, n) } }
 
+@overflow(wrap) fn compare_text_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    let i: u64 = 0
+    while i < n {
+        let x = (a + i) & 4095
+        let y = (b + i) & 4095
+        let far = if x > y { x } else { y }
+        if far <= 3968 && i >= 64 { if Raw.diffz128_v3(a + i, b + i) == 0 { i += 128; continue } }
+        if far <= 4064 {
+            let m = Raw.nez32_v3(a + i, b + i)
+            if m == 0 { i += 32; continue }
+            i += std.u32.trailing_zeros(m).to_u64()
+            return if i < n { byte_diff(a + i, b + i) } else { 0 }
+        }
+        let c = Raw.ld8(a + i)
+        if c == 0 || c != Raw.ld8(b + i) { return byte_diff(a + i, b + i) }
+        i += 1
+    }
+    0
+}
+@inline(always) pub fn compare_text(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if v3() { compare_text_v3(a, b, n) } else { compare_text_v1(a, b, n) } }
 /// Compares two strings, at most `n` bytes: whole blocks while neither is near the end of a page.
-@overflow(wrap) fn compare_text(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+@overflow(wrap) fn compare_text_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     let i: u64 = 0
     while i < n {
         if ((a + i) & 4095) <= 4080 && ((b + i) & 4095) <= 4080 {
@@ -477,6 +526,38 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 /// never more than linear time, after a quick look for the needle's first byte.
 @overflow(wrap) pub fn search(hay: u64, n: u64, needle: u64, m: u64) -> u64 needs { Raw } {
     if m == 0 { return hay }
+    if m > n { return 0 }
+    if m > 1 && v3() {
+        // most searches end here, and what is left of the others goes on below
+        let (at, done) = search_v3(hay, n, needle, m)
+        if done { return at }
+        return search_slow(at, n - (at - hay), needle, m)
+    }
+    search_slow(hay, n, needle, m)
+}
+/// Looks at 32 places at once for the needle's first and last byte. Answers what it found, or where it
+/// stopped: near the end, or when a text full of near misses would make it slow.
+@overflow(wrap) fn search_v3(hay: u64, n: u64, needle: u64, m: u64) -> (u64, bool) needs { Raw } {
+    let a = Raw.ld8(needle)
+    let z = Raw.ld8(needle + m - 1)
+    let p = hay
+    let last = hay + n - m
+    let misses: u64 = 0
+    while p + 31 <= last {
+        let k = Raw.eq32_v3(p, a) & Raw.eq32_v3(p + m - 1, z)
+        while k != 0 {
+            let at = p + std.u32.trailing_zeros(k).to_u64()
+            if compare_v3(at, needle, m) == 0 { return (at, true) }
+            misses += 1
+            if misses > 64 + ((p - hay) >> 5) { return (at + 1, false) }
+            k = k & (k - 1)
+        }
+        p += 32
+    }
+    // nothing left, or fewer than 32 places
+    if p > last { (0, true) } else { (p, false) }
+}
+@overflow(wrap) fn search_slow(hay: u64, n: u64, needle: u64, m: u64) -> u64 needs { Raw } {
     if m > n { return 0 }
     let first = find(hay, Raw.ld8(needle), n - m + 1)
     if first == 0 || m == 1 { return first }

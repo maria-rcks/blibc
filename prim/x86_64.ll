@@ -415,6 +415,112 @@ define void @blp_stv32_v3(i64 %p, ptr %i) #2 {
   ret void
 }
 
+; over 128 bytes: whether any is equal to %c, or any differs; the bits only say yes or no
+define i32 @blp_any128_v3(i64 %p, i8 %c) #2 {
+  %s0 = insertelement <32 x i8> poison, i8 %c, i32 0
+  %s = shufflevector <32 x i8> %s0, <32 x i8> poison, <32 x i32> zeroinitializer
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <32 x i8>, ptr %v0p, align 1
+  %m0 = icmp eq <32 x i8> %v0, %s
+  %v1a = add i64 %p, 32
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <32 x i8>, ptr %v1p, align 1
+  %m1 = icmp eq <32 x i8> %v1, %s
+  %v2a = add i64 %p, 64
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <32 x i8>, ptr %v2p, align 1
+  %m2 = icmp eq <32 x i8> %v2, %s
+  %v3a = add i64 %p, 96
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <32 x i8>, ptr %v3p, align 1
+  %m3 = icmp eq <32 x i8> %v3, %s
+  %o1 = or <32 x i1> %m0, %m1
+  %o2 = or <32 x i1> %m2, %m3
+  %o = or <32 x i1> %o1, %o2
+  %b = bitcast <32 x i1> %o to i32
+  ret i32 %b
+}
+define i32 @blp_diff128_v3(i64 %p, i64 %q) #2 {
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <32 x i8>, ptr %v0p, align 1
+  %w0a = add i64 %q, 0
+  %w0p = inttoptr i64 %w0a to ptr
+  %w0 = load <32 x i8>, ptr %w0p, align 1
+  %m0 = icmp ne <32 x i8> %v0, %w0
+  %v1a = add i64 %p, 32
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <32 x i8>, ptr %v1p, align 1
+  %w1a = add i64 %q, 32
+  %w1p = inttoptr i64 %w1a to ptr
+  %w1 = load <32 x i8>, ptr %w1p, align 1
+  %m1 = icmp ne <32 x i8> %v1, %w1
+  %v2a = add i64 %p, 64
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <32 x i8>, ptr %v2p, align 1
+  %w2a = add i64 %q, 64
+  %w2p = inttoptr i64 %w2a to ptr
+  %w2 = load <32 x i8>, ptr %w2p, align 1
+  %m2 = icmp ne <32 x i8> %v2, %w2
+  %v3a = add i64 %p, 96
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <32 x i8>, ptr %v3p, align 1
+  %w3a = add i64 %q, 96
+  %w3p = inttoptr i64 %w3a to ptr
+  %w3 = load <32 x i8>, ptr %w3p, align 1
+  %m3 = icmp ne <32 x i8> %v3, %w3
+  %o1 = or <32 x i1> %m0, %m1
+  %o2 = or <32 x i1> %m2, %m3
+  %o = or <32 x i1> %o1, %o2
+  %b = bitcast <32 x i1> %o to i32
+  ret i32 %b
+}
+define i32 @blp_diffz128_v3(i64 %p, i64 %q) #2 {
+  ; the same, or a zero in %p
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <32 x i8>, ptr %v0p, align 1
+  %w0a = add i64 %q, 0
+  %w0p = inttoptr i64 %w0a to ptr
+  %w0 = load <32 x i8>, ptr %w0p, align 1
+  %e0 = icmp eq <32 x i8> %v0, %w0
+  %k0 = select <32 x i1> %e0, <32 x i8> %v0, <32 x i8> zeroinitializer
+  %m0 = icmp eq <32 x i8> %k0, zeroinitializer
+  %v1a = add i64 %p, 32
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <32 x i8>, ptr %v1p, align 1
+  %w1a = add i64 %q, 32
+  %w1p = inttoptr i64 %w1a to ptr
+  %w1 = load <32 x i8>, ptr %w1p, align 1
+  %e1 = icmp eq <32 x i8> %v1, %w1
+  %k1 = select <32 x i1> %e1, <32 x i8> %v1, <32 x i8> zeroinitializer
+  %m1 = icmp eq <32 x i8> %k1, zeroinitializer
+  %v2a = add i64 %p, 64
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <32 x i8>, ptr %v2p, align 1
+  %w2a = add i64 %q, 64
+  %w2p = inttoptr i64 %w2a to ptr
+  %w2 = load <32 x i8>, ptr %w2p, align 1
+  %e2 = icmp eq <32 x i8> %v2, %w2
+  %k2 = select <32 x i1> %e2, <32 x i8> %v2, <32 x i8> zeroinitializer
+  %m2 = icmp eq <32 x i8> %k2, zeroinitializer
+  %v3a = add i64 %p, 96
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <32 x i8>, ptr %v3p, align 1
+  %w3a = add i64 %q, 96
+  %w3p = inttoptr i64 %w3a to ptr
+  %w3 = load <32 x i8>, ptr %w3p, align 1
+  %e3 = icmp eq <32 x i8> %v3, %w3
+  %k3 = select <32 x i1> %e3, <32 x i8> %v3, <32 x i8> zeroinitializer
+  %m3 = icmp eq <32 x i8> %k3, zeroinitializer
+  %o1 = or <32 x i1> %m0, %m1
+  %o2 = or <32 x i1> %m2, %m3
+  %o = or <32 x i1> %o1, %o2
+  %b = bitcast <32 x i1> %o to i32
+  ret i32 %b
+}
+
 attributes #0 = { alwaysinline nounwind }
 attributes #1 = { alwaysinline nounwind noreturn }
 attributes #2 = { alwaysinline nounwind "target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt" }
