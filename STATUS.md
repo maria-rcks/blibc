@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,565 functions and 725 more names for them, in 771 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,761 functions and 831 more names for them, in 922 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -19,7 +19,7 @@ A static C library for Linux x86-64: 1,565 functions and 725 more names for them
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
 | Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
-| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, complex and `_Float128` mathematics, wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, `_Float128` mathematics (but for printing it), wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
@@ -45,6 +45,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
 | T3 Code 0.1.17 in a container (`check/t3code.sh`): its server, pairing, search, git, terminals and database; its native modules (ONNX, koffi, ffi-rs, node-pty, tree-sitter, speech); Claude Code, Codex and OpenCode start; one whole turn of Claude in a thread, against a stand-in for its API | the same as on glibc |
 | Debian's lines once more, each program with a `malloc` of its own (`FOREIGN=1 check/debian.sh`) | the library never mixes up whose memory is whose |
+| Complex numbers, all three types (`check/cplx.sh`): 60,552 special answers beside glibc's, 14,400 random numbers for each function against MPC | special answers as glibc, but for 52 where glibc's are less exact. `double`: `cexp`, `csin`, `ccosh` and the like are wrong by 1.9 units in the last place at most (glibc 2.6), `ctan` and `ctanh` by 4.4 (4.9), `clog`, `csqrt` and the arc functions by 1.1 (4.0) |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:
