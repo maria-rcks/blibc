@@ -244,10 +244,11 @@ pub const K_NET: u64 = 10848
     b
 }
 @export("blc_cuserid") @overflow(wrap) pub fn c_cuserid(out: u64) -> u64 needs { Raw } {
-    let e = c_getpwuid(Raw.sys0(107).to_u32())
-    if e == 0 { if out != 0 { Raw.st8(out, 0) }; return out }
+    let t: [u8; 256] = [0u8; 256]
+    let b = Raw.addr(mut t)
+    if user_text(0, Raw.sys0(107).to_u32(), 0, b, 256) != 0 { if out != 0 { Raw.st8(out, 0) }; return out }
     let to = if out == 0 { kept() + K_USER } else { out }
-    let _ = c_strlcpy(to, Raw.ld64(e), 9)
+    let _ = c_strlcpy(to, b, 9)
     to
 }
 @export("blc_group_member") @overflow(wrap) pub fn c_group_member(id: u32) -> i32 needs { Raw } {

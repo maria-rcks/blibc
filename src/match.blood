@@ -281,10 +281,10 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
     if (o.flags & (GL_TILDE | GL_TILDE_CHECK)) != 0 && Raw.ld8(p) == 0x7e {
         let e = find_or_end(p, 0x2f)
         let home: u64 = 0
-        if e == p + 1 { home = c_getenv(Raw.at("HOME\0")); if home == 0 { home = home_of(0) } } else {
+        if e == p + 1 { home = c_getenv(Raw.at("HOME\0")); if home == 0 && user_text(0, Raw.sys0(102).to_u32(), 32, buf, 4096) == 0 { home = buf } } else {
             let nm: [u8; 256] = [0u8; 256]
             let np = Raw.addr(mut nm)
-            if e - p < 250 { let _ = copy(np, p + 1, e - p - 1); home = home_of(np) }
+            if e - p < 250 { let _ = copy(np, p + 1, e - p - 1); if user_text(np, 0, 32, buf, 4096) == 0 { home = buf } }
         }
         if home != 0 {
             q = Raw.pub_malloc(length(home) + length(e) + 1)

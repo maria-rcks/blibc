@@ -467,8 +467,23 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let n = c_getgrouplist(user, group, p, cp)
     c_setgroups(if n < 0 { 1024 } else { n.to_u64() }, p)
 }
-/// The home of a user by name, or of whoever runs the program.
-@overflow(wrap) pub fn home_of(name: u64) -> u64 needs { Raw } { let e = if name == 0 { c_getpwuid(Raw.sys0(102).to_u32()) } else { c_getpwnam(name) }; if e == 0 { 0 } else { Raw.ld64(e + 32) } }
+/// One text of a user's entry, by name or by number when the name is 0: 0 the name, 32 the home. It goes to the caller's room,
+/// because the program may still hold what getpwnam gave it. ERANGE when it doesn't fit, ENOENT when there is no such user.
+@overflow(wrap) pub fn user_text(name: u64, id: u32, field: u64, to: u64, room: u64) -> i32 needs { Raw } {
+    let e: [u64; 7] = [0; 7]
+    let ep = Raw.at_u64(mut e)
+    let n: u64 = 1024
+    loop {
+        let b = c_malloc(n)
+        if b == 0 { return ENOMEM }
+        let r = look_up(true, 0, name, id, false, ep, b, n, ep + 48)
+        if r == ERANGE { c_free(b); n = n * 2; continue }
+        let why = if r != 0 { r } else if Raw.ld64(ep + 48) == 0 { ENOENT } else { 0 }
+        if why == 0 { let k = length(Raw.ld64(ep + field)) + 1; if k > room { why = ERANGE } else { let _ = copy(to, Raw.ld64(ep + field), k) } }
+        c_free(b)
+        return why
+    }
+}
 
 @export("blc_getusershell") @overflow(wrap) pub fn c_getusershell() -> u64 needs { Raw } {
     let p = Raw.records() + 320
@@ -528,11 +543,8 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let _ = Raw.sys3(0, fd.to_u64(), p, 20)
     let _ = Raw.sys1(3, fd.to_u64())
     let id = to_unsigned(p, 0, 10, false).to_u32()
-    let e = if id == 0xffffffff { 0 } else { c_getpwuid(id) }
-    if e == 0 { return 6 }
-    let k = length(Raw.ld64(e)) + 1
-    if k > n { return ERANGE }
-    let _ = copy(out, Raw.ld64(e), k)
-    0
+    if id == 0xffffffff { return 6 }
+    let r = user_text(0, id, 0, out, n)
+    if r == ENOENT { 6 } else { r }
 }
 @export("blc_getlogin") @overflow(wrap) pub fn c_getlogin() -> u64 needs { Raw } { let p = Raw.g() + G_NAMES + 128; let e = c_getlogin_r(p, 256); if e != 0 { set_errno(e); 0 } else { p } }
