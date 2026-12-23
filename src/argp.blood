@@ -417,12 +417,8 @@ priv const AP_T_SIZE: u64 = 200
     Raw.st8(Raw.ld64(t) + n, c)
     Raw.st64(t + AP_T_LEN, n + 1)
 }
-@overflow(wrap) fn text_put(t: u64, c: u8) needs { Raw } {
-    if c == 10 { text_byte(t, 10); Raw.st64(t + AP_T_LINE, Raw.ld64(t + AP_T_LEN)); return }
-    if text_col(t) == 0 { for i in 0..Raw.ld64(t + AP_T_LEFT) { text_byte(t, 0x20) } }
-    text_byte(t, c)
-    if c == 0x20 || text_col(t) <= form_get(t, AP_F_RIGHT) || Raw.ld64(t + AP_T_WRAP) == std.u64.MAX { return }
-    // over the edge: the line breaks at its last blank behind the margin, if it has one
+@overflow(wrap) fn text_break(t: u64) needs { Raw } {
+    // at its last blank behind the margin, if it has one
     let b = Raw.ld64(t)
     let from = Raw.ld64(t + AP_T_LINE)
     let i = Raw.ld64(t + AP_T_LEN) - 1
@@ -440,6 +436,19 @@ priv const AP_T_SIZE: u64 = 200
     Raw.st64(t + AP_T_LINE, Raw.ld64(t + AP_T_LEN))
     for k in 0..Raw.ld64(t + AP_T_WRAP) { text_byte(t, 0x20) }
     for k in 0..n { text_byte(t, Raw.ld8(w + k)) }
+}
+@overflow(wrap) fn text_put(t: u64, c: u8) needs { Raw } {
+    if c == 10 {
+        // the end of a line needs room as well: with none left, its last word goes to the next
+        if text_col(t) == form_get(t, AP_F_RIGHT) && Raw.ld64(t + AP_T_WRAP) != std.u64.MAX { text_break(t) }
+        text_byte(t, 10)
+        Raw.st64(t + AP_T_LINE, Raw.ld64(t + AP_T_LEN))
+        return
+    }
+    if text_col(t) == 0 { for i in 0..Raw.ld64(t + AP_T_LEFT) { text_byte(t, 0x20) } }
+    text_byte(t, c)
+    if c == 0x20 || text_col(t) <= form_get(t, AP_F_RIGHT) || Raw.ld64(t + AP_T_WRAP) == std.u64.MAX { return }
+    text_break(t)
 }
 @overflow(wrap) fn text_say(t: u64, s: u64) needs { Raw } { let p = s; while Raw.ld8(p) != 0 { text_put(t, Raw.ld8(p)); p += 1 } }
 @overflow(wrap) fn text_to(t: u64, col: u64) needs { Raw } { while text_col(t) < col { text_byte(t, 0x20) } }
@@ -588,8 +597,8 @@ priv const AP_T_SIZE: u64 = 200
             text_to(t, col)
             text_margins(t, col, col)
             text_say(t, s)
-            text_margins(t, 0, 0)
             text_put(t, 10)
+            text_margins(t, 0, 0)
         }
         Raw.st64(t + AP_T_APART, 1)
     }
@@ -657,8 +666,8 @@ priv const AP_T_SIZE: u64 = 200
             text_say(t, s)
         }
         unfiltered(Raw.ld64(real + AP_O_DOC), s)
-        text_margins(t, 0, 0)
         text_put(t, 10)
+        text_margins(t, 0, 0)
     }
     Raw.st64(t + AP_T_BEFORE, e)
 }

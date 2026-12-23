@@ -19,4 +19,6 @@ for v in sorted(known, key=lambda s: [int(x) for x in s.split('_')[1].split('.')
     count += len(names.get(v, []))
     print(v, '{', *(['  global: ' + '; '.join(names[v]) + ';'] if names.get(v) else []), *(['  local: *;'] if not last else []), '}' + (f' {last}' if last else '') + ';', sep='\n')
     last = v
+# a mark for programs with packed relocations, which src/loader.blood reads: a version without names
+print('GLIBC_ABI_DT_RELR { };')
 print(f'{count} names with a version', file=sys.stderr)
