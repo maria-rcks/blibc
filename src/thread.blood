@@ -337,6 +337,8 @@ priv const STACK_MIN: u64 = 16384
     Raw.st64(tp + T_PREV, tp)
     Raw.st64(g + G_THREADS, tp)
     Raw.st32(g + G_THREAD_COUNT, 1)
+    // __libc_single_threaded: libstdc++ skips its locks as long as this says that there is one thread
+    Raw.st8(Raw.single_threaded(), 0)
     Raw.ast32(g + G_THREADED, 1)
 }
 @overflow(wrap) fn default_stack() -> u64 needs { Raw } {
