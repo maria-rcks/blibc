@@ -413,3 +413,13 @@ define weak void @argp_failure(i64 %a0, i32 %a1, i32 %a2, i64 %a3, ...) nounwind
   call void @blc_argp_vfailure(i64 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %v)
   ret void
 }
+declare void @blc_strtof128_to(i64, i64, i64)
+define weak fp128 @strtof128(i64 %s, i64 %e) nounwind {
+  %p = alloca [2 x i64], align 16
+  %v = ptrtoint ptr %p to i64
+  call void @blc_strtof128_to(i64 %s, i64 %e, i64 %v)
+  %r = load fp128, ptr %p, align 16
+  ret fp128 %r
+}
+@strtof128_l = weak alias fp128 (i64, i64), ptr @strtof128
+@__strtof128_internal = weak alias fp128 (i64, i64), ptr @strtof128

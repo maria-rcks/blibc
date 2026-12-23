@@ -1,0 +1,124 @@
+/// _Float128 from text: exact, on the decimal rows of src/decimal.blood. The value is written to memory in two words,
+/// because Blood has no type for it.
+namespace libc;
+
+/// `hi` * 2^64 + `lo`, times 2 to the power `e`, with more below it or not, as the nearest number of 113 bits.
+@overflow(wrap) fn quad_put(hi0: u64, lo0: u64, e0: i64, more0: bool, neg: bool, to: u64) needs { Raw } {
+    let hi = hi0
+    let lo = lo0
+    let more = more0
+    let z = if hi != 0 { std.u64.leading_zeros(hi) } else { 64 + std.u64.leading_zeros(lo) }
+    let q = e0 + 15 - z.to_i64()
+    if q < -16494 { q = -16494 }
+    let down = q - e0
+    let lost = more
+    if down > 0 {
+        // the bits that go: the first of them, and whether any other is set
+        let n = down.to_u64()
+        let first = false
+        if n > 128 { more = true; hi = 0; lo = 0 } else {
+            let k = n - 1
+            first = if k >= 64 { ((hi >> (k - 64)) & 1) != 0 } else { ((lo >> k) & 1) != 0 }
+            let below = if k == 0 { 0 } else if k < 64 { lo << (64 - k) } else if k == 64 { lo } else { lo | (hi << (128 - k)) }
+            if below != 0 { more = true }
+            if n == 128 { hi = 0; lo = 0 } else if n >= 64 { lo = hi >> (n - 64); hi = 0 } else { lo = (lo >> n) | (hi << (64 - n)); hi = hi >> n }
+        }
+        lost = first || more
+        if first && (more || (lo & 1) != 0) { lo += 1; if lo == 0 { hi += 1 } }
+    } else if down < 0 {
+        let n = (0 - down).to_u64()
+        if n >= 64 { hi = lo << (n - 64); lo = 0 } else { hi = (hi << n) | (lo >> (64 - n)); lo = lo << n }
+    }
+    if (hi >> 49) != 0 { hi = hi >> 1; q += 1 }
+    let sign: u64 = if neg { 0x8000000000000000 } else { 0 }
+    let x: i64 = if (hi >> 48) != 0 { q + 16495 } else { 0 }
+    if x >= 0x7fff { set_errno(ERANGE); hi = 0x7fff000000000000; lo = 0 } else {
+        if x == 0 && lost { set_errno(ERANGE) }
+        hi = (hi & 0xffffffffffff) | (x.to_u64() << 48)
+    }
+    Raw.st64(to, lo)
+    Raw.st64(to + 8, hi | sign)
+}
+@export("blc_strtof128_to") @overflow(wrap) pub fn c_strtof128_to(s: u64, end: u64, to: u64) needs { Raw } {
+    // the reader for double knows what a number looks like, where it ends, and whether it is 0
+    let r = read_float(s)
+    if end != 0 { Raw.st64(end, r.end) }
+    let sign: u64 = if r.neg && r.kind != 3 { 0x8000000000000000 } else { 0 }
+    Raw.st64(to, 0)
+    if r.kind != 0 || r.m == 0 { Raw.st64(to + 8, sign | (if r.kind == 1 { 0x7fff000000000000 } else if r.kind == 2 { 0x7fff800000000000 } else { 0 })); return }
+    let p = s
+    while is_space(Raw.ld8(p)) || Raw.ld8(p) == 0x2d || Raw.ld8(p) == 0x2b { p += 1 }
+    let dot = false
+    if Raw.ld8(p) == 0x30 && (Raw.ld8(p + 1) | 32) == 0x78 {
+        p += 2
+        let hi: u64 = 0
+        let lo: u64 = 0
+        let e: i64 = 0
+        let more = false
+        loop {
+            let c = Raw.ld8(p)
+            if c == 0x2e && !dot { dot = true; p += 1; continue }
+            let d = digit_value(c)
+            if d > 15 { break }
+            if (hi >> 60) == 0 { hi = (hi << 4) | (lo >> 60); lo = (lo << 4) | d; if dot { e -= 4 } } else { if d != 0 { more = true }; if !dot { e += 4 } }
+            p += 1
+        }
+        let (x, _) = read_exp(p, 0x70)
+        quad_put(hi, lo, e + x, more, r.neg, to)
+        return
+    }
+    // the power of ten of the first digit that isn't 0
+    let top: i64 = -1
+    let start: u64 = 0
+    let q = p
+    loop {
+        let c = Raw.ld8(q)
+        if c == 0x2e && !dot { dot = true; q += 1; continue }
+        if !is_digit(c) { break }
+        if start == 0 && c != 0x30 { start = q }
+        if !dot { if start != 0 { top += 1 } } else if start == 0 { top -= 1 }
+        q += 1
+    }
+    let (x, _) = read_exp(q, 0x65)
+    top += x
+    if top > 4933 { set_errno(ERANGE); Raw.st64(to + 8, sign | 0x7fff000000000000); return }
+    if top < -4967 { set_errno(ERANGE); Raw.st64(to + 8, sign); return }
+    let at = c_calloc(3400, 4)
+    if at == 0 { Raw.st64(to + 8, sign); return }
+    let units: u64 = 560
+    // no more digits than this can decide a tie: what comes behind them only counts as being there
+    let i: i64 = 0
+    let first: u64 = 0
+    let last: u64 = 0
+    let more = false
+    p = start
+    while p < q {
+        let c = Raw.ld8(p)
+        p += 1
+        if c == 0x2e { continue }
+        let d = (c - 0x30).to_u64()
+        let place = top - i + 9 * 2000
+        i += 1
+        if i > 11700 { if d != 0 { more = true }; continue }
+        let w = units + 2000 - (place / 9).to_u64()
+        if first == 0 { first = w }
+        last = w
+        Raw.st32(at + w * 4, Raw.ld32(at + w * 4) + (d * pow10((place % 9).to_u64())).to_u32())
+    }
+    let d = Dec { at: at, a: if first < units { first } else { units }, z: if last > units { last + 1 } else { units + 1 }, r: units }
+    // to a whole part of 36 or 37 digits, which is 117 to 123 bits
+    let e: i64 = 0
+    loop {
+        let k = dec_exp(d)
+        if k > 36 { let n = if (k - 36) * 3 > 9 { 9 } else { (k - 36) * 3 }; d = dec_down(d, n.to_u64()); e += n }
+        else if k < 35 { let n = if (35 - k) * 3 > 29 { 29 } else { (35 - k) * 3 }; d = dec_up(d, n.to_u64()); e -= n }
+        else { break }
+    }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    let w = d.a
+    while w <= d.r { let v = dec_word(d, w); hi = hi * 1000000000 + std.u64.mul_hi(lo, 1000000000); lo = lo * 1000000000; let sum = lo + v; if sum < lo { hi += 1 }; lo = sum; w += 1 }
+    if dec_has_fraction(d) { more = true }
+    c_free(at)
+    quad_put(hi, lo, e, more, r.neg, to)
+}
