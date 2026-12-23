@@ -1085,11 +1085,12 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 
 // --- constructors and destructors
 
-/// Whether an address is code: of this module, or of another it was bound to.
+/// Whether an address can be called: code of this module, or the beginning of a function that another one offers. The middle of
+/// some other library's code is where a damaged file may lead by chance.
 @overflow(wrap) fn is_code(m: u64, f: u64) -> bool needs { Raw } {
     if segment_holds(m, f, 1, 1, 0) { return true }
     let x = Raw.ld64(Raw.g() + G_MODULES)
-    while x != 0 { if segment_holds(x, f, 1, 1, 0) { return true }; x = Raw.ld64(x + M_NEXT) }
+    while x != 0 { if segment_holds(x, f, 1, 1, 0) { let t = nearest(x, f); return t != 0 && Raw.ld64(x + M_ADDR) + Raw.ld64(t + 8) == f }; x = Raw.ld64(x + M_NEXT) }
     false
 }
 @overflow(wrap) fn check_calls(m: u64, list: u64, size: u64) needs { Raw } {

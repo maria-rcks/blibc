@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,541 functions and 699 more names for them, in 771 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 

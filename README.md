@@ -7,7 +7,7 @@ A C library that Linux programs can use in place of glibc.
 
 Written in [Blood](https://blood-lang.org), an experiment in building a Linux system from the bottom up. Early work: do not rely on it.
 
-Today it is above all a static library for x86-64, for programs compiled with glibc's headers. busybox, Lua, SQLite, zstd and redis link with it unchanged. A program that needs a function blibc doesn't have stops at the link: it has 1,054 of the 1,746 public names of glibc 2.44's `libc.a`, and 688 of the 1,104 of its `libm.a`. Mathematics for complex numbers, `iconv`, and wide `printf` and `scanf` are missing. So is what C++ needs.
+Today it is above all a static library for x86-64, for programs compiled with glibc's headers. busybox, Lua, SQLite, zstd and redis link with it unchanged. A program that needs a function blibc doesn't have stops at the link: it has 1,266 of the 1,777 public names of glibc 2.44's `libc.a`, and 779 of the 1,104 of its `libm.a`. Mathematics for complex numbers, `iconv`, and wide `printf` and `scanf` are missing. So is what C++ needs.
 
 ```sh
 build/build.sh
