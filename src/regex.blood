@@ -6,6 +6,10 @@
 /// again, and it remembers every place it failed at, so it can't get lost either. Back-references
 /// can't be done that way: such a pattern is searched by trying.
 ///
+/// Before that, a table of sets of threads goes over the text a byte at a time. It is built as the text
+/// asks for it and kept with the pattern, and says whether there is a match and from where it is worth
+/// looking. When another thread is using it, the first pass does without.
+///
 /// regex_t is 64 bytes: our program at 0, its size at 8, the flags at 24 (as in glibc), the number of
 /// groups at 48, which programs read.
 namespace libc;
@@ -39,6 +43,10 @@ priv const H_FIRST: u64 = 16       // u32: the byte every match starts with plus
 priv const H_BOL: u64 = 20         // u32: a match can only start at the start of the text
 priv const H_SIZE: u64 = 24
 priv const H_PLAIN: u64 = 32       // u32: only single bytes matter, no groups or edges
+priv const H_LOCK: u64 = 36        // u32: somebody uses the table
+priv const H_TABLE: u64 = 40       // the table, or 0
+priv const H_TABLE_SIZE: u64 = 48  // u32
+priv const H_ROOM: u64 = 52        // u32: where the table's scratch room is, or 0 for a pattern too long for one
 priv const H_CODE: u64 = 64
 
 /// While a pattern is read. `out` grows; `err` is REG_*.
@@ -435,6 +443,8 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
     let slots = (c.groups + 1) * 2 + c.loops
     let code = c.n.to_u64() * 16
     let size = H_CODE + code + c.setn.to_u64() * 4
+    let room = if c.n <= 1000 && !c.back { size } else { 0 }
+    if room != 0 { size += c.n.to_u64() * 11 + 64 }
     let h = if c.err == 0 { Raw.pub_malloc(size) } else { 0 }
     if c.err == 0 && h == 0 { c.err = 12 }
     if c.err == 0 {
@@ -444,6 +454,7 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
         Raw.st32(h + H_BACK, if c.back { 1 } else { 0 })
         Raw.st32(h + H_SETS, (H_CODE + code).to_u32())
         Raw.st64(h + H_SIZE, size)
+        Raw.st32(h + H_ROOM, room.to_u32())
         let _ = copy(h + H_CODE, c.out, code)
         let _ = copy(h + H_CODE + code, c.sets, c.setn.to_u64() * 4)
         // the loops' places come after the groups'
@@ -574,6 +585,232 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
     }
 }
 
+// --- the table of sets
+//
+// A set is the steps that wait after a character, with what that character was: that decides, together
+// with the next one, which anchors and edges hold. An entry for a next character says where to go. It
+// also says whether a match ends before that character, and whether the new set is empty.
+
+priv const D_USED: u64 = 0         // u32: bytes in use
+priv const D_WIDE: u64 = 4         // u32: characters are UTF-8
+priv const D_FIRST: u64 = 32
+priv const D_NEXT: u64 = 0         // in a set: 256 bytes, the text's end, and its end with REG_NOTEOL, u16 each
+priv const D_COUNT: u64 = 516      // u32: steps
+priv const D_PREV: u64 = 520       // u32: 0 the text's start with REG_NOTBOL, 1 its start, 2 a line's end, 3 a word's character, 4 another; and 8 for a
+                                   // set that takes no new starts
+priv const D_STEPS: u64 = 524      // u16 each
+priv const E_MATCH: u32 = 0x8000
+priv const E_EMPTY: u32 = 0x4000
+priv const TABLE_MOST: u64 = 262144
+priv const AT_END: u32 = 0xffffffff
+priv const AT_END_NOT: u32 = 0xfffffffe
+
+@inline(always) @overflow(wrap) fn set_of(d: u64, e: u32) -> u64 { d + (e & 0x3fff).to_u64() * 32 }
+@overflow(wrap) fn kind_of(v: u32) -> u32 needs { Raw } { if v == 10 { 2 } else if word_char(v) { 3 } else { 4 } }
+@overflow(wrap) fn holds_between(e: u64, flags: u32, prev: u32, v: u32) -> bool needs { Raw } {
+    let op = Raw.ld32(e)
+    if op == OP_BOL { return prev == 1 || (prev == 2 && (flags & R_NEWLINE) != 0) }
+    if op == OP_EOL { return v == AT_END || (v == 10 && (flags & R_NEWLINE) != 0) }
+    let x = Raw.ld32(e + 4)
+    if x == 4 { return prev <= 1 }
+    if x == 5 { return v >= AT_END_NOT }
+    let a = prev == 3
+    let b = v < AT_END_NOT && word_char(v)
+    if x == 0 { a != b } else if x == 1 { !a && b } else if x == 2 { a && !b } else { a == b }
+}
+/// The entry for a set with these steps, which it adds if it is new. 0 when there is no room.
+@overflow(wrap) fn set_find(h: u64, steps: u64, count: u32, prev: u32) -> u32 needs { Raw } {
+    let d = Raw.ld64(h + H_TABLE)
+    let used = Raw.ld32(d + D_USED).to_u64()
+    let bytes = (D_STEPS + count.to_u64() * 2 + 31) & 0xffffffffffffffe0
+    let empty: u32 = if count == 0 { E_EMPTY } else { 0 }
+    let q = d + D_FIRST
+    while q < d + used {
+        let n = Raw.ld32(q + D_COUNT)
+        if n == count && Raw.ld32(q + D_PREV) == prev && compare(q + D_STEPS, steps, n.to_u64() * 2) == 0 { return ((q - d) / 32).to_u32() | empty }
+        q += (D_STEPS + n.to_u64() * 2 + 31) & 0xffffffffffffffe0
+    }
+    let size = Raw.ld32(h + H_TABLE_SIZE).to_u64()
+    if used + bytes > size {
+        if size >= TABLE_MOST { return 0 }
+        let more = c_realloc(d, size * 4)
+        if more == 0 { return 0 }
+        d = more
+        Raw.st64(h + H_TABLE, d)
+        Raw.st32(h + H_TABLE_SIZE, (size * 4).to_u32())
+        if used + bytes > size * 4 { return 0 }
+    }
+    q = d + used
+    let _ = fill(q, 0, D_COUNT)
+    Raw.st32(q + D_COUNT, count)
+    Raw.st32(q + D_PREV, prev)
+    let _ = copy(q + D_STEPS, steps, count.to_u64() * 2)
+    Raw.st32(d + D_USED, (used + bytes).to_u32());
+    (used / 32).to_u32() | empty
+}
+/// Where the set `from` goes on `v`. 0 when the table is full; `room` holds 16 bytes for each step.
+@inline(never) @overflow(wrap) fn set_step(t: Subject, from: u32, v: u32, room: u64) -> u32 needs { Raw } {
+    let h = t.h
+    let code = h + H_CODE
+    let n = Raw.ld32(h + H_COUNT)
+    let q = set_of(Raw.ld64(h + H_TABLE), from)
+    let prev = Raw.ld32(q + D_PREV) & 7
+    let fixed = Raw.ld32(q + D_PREV) & 8
+    let count = Raw.ld32(q + D_COUNT)
+    let seen = room
+    let stack = room + n.to_u64()
+    let out = room + n.to_u64() * 9 + 16
+    let _ = fill(seen, 0, n.to_u64())
+    let hit: u32 = 0
+    let i: u32 = 0
+    // the set's own steps, and a new start unless the pattern begins at the text's start
+    let all = if Raw.ld32(h + H_BOL) != 0 || fixed != 0 { count } else { count + 1 }
+    while i < all {
+        Raw.st32(stack, if i < count { Raw.ld16(q + D_STEPS + i.to_u64() * 2).to_u32() } else { 0 })
+        let k: u64 = 1
+        while k > 0 {
+            k -= 1
+            let j = Raw.ld32(stack + k * 4)
+            if Raw.ld8(seen + j.to_u64()) != 0 { continue }
+            Raw.st8(seen + j.to_u64(), 1)
+            let e = step_at(code, j)
+            let op = Raw.ld32(e)
+            if op == OP_JUMP { Raw.st32(stack + k * 4, Raw.ld32(e + 4)); k += 1 }
+            else if op == OP_SPLIT { Raw.st32(stack + k * 4, Raw.ld32(e + 8)); Raw.st32(stack + k * 4 + 4, Raw.ld32(e + 4)); k += 2 }
+            else if op == OP_MATCH { hit = E_MATCH }
+            else if op == OP_CHAR || op == OP_ANY || op == OP_SET { if v < AT_END_NOT && takes(t, e, v) { Raw.st8(seen + j.to_u64(), 2) } }
+            else if op == OP_SAVE || op == OP_MARK || op == OP_MOVED || holds_between(e, t.flags, prev, v) { Raw.st32(stack + k * 4, j + 1); k += 1 }
+        }
+        i += 1
+    }
+    if v >= AT_END_NOT { return hit | from & 0x3fff }
+    // in the order of the steps, so that equal sets look equal
+    let c: u32 = 0
+    let j: u32 = 0
+    while j < n { if Raw.ld8(seen + j.to_u64()) == 2 { Raw.st16(out + c.to_u64() * 2, (j + 1).to_u16()); c += 1 }; j += 1 }
+    let to = set_find(h, out, c, kind_of(v) | fixed)
+    if to == 0 { 0 } else { to | hit }
+}
+/// What came before `p`, as a set wants to know it.
+@overflow(wrap) fn kind_before(t: Subject, p: u64) -> u32 needs { Raw } {
+    if p == t.s { return if (t.eflags & 1) != 0 { 0 } else { 1 } }
+    if Raw.ld8(p - 1) == 10 { 2 } else if word_before(t, p) { 3 } else { 4 }
+}
+/// The entry of the set `e` for the character at `p` or the text's end, and the character's length.
+@inline(always) @overflow(wrap) fn entry_at(t: Subject, e: u32, p: u64, wide: bool, rp: u64) -> (u32, u64) needs { Raw } {
+    let h = t.h
+    let i: u64 = if p < t.end { Raw.ld8(p).to_u64() } else if (t.eflags & 2) != 0 { 257 } else { 256 }
+    let x = Raw.ld16(set_of(Raw.ld64(h + H_TABLE), e) + i * 2).to_u32()
+    if x != 0 { return (x, 1) }
+    let v: u32 = if i == 257 { AT_END_NOT } else { AT_END }
+    let k: u64 = 1
+    if i < 256 {
+        let (c, len) = char_at(p)
+        v = c
+        k = len
+        if p + len > t.end { v = 0x40000000 | i.to_u32(); k = 1 }
+    }
+    x = set_step(t, e, v, rp)
+    // an entry is for one byte
+    if x != 0 && !(wide && i >= 128 && i < 256) { Raw.st16(set_of(Raw.ld64(h + H_TABLE), e) + i * 2, x.to_u16()) };
+    (x, k)
+}
+/// The end of the longest match that starts at `p`: 0 if there is none, 1 if the table is full.
+@overflow(wrap) fn table_longest(t: Subject, start: u64, wide: bool, rp: u64) -> u64 needs { Raw } {
+    Raw.st16(rp, 0)
+    let e = set_find(t.h, rp, 1, kind_before(t, start) | 8)
+    let p = start
+    let last: u64 = 0
+    loop {
+        if e == 0 { return 1 }
+        let (x, k) = entry_at(t, e, p, wide, rp)
+        if x == 0 { return 1 }
+        if (x & E_MATCH) != 0 { last = p }
+        if p >= t.end || (x & E_EMPTY) != 0 { return last }
+        e = x & (E_MATCH ^ 0xffffffff)
+        p += k
+    }
+}
+/// Goes over the text from `start`. Answers 0 for no match, 1 for one, 2 when the table can't tell, and
+/// a place before which no match starts; or 3, and where the match starts and ends if that was `asked`.
+@overflow(wrap) fn table_scan(t: Subject, start: u64, asked: bool) -> (u32, u64, u64) needs { Raw } {
+    let h = t.h
+    let wide = utf8()
+    if Raw.ld32(h + H_ROOM) == 0 || Raw.cas32(h + H_LOCK, 0, 1) != 0 { return (2, start, 0) }
+    if Raw.ld64(h + H_TABLE) == 0 {
+        let d = c_malloc(16384)
+        if d == 0 { Raw.ast32(h + H_LOCK, 0); return (2, start, 0) }
+        Raw.st64(h + H_TABLE, d)
+        Raw.st32(h + H_TABLE_SIZE, 16384)
+        Raw.st32(d + D_USED, D_FIRST.to_u32())
+    }
+    if (Raw.ld32(Raw.ld64(h + H_TABLE) + D_WIDE) != 0) != wide || Raw.ld32(Raw.ld64(h + H_TABLE) + D_USED).to_u64() > TABLE_MOST - 65536 {
+        Raw.st32(Raw.ld64(h + H_TABLE) + D_USED, D_FIRST.to_u32())
+        Raw.st32(Raw.ld64(h + H_TABLE) + D_WIDE, if wide { 1 } else { 0 })
+    }
+    let (r, from) = table_walk(t, start, wide)
+    let to: u64 = 0
+    if r == 1 && asked {
+        // the match nearly always starts at the first of these places
+        for _ in 0..4 {
+            to = table_longest(t, from, wide, h + Raw.ld32(h + H_ROOM).to_u64())
+            if to != 0 || from >= t.end { break }
+            let (_, k) = char_at(from)
+            from += k
+        }
+        if to > 1 { r = 3 }
+    }
+    Raw.ast32(h + H_LOCK, 0);
+    (r, from, to)
+}
+@overflow(wrap) fn table_walk(t: Subject, start: u64, wide: bool) -> (u32, u64) needs { Raw } {
+    let h = t.h
+    let rp = h + Raw.ld32(h + H_ROOM).to_u64()
+    let bol = Raw.ld32(h + H_BOL) != 0
+    let first = Raw.ld32(h + H_FIRST)
+    let prev = kind_before(t, start)
+    Raw.st16(rp, 0)
+    let e = set_find(h, rp, if bol { 1 } else { 0 }, prev)
+    if e == 0 { return (2, start) }
+    let p = start
+    let from = start
+    loop {
+        let d = Raw.ld64(h + H_TABLE)
+        let q = set_of(d, e)
+        if (e & E_EMPTY) != 0 {
+            // nothing is under way
+            if bol { return (0, p) }
+            if first != 0 {
+                let f = find(p, (first - 1).to_u8(), t.end - p)
+                if f == 0 { return (0, p) }
+                if f != p {
+                    p = f
+                    e = set_find(h, rp, 0, kind_before(t, p))
+                    if e == 0 { return (2, p) }
+                    q = set_of(Raw.ld64(h + H_TABLE), e)
+                }
+            } else { while p < t.end && Raw.ld16(q + Raw.ld8(p).to_u64() * 2).to_u32() == e { p += 1 } }
+            from = p
+        }
+        let (x, k) = entry_at(t, e, p, wide, rp)
+        if x == 0 { return (2, from) }
+        if (x & E_MATCH) != 0 { return (1, from) }
+        if p >= t.end { return (0, from) }
+        e = x
+        p += k
+        // the common case, without looking at anything but the next entry
+        if (e & E_EMPTY) == 0 {
+            d = Raw.ld64(h + H_TABLE)
+            while p < t.end {
+                x = Raw.ld16(set_of(d, e) + Raw.ld8(p).to_u64() * 2).to_u32()
+                if x == 0 || (x & (E_MATCH | E_EMPTY)) != 0 { break }
+                e = x
+                p += 1
+            }
+        }
+    }
+}
+
 /// Walks one match again, to its known end, and notes the groups. `slots` holds the places so far;
 /// `seen` has a bit for each step and place it has failed at. Only back-references need `any_end`.
 priv const FIRST_TURN: u64 = 0x4000000000000000
@@ -654,13 +891,32 @@ struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64
     ok
 }
 
-@overflow(wrap) fn execute(r: u64, s: u64, start: u64, end: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
-    let h = Raw.ld64(r)
+@overflow(wrap) fn execute(rx: u64, s: u64, start: u64, end: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
+    let h = Raw.ld64(rx)
     if h == 0 { return 1 }
-    let flags = Raw.ld64(r + 24).to_u32()
+    let flags = Raw.ld64(rx + 24).to_u32()
     let t = Subject { h: h, s: s, end: end, flags: flags, eflags: eflags }
     let n = Raw.ld32(h + H_COUNT).to_u64()
     let slots = Raw.ld32(h + H_SLOTS)
+    let at = start
+    let known = false
+    let to0: u64 = 0
+    if Raw.ld32(h + H_BACK) == 0 {
+        let ask = (flags & R_NOSUB) == 0 && count != 0
+        let (r, from, to) = table_scan(t, start, ask)
+        if r == 0 { return 1 }
+        if r == 1 && !ask { return 0 }
+        at = from
+        if r == 3 && (count == 1 || Raw.ld64(rx + 48) == 0) {
+            // no groups to look for
+            for i in 1..count { Raw.st64(out + i * 8, std.u64.MAX) }
+            Raw.st32(out, (from - s).to_u32())
+            Raw.st32(out + 4, (to - s).to_u32())
+            return 0
+        }
+        known = r == 3
+        to0 = to
+    }
     let small: [u8; 2048] = [0u8; 2048]
     let need = n * 48 + 16
     let work = if need <= 2048 { Raw.addr(mut small) } else { c_calloc(1, need) }
@@ -668,11 +924,11 @@ struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64
     let from: u64 = 0
     let to: u64 = 0
     let wants = (flags & R_NOSUB) == 0 && count > 0
-    let groups = Raw.ld64(r + 48)
+    let groups = Raw.ld64(rx + 48)
     let answer: i32 = 1
     let places: u64 = 0
     if Raw.ld32(h + H_BACK) == 0 {
-        if sweep(t, start, work, mut from, mut to) { answer = 0 }
+        if known { from = at; to = to0; answer = 0 } else if sweep(t, at, work, mut from, mut to) { answer = 0 }
         if answer == 0 && wants && count > 1 && groups > 0 {
             places = c_malloc(slots.to_u64() * 16)
             let bits = (n * (to - from + 1) + 64) / 64 * 8
@@ -723,7 +979,7 @@ struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64
     if (eflags & 4) != 0 { return execute(r, s, s + Raw.ld32(out).to_u64(), s + Raw.ld32(out + 4).to_u64(), count, out, eflags) }
     execute(r, s, s, s + length(s), count, out, eflags)
 }
-@export("blc_regfree") pub fn c_regfree(r: u64) needs { Raw } { Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0) }
+@export("blc_regfree") pub fn c_regfree(r: u64) needs { Raw } { if Raw.ld64(r) != 0 { c_free(Raw.ld64(Raw.ld64(r) + H_TABLE)) }; Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0) }
 @export("blc_regerror") @overflow(wrap) pub fn c_regerror(e: i32, r: u64, p: u64, n: u64) -> u64 needs { Raw } {
     let t = nth("Success\0No match\0Invalid regular expression\0Invalid collation character\0Invalid character class name\0Trailing backslash\0Invalid back reference\0Unmatched [, [^, [:, [., or [=\0Unmatched ( or \\(\0Unmatched \\{\0Invalid content of \\{\\}\0Invalid range end\0Memory exhausted\0Invalid preceding regular expression\0Premature end of regular expression\0Regular expression too big\0Unmatched ) or \\)\0", e, 17)
     if t == 0 { t = Raw.at("Success\0") }

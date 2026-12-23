@@ -85,7 +85,7 @@ Constants with addresses in them are read-only after the start, if the linker ma
 
 ## Regular expressions
 
-A pattern becomes a small program. One pass runs all its threads at once and finds the longest match, in time that grows with text times pattern. A second pass finds the groups, and remembers where it failed, so it can't run away either. Only back-references are searched by trying, with a limit.
+A pattern becomes a small program. Its threads all run at once, and a table says for each set of threads and each next byte which set follows. The table is built as texts ask for it, up to 256 KiB, and finds whether there is a match, and mostly where. If two threads use one pattern at the same time, or the table is full, the same pass runs without it, in time that grows with text times pattern. Another pass finds the groups, and remembers where it failed, so it can't run away either. Only back-references are searched by trying, with a limit.
 
 ## The shared library
 
