@@ -4,7 +4,8 @@
   table.py --page RESULTS AGAIN    docs/table.md: the same, with the count of all rows and the noise between two runs
   table.py --readme RESULTS        writes the README's picture (docs/numbers-light.svg and docs/numbers-dark.svg), its
                                    description and the count of all tests
-  table.py --lost RESULTS          the rows we lose, the worst first
+  table.py --lost RESULTS CALLS... the rows we lose, and how often the programs that bench/calls.sh counted call each: what
+                                   costs them most comes first, and what nobody calls comes last
   table.py --noise RESULTS AGAIN   how much each row moves between two runs of the same code
   table.py --against OLD NEW       rows that moved between two versions of ours, measured against glibc in the same run
   table.py --felt RESULTS CALLS... what programs feel: calls that bench/calls.sh counted, times what each one loses
@@ -53,20 +54,28 @@ if mode in ('--noise', '--against'):
             m = sorted(abs(d) for d, k, _, _ in out if k[0] == part); print(f'{part:14} {len(m):4} rows: half move under {m[len(m) // 2]:.1%}, nine in ten under {m[len(m) * 9 // 10]:.1%}, the most {m[-1]:.1%}')
     for d, k, ra, rb in sorted(out, key=lambda x: -abs(x[0]))[:40]: print(f'{d:+8.1%}  {"/".join(k):60} {ra:.2f} -> {rb:.2f}')
     sys.exit()
-head, rows = read(sys.argv[2] if mode in ('--page', '--felt') else sys.argv[-1])
+head, rows = read(sys.argv[2] if mode in ('--page', '--felt', '--lost') else sys.argv[-1])
+same = {'memrchr': 'memchr', 'strnlen': 'strlen', 'strncmp': 'strcmp', 'stpcpy': 'strcpy', 'strchrnul': 'strchr', '__memcpy_chk': 'memcpy'}
+flat = {'malloc': ('heap', 'thousand-live/1'), 'pthread_mutex_lock': ('threads', 'mutex/alone'), 'getenv': ('numbers', 'getenv/missing'), 'clock_gettime': ('numbers', 'clock_gettime'), 'localtime_r': ('numbers', 'localtime_r'), 'strftime': ('numbers', 'strftime'), 'strtol': ('numbers', 'strtol/10'), 'strtoul': ('numbers', 'strtoul/16'), 'strtod': ('numbers', 'strtod/short'), 'snprintf': ('numbers', 'snprintf/%s:%d: %s'), 'getc': ('numbers', 'getc'), 'fputs': ('numbers', 'fputs/line'), 'fwrite': ('numbers', 'fwrite/100')}
+flat |= {k: flat['snprintf'] for k in ('vsnprintf', '__vsnprintf_chk', '__snprintf_chk')} | {'calloc': flat['malloc'], 'realloc': flat['malloc']}
+def rows_of(f, size):
+    """The rows that stand for a call of `f` with that size."""
+    k = [(flat[f][0], 'best', flat[f][1])] if f in flat else [('strings', 'best', f'{same.get(f, f)}/{max(size, 1)}/{a}') for a in ('aligned', 'unaligned')]
+    return [x for x in k if 'blibc' in rows.get(x, {})]
 if mode == '--lost':
-    lost = sorted((ratio(l), k, l) for k, l in rows.items() if verdict(ratio(l)) == 'lost'); n = sum(ratio(l) is not None for l in rows.values())
-    print(f'{len(lost)} of {n} rows lost')
-    for r, k, l in lost: o, v = best(l); print(f'{r:.2f}  {"/".join(k):60} {show(l["blibc"]):>9} {o} {show(v)}')
+    calls = collections.Counter()
+    for path in sys.argv[3:]:
+        for line in open(path):
+            f, size, n = line.split('\t'); k = rows_of(f, int(size))
+            for x in k: calls[x] += int(n) / len(k)
+    # what it costs: calls times nanoseconds lost. Rows that nobody was seen to call follow, the worst first
+    lost = sorted((-calls[k] * (l['blibc'] - best(l)[1]), ratio(l), k, l) for k, l in rows.items() if verdict(ratio(l)) == 'lost'); n = sum(ratio(l) is not None for l in rows.values())
+    print(f'{len(lost)} of {n} rows lost' + (f', {sum(calls[k] > 0 for _, _, k, _ in lost)} of them seen in calls\n   x  row{"":57}    ours best             calls   ms lost' if calls else ''))
+    for c, r, k, l in lost: o, v = best(l); print(f'{r:.2f}  {"/".join(k):60} {show(l["blibc"]):>9} {o} {show(v)}' + (f'{"":{max(1, 14 - len(o) - len(show(v)))}}{calls[k]:>12,.0f} {-c / 1e6:9.2f}' if calls else ''))
     sys.exit()
 if mode == '--felt':
-    same = {'memrchr': 'memchr', 'strnlen': 'strlen', 'strncmp': 'strcmp', 'stpcpy': 'strcpy', 'strchrnul': 'strchr', '__memcpy_chk': 'memcpy'}
-    flat = {'malloc': ('heap', 'thousand-live/1'), 'pthread_mutex_lock': ('threads', 'mutex/alone'), 'getenv': ('numbers', 'getenv/missing'), 'clock_gettime': ('numbers', 'clock_gettime'), 'localtime_r': ('numbers', 'localtime_r'), 'strftime': ('numbers', 'strftime'), 'strtol': ('numbers', 'strtol/10'), 'strtoul': ('numbers', 'strtoul/16'), 'strtod': ('numbers', 'strtod/short'), 'snprintf': ('numbers', 'snprintf/%s:%d: %s'), 'getc': ('numbers', 'getc'), 'fputs': ('numbers', 'fputs/line'), 'fwrite': ('numbers', 'fwrite/100')}
-    flat |= {k: flat['snprintf'] for k in ('vsnprintf', '__vsnprintf_chk', '__snprintf_chk')} | {'calloc': flat['malloc'], 'realloc': flat['malloc']}
     def cost(f, size):
-        if f in flat: v = [rows.get((flat[f][0], 'best', flat[f][1]))]
-        else: v = [rows.get(('strings', 'best', f'{same.get(f, f)}/{max(size, 1)}/{a}')) for a in ('aligned', 'unaligned')]
-        v = [x for x in v if x and 'blibc' in x]
+        v = [rows[k] for k in rows_of(f, size)]
         return (sum(x['blibc'] for x in v) / len(v), sum(best(x)[1] for x in v) / len(v)) if v else None
     felt, seen, unknown = collections.Counter(), {}, collections.Counter()
     for path in sys.argv[3:]:
