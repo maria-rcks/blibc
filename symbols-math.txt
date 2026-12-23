@@ -1,0 +1,71 @@
+# Other names of the mathematics: NEW OLD, and families for the types of <math.h>
+ldexp scalbn
+llrint lrint
+llround lround
+drem remainder
+gamma lgamma
+logp1 log1p
+__finite finite
+__isinf isinf
+__isnan isnan
+pow10 exp10
+ldexpf scalbnf
+llrintf lrintf
+llroundf lroundf
+dremf remainderf
+gammaf lgammaf
+logp1f log1pf
+__finitef finitef
+__isinff isinff
+__isnanf isnanf
+pow10f exp10f
+ldexpl scalbnl
+llrintl lrintl
+llroundl lroundl
+dreml remainderl
+__finitel finitel
+__isinfl isinfl
+__isnanl isnanl
+__ldexp scalbn
+@types acos acosh acospi asin asinh asinpi atan atan2 atan2pi atanh atanpi cbrt ceil compoundn copysign cos cosh cospi erf erfc exp exp10 exp10m1 exp2 exp2m1
+@types expm1 fabs fdim floor fma fmax fmaximum fmaximum_mag fmaximum_mag_num fmaximum_num fmaxmag fmin fminimum fminimum_mag fminimum_mag_num fminimum_num
+@types fminmag fmod frexp fromfp fromfpx getpayload hypot ilogb j0 j1 jn ldexp lgamma llogb llrint llround log log10 log10p1 log1p log2 log2p1 logb logp1
+@types lrint lround modf nan nearbyint nextafter nextdown nextup pow pown powr remainder remquo rint rootn round roundeven rsqrt scalbln scalbn setpayload
+@types setpayloadsig sin sincos sinh sinpi sqrt tan tanh tanpi tgamma totalorder totalordermag trunc ufromfp ufromfpx y0 y1 yn canonicalize
+@types cabs cacos cacosh carg casin casinh catan catanh ccos ccosh cexp cimag clog clog10 conj cpow cproj creal csin csinh csqrt ctan ctanh
+f32addf32x fadd
+f32addf64 fadd
+f32addf64x faddl
+f32xaddf64x daddl
+f64addf64x daddl
+f32subf32x fsub
+f32subf64 fsub
+f32subf64x fsubl
+f32xsubf64x dsubl
+f64subf64x dsubl
+f32mulf32x fmul
+f32mulf64 fmul
+f32mulf64x fmull
+f32xmulf64x dmull
+f64mulf64x dmull
+f32divf32x fdiv
+f32divf64 fdiv
+f32divf64x fdivl
+f32xdivf64x ddivl
+f64divf64x ddivl
+f32fmaf32x ffma
+f32fmaf64 ffma
+f32fmaf64x ffmal
+f32xfmaf64x dfmal
+f64fmaf64x dfmal
+f32sqrtf32x fsqrt
+f32sqrtf64 fsqrt
+f32sqrtf64x fsqrtl
+f32xsqrtf64x dsqrtl
+f64sqrtf64x dsqrtl
+f32xfmaf64 fma
+f32xsqrtf64 sqrt
+lgammaf32_r lgammaf_r
+lgammaf64_r lgamma_r
+lgammaf32x_r lgamma_r
+nexttowardl nextafterl

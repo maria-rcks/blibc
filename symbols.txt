@@ -191,8 +191,3 @@ aio_return64 aio_return
 aio_suspend64 aio_suspend
 aio_cancel64 aio_cancel
 lio_listio64 lio_listio
-ldexp scalbn
-__ldexp scalbn
-nearbyint rint
-llrint lrint
-llround lround
