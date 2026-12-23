@@ -1,14 +1,14 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,018 functions and 192 more names for them, in 378 KB of code and tables. Programs compiled with glibc's headers link with it unchanged, busybox among them. **Early work, not ready for real use: there is no shared library yet, so programs that load glibc at start can't use it.**
+A static C library for Linux x86-64: 1,034 functions and 197 more names for them, in 378 KB of code and tables. **Early work, not ready for real use.** There is no shared library, so programs that load glibc at start can't use it. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 25 of 1,103 in `libm.a`.
 
 ## What works
 
 | Part | State |
 |---|---|
-| Start and end of a program | constructors, thread-local variables, IFUNCs a program brings, `atexit`, `abort` |
+| Start and end of a program | constructors, thread-local variables, IFUNCs a program brings, `atexit`, `abort`, programs that can move (`-static-pie`) |
 | Strings and memory | all common functions, AVX2 or plain by processor; no AVX-512 forms |
-| Allocator | a store for each thread, blocks freed by other threads, memory given back |
+| Allocator | a store for each thread, blocks freed by other threads, memory given back. It has no settings: `mallopt` returns 0 |
 | Threads | start, join, cancellation, keys, all kinds of mutex except priority ceilings, conditions, semaphores, read-write locks, barriers, C11 threads |
 | Streams | every kind of buffer, `popen`, `open_memstream`, `fmemopen`, `fopencookie`, wide characters |
 | `printf`, `scanf`, `strtod` and their families | exact for every precision and for `long double`; wide `printf` and `scanf` are missing |
@@ -17,22 +17,22 @@ A static C library for Linux x86-64: 1,018 functions and 192 more names for them
 | Names on the network | `/etc/hosts` and DNS, without plugins |
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
-| Mathematics | only `exp`, `log`, `pow`, `sin`, `cos`, `atan`, `atan2`, `sqrt`, `fabs` |
-| **Missing** | the shared library and the loader, most of mathematics, `iconv`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| Mathematics | only, and only for `double`: `exp log log2 log10 pow sin cos tan asin acos atan atan2 sqrt fabs fmod floor ceil trunc round rint nearbyint lrint lround llrint llround frexp ldexp scalbn modf`. `libm.a` exists so that `-lm` works, and is empty: these are in `libc.a`, and any other name is an error at the link |
+| **Missing** | the shared library and the loader, most of mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
-On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, AMD EPYC, 16 cores. The reference is that glibc, not the newest one. `check/` has a script for each row.
+On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, AMD EPYC, 16 cores. The reference is that glibc, not the newest one. `check/` has a script for each row. `check/all.sh` runs the quick ones and fails when anything differs that `check/known` doesn't list with its cause.
 
 | Check | Result |
 |---|---|
 | One object file, linked with both libraries, same random seeds: numbers, streams, heap, dates, processes, texts and patterns by format, letters, threads | equal, except for the differences listed below |
 | String functions against glibc, blocks at the edge of a page | 6.4 million rounds in each of three modes (plain, AVX2, AVX2 with `rep movsb`), equal |
-| Regular expressions against glibc, 24,000 patterns | verdict and match differ in 8 lines |
+| Regular expressions against glibc, 24,000 patterns, with every group | 29 lines differ, listed with their causes in `check/known/patterns`: 7 in the verdict or the match, 22 only in a group |
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
-| Mathematics against glibc, 1.6 million values each | never more than one unit in the last place apart |
-| Defences: smashed stack, double free, stray pointers, overwritten links, `__*_chk`, setuid | 14 of 14 as they should be |
-| musl's libc-test, functional and regression, static | 139 programs: 115 pass, 13 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 10 need something that is missing here |
+| Mathematics against glibc, 1.6 million values each | never more than one unit in the last place apart, `log10` two; rounding and remainders equal |
+| Defences: smashed stack, double free, stray pointers, overwritten links and constants, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
+| musl's libc-test, functional and regression, static | 139 programs: 116 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 10 need something that is missing here. Its mathematics tests aren't counted: most of them don't link |
 | Open POSIX tests from LTP | 1,570 programs: 1,424 pass, 135 end with the same verdict as on glibc, 9 differ, 2 don't link. The 39 for shared memory were run again after a fix |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
@@ -46,29 +46,32 @@ Where we differ from glibc on purpose:
 - Rules in `TZ` hold before 1970, and summer time holds in very far years.
 - In UTF-8, `?` in a shell pattern is one character. glibc 2.39 also lets it match one byte of several.
 - `^`, `$` and `\b` in regular expressions hold only where they should. glibc sometimes takes them wrongly after a line's end or when they are repeated.
+- `rand_r` gives other numbers for the same seed.
 - Ranges such as `[à-ï]` go by character number in every locale. In en_US.UTF-8, glibc goes by its sorting table.
 
 Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
 ## Speed
 
-Same virtual machine. These are from an earlier set of measurements; `bench/run.sh` repeats all of them, with more opponents. Ratios above 1 mean that blibc is faster than glibc.
+`bench/run.sh` measures every row against glibc, musl, LLVM's libc, mimalloc, jemalloc and tcmalloc in their newest releases, and `bench/table.py` prints the table, lost rows too.
 
 ### Start-up
 
-Microseconds from `vfork` to `waitpid` above an assembly program that only exits. The program calls `malloc`, `snprintf` and `puts`. Median of 3,000 starts that alternate between the libraries on one core.
+Microseconds from `vfork` to `waitpid` above an assembly program that only exits. Middle of six passes of 5,000 starts each, in random order on one core; in brackets the lowest and highest pass. Every defence listed above is in.
 
-| | Quiet machine, an earlier version | Busy machine, this version | System calls |
+| | Memory, `snprintf`, `puts` | Only `write` | System calls of the first |
 |---|---|---|---|
-| **blibc, static** | **10** | **42** | 4 |
-| musl, static | 12 to 15 | 49 | 11 |
-| musl, dynamic | 80 to 91 | 204 | |
-| glibc, static | 122 to 142 | 297 | 18 |
-| glibc, dynamic | 202 to 215 | 522 | 36 |
+| **blibc, static** | **22** (20 to 23) | 10 | 6 |
+| musl 1.2.6, static | 28 (27 to 32) | **7** | 11 |
+| musl, dynamic | 66 (63 to 72) | | |
+| glibc 2.44, static | 114 (110 to 122) | | 18 |
+| glibc, dynamic | 207 (202 to 222) | | 40 |
 
-The virtual machine shares its hardware, and the second column was taken in a busy hour. Only numbers of the same column can be compared.
+Earlier versions of this page said 10 µs, and a clear lead over musl. That measurement was wrong: the assembly program always ran right after the slowest one, which made it look slower and everything else faster.
 
 ### Allocator and functions
+
+These numbers are from an earlier version, against glibc 2.39 and musl 1.2.4. Ratios above 1 mean that blibc is faster.
 
 **Allocator**, millions of operations a second, median of 2:
 
@@ -86,8 +89,6 @@ The virtual machine shares its hardware, and the second column was taken in a bu
 | | 16 | **90** | **103** | 0 |
 
 **Hot functions**, blibc against glibc, median of 3: faster in `snprintf` of short and exact floating point (1.4 to 1.7), `fputs`, `fgets`, `getenv`, `exp`, `sin` (1.4 to 1.7), `log`, `qsort`, short `strlen` and `strcmp` (1.1 to 1.3). About level in `memcpy`, `memset` and `memcmp` of 4 KB and more, `memchr`, `strtol`, `snprintf` of integers. **Slower** in `strcmp` of 1,000 bytes (0.39), `strstr` (0.39), `memset` of 64 bytes (0.48), `pow` (0.60), `snprintf` of very large numbers (0.66), `sscanf` (0.69), `snprintf` with text (0.72), `localtime_r` (0.74), `strtod` (0.79 to 0.92), `memcpy` of 256 bytes (0.80).
-
-Not measured yet: other allocators, LLVM's libc, AVX-512, current versions of glibc and musl, locks, thread start, `regexec`, real programs.
 
 ## The hardest parts ahead
 

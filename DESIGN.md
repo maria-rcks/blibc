@@ -10,7 +10,7 @@ A C library for Linux x86-64, written in Blood, for programs that were built for
 
 ## How Blood becomes a C library
 
-Blood 0.0.19 has no mode for code without its runtime, so the build makes one. `build/build.sh` takes about two seconds:
+Blood 0.0.19 has no mode for code without its runtime, so the build makes one. `build/build.sh` takes about ten seconds:
 
 1. `build/roots.py` writes a `main` that calls every `@export`, so that all of them are compiled.
 2. `blood build --emit ir` writes LLVM IR.
@@ -29,7 +29,7 @@ What the compiler can't do, and what stands in for it:
 | `long double` | its 80 bits as two integers; one function in `prim/varargs.ll` loads a result |
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
 | Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py` |
-| Jumps out of a call, new threads, signal return | `crt/arch.s`, 183 lines of assembly |
+| Jumps out of a call, new threads, signal return, the first instructions of a program | `crt/`, 281 lines of assembly |
 
 `Vec`, `Map`, a growing `str` and text with `$name` need Blood's heap, so the library doesn't use them. `Option`, tuples, `match` and generics work.
 
@@ -39,21 +39,23 @@ Blood's checks stay on, except where C needs wrapping arithmetic. A failed check
 
 `_start` calls `__libc_start_main`, as in glibc, so glibc's own `crt1.o` works too. The start does as little as it can:
 
-- the first thread's block and the first 448 KiB of the heap are part of the program, and cost nothing until touched;
+- the first thread's block is part of the program. The heap isn't: the kernel chooses its place at the first `malloc`;
+- nobody asks the processor what it can do before a few hundred bytes of work or a logarithm repay it, because the question takes microseconds under a hypervisor;
 - `%fs` is set with one instruction where the kernel allows it, not with a system call;
 - standard streams, time zone and the kernel's clock are looked up at first use.
 
-The small C program of `print` in `bench/build.sh` makes 4 system calls in its life: `execve`, a question whether standard output is a terminal, `write` and `exit_group`.
+The small C program of `print` in `bench/build.sh` makes 6 system calls in its life: `execve`, one that makes constants read-only, one for the heap, a question whether standard output is a terminal, `write` and `exit_group`.
 
 ## Choosing code by processor
 
-Each hot function has a form for any x86-64 and one for AVX2. It chooses with one branch on a word that start-up fills in. glibc uses IFUNC, where the loader patches a table at each start. A branch the processor predicts costs less than that table, and needs no relocation. Programs that bring IFUNCs of their own are served.
+Each hot function has a form for any x86-64 and one for AVX2. It chooses with one branch on a word that is filled in once. glibc uses IFUNC, where the loader patches a table at each start. A branch the processor predicts costs less than that table, and needs no relocation. Programs that bring IFUNCs of their own are served.
 
 ## Memory
 
 - Slabs of 64 KiB, each for one of 36 block sizes, each owned by one thread. The owner needs no lock. Another thread that frees a block pushes it on the slab's second list with one atomic step.
 - A slab's own words start at one of 16 places, so that slabs don't compete for the same few cache lines.
 - Blocks over 16 KiB get their own mapping, in 24 sizes up to 1 MiB. A thread keeps up to 8 MiB of them for itself. Mappings over 1 MiB grow by moving pages instead of copying bytes.
+- The heap is at a new address in each run.
 - An empty slab goes to a pool, and above 64 of them back to the kernel. So do freed mappings beyond 64 MiB. A thread that ends leaves its slabs to the next one that needs them.
 - Nothing is stored beside a block. Its slab is its address with the low 16 bits cleared, so an overflow can't reach a size.
 - Links between free blocks are mixed with a random word and their own address. A link that leads out of its slab, a double free, a pointer into a block or one from elsewhere stops the program.
@@ -64,7 +66,9 @@ Printing and reading floating point is exact for every precision and for `long d
 
 ## Security
 
-The canary (with a zero byte) and the word that mixes saved jump addresses come from the kernel's random bytes, new at each start. Functions registered with `atexit` are mixed with another. Every `__*_chk` function checks. A setuid program gets `/dev/null` for a missing standard descriptor, nothing from `secure_getenv`, and no time zone from a path. `%n` still works in a format that can be written to, which glibc refuses under `_FORTIFY_SOURCE=2`: to do.
+The canary (with a zero byte) and the word that mixes saved jump addresses come from the kernel's random bytes, new at each start. Functions registered with `atexit` are mixed with another. Every `__*_chk` function checks. A setuid program gets `/dev/null` for a missing standard descriptor, nothing from `secure_getenv`, and no time zone from a path. Variables that load code or choose files, such as `LD_PRELOAD`, are gone from its environment, so that they don't reach what it starts.
+
+Constants with addresses in them are read-only after the start, if the linker marks them (`-z relro`). Functions of the library that hold a buffer check the canary before they return, as with `-fstack-protector-strong`. The few that run before the canary exists don't. `%n` still works in a format that can be written to, which glibc refuses under `_FORTIFY_SOURCE=2`: to do.
 
 ## Threads
 
