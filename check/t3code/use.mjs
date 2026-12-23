@@ -1,0 +1,35 @@
+// speaks to T3 Code's server as its web page does: a session, a socket, then files, searches, git and a terminal
+import { execFileSync } from "node:child_process";
+const T = process.env.T3, base = "http://127.0.0.1:3999", say = (k, v) => console.log(k + ": " + (typeof v === "string" ? v : JSON.stringify(v)));
+const t3 = (...a) => execFileSync(T, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+say("project", t3("project", "add", "/w/repo", "--title", "demo").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "ID"));
+const token = t3("auth", "session", "issue", "--token-only");
+const h = { authorization: "Bearer " + token };
+const page = await (await fetch(base + "/")).text(); say("page", page.length);
+const js = [...page.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]); for (const j of js.slice(0, 4)) { const r = await fetch(base + j); say("asset", [r.status, (await r.arrayBuffer()).byteLength]); }
+say("without a token", (await fetch(base + "/api/auth/websocket-ticket", { method: "POST" })).status);
+const { ticket } = await (await fetch(base + "/api/auth/websocket-ticket", { method: "POST", headers: h })).json();
+const ws = new WebSocket("ws://127.0.0.1:3999/ws?orchestrationProtocol=2&wsTicket=" + encodeURIComponent(ticket)); await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = (e) => no(new Error("socket " + e.message)); });
+const waiting = new Map(); let id = 0;
+ws.onmessage = (e) => { for (const m of [JSON.parse(e.data)].flat()) { const w = waiting.get(m.requestId); if (m._tag === "Chunk") { w?.chunk(m.values); ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId })); } else if (m._tag === "Exit") { w?.exit(m.exit); } else if (m._tag === "Ping") ws.send('{"_tag":"Pong"}'); else if (m._tag !== "Pong") say("other", m); } };
+const start = (tag, payload, chunk = () => {}) => new Promise((ok, no) => { const i = String(++id); const t = setTimeout(() => no(new Error(tag + " doesn't answer")), 12000); waiting.set(i, { chunk: (v) => { clearTimeout(t); chunk(v); }, exit: (x) => { clearTimeout(t); ok(x._tag === "Success" ? x.value : { failed: x.cause }); } }); ws.send(JSON.stringify({ _tag: "Request", id: i, tag, payload, headers: [] })); });
+const step = async (k, f) => { try { say(k, await f()); } catch (e) { say(k, "FAILED " + e.message); } };
+await step("config", async () => Object.keys(await start("server.getConfig", {})).sort());
+await step("files", () => start("projects.listEntries", { cwd: "/w/repo" }));
+await step("find a file", () => start("projects.searchEntries", { cwd: "/w/repo", query: "helo", limit: 5 }));
+await step("find a text", () => start("projects.searchContents", { cwd: "/w/repo", query: "wor[l]d", limit: 5, caseSensitive: true, wholeWord: false, useRegex: true }));
+await step("read a file", () => start("projects.readFile", { cwd: "/w/repo", relativePath: "src/hello.ts" }));
+await step("branches", async () => (await start("vcs.listRefs", { cwd: "/w/repo" })).refs?.map((r) => r.name));
+const s = { threadId: "thread-1", terminalId: "term-1" }; let text = "", done = false;
+await step("terminal", async () => { const o = await start("terminal.open", { ...s, cwd: "/w/repo", cols: 90, rows: 24 }); return o.failed ? o : [o.status, o.cwd, typeof o.pid]; });
+start("terminal.attach", { ...s }, (v) => { for (const e of v) { if (typeof e.data === "string") text += e.data; if (e.snapshot?.history) text += e.snapshot.history; } }).catch((e) => say("attach", e.message));
+const until = async (word, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (text.includes(word)) return true; await new Promise((r) => setTimeout(r, 40)); } return false; };
+const type = async (line, word) => { text = ""; const r = await start("terminal.write", { ...s, data: line + "\r" }); if (r?.failed) return r; const ok = await until(word); await new Promise((r) => setTimeout(r, 150)); return ok ? text.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g, "").split(/\r?\n/).filter((l) => l && !l.includes("; echo do")).join(" | ") : "no " + word + " in " + JSON.stringify(text.slice(-300)); };
+await step("size", () => type("stty size; echo do''ne1", "done1"));
+await step("git", () => type("git log --oneline | cat; echo do''ne2", "done2"));
+await step("tty", () => type("tty | sed s/[0-9]*$//; ls --color=always src; echo do''ne3", "done3"));
+await step("resize", async () => { await start("terminal.resize", { ...s, cols: 120, rows: 40 }); return type("stty size; echo do''ne4", "done4"); });
+await step("ctrl-c", async () => { text = ""; await start("terminal.write", { ...s, data: "sleep 100\r" }); await new Promise((r) => setTimeout(r, 400)); await start("terminal.write", { ...s, data: "\x03" }); return type("echo $?; echo do''ne5", "done5"); });
+await step("much text", async () => { const r = await type("seq 1 20000 | tail -20000; echo do''ne6", "done6"); return r.length > 1e5 ? "all of it" : r.length; });
+await step("close", () => start("terminal.close", { threadId: "thread-1", terminalId: "term-1" }));
+ws.close(); process.exit(0);
