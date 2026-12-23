@@ -18,7 +18,7 @@ namespace libc;
 @export("blc_mkfifoat") @overflow(wrap) pub fn c_mkfifoat(dir: u64, path: u64, mode: u64) -> i32 needs { Raw } { ret32(Raw.sys4(259, dir, path, (mode & 0xfff) | 0x1000, 0)) }
 @export("blc_fexecve") pub fn c_fexecve(fd: u64, argv: u64, envp: u64) -> i32 needs { Raw } { ret32(Raw.sys5(322, fd, Raw.at("\0"), argv, envp, 0x1000)) }
 @export("blc_closefrom") @overflow(wrap) pub fn c_closefrom(from: i32) needs { Raw } { let f = if from < 0 { 0 } else { from.to_u64() }; if Raw.sys3(436, f, 0xffffffff, 0) < 0 { let i = f; while i < c_getdtablesize().to_u64() { let _ = Raw.sys1(3, i); i += 1 } } }
-@export("blc_getdtablesize") @overflow(wrap) pub fn c_getdtablesize() -> i32 needs { Raw } { let l: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut l); if Raw.sys2(97, 7, p) < 0 { return 256 }; let n = Raw.ld64(p); if n > 0x7fffffff { 0x7fffffff } else { n.to_i32() } }
+@export("blc_getdtablesize") @overflow(wrap) pub fn c_getdtablesize() -> i32 needs { Raw } { let l: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut l); if Raw.sys4(302, 0, 7, 0, p) < 0 { return 256 }; let n = Raw.ld64(p); if n > 0x7fffffff { 0x7fffffff } else { n.to_i32() } }
 @export("blc_posix_madvise") pub fn c_posix_madvise(p: u64, n: u64, how: i32) -> i32 needs { Raw } { if how == 4 { return 0 }; let r = Raw.sys3(28, p, n, how.to_u64()); (0 - r).to_i32() }
 /// Whether the program's own rights, not those of who started it, allow it.
 @export("blc_euidaccess") pub fn c_euidaccess(path: u64, mode: u64) -> i32 needs { Raw } { c_faccessat(0xffffffffffffff9c, path, mode, 0x200) }

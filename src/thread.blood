@@ -328,6 +328,8 @@ priv const STACK_MIN: u64 = 16384
 @overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) != 0 { return }
+    // C++ programs leave out atomic steps for as long as this says that there is one thread
+    Raw.st8(Raw.single_threaded(), 0)
     Raw.st64(g + M_STOP, Raw.cancel_now_at())
     let tp = Raw.tp()
     let _ = tid()
@@ -344,7 +346,8 @@ priv const STACK_MIN: u64 = 16384
 @overflow(wrap) fn default_stack() -> u64 needs { Raw } {
     let l: [u8; 16] = [0u8; 16]
     let p = Raw.addr(mut l)
-    let _ = Raw.sys2(97, 3, p)
+    // a kernel that doesn't say gets the size glibc takes then
+    if Raw.sys4(302, 0, 3, 0, p) < 0 { return 0x200000 }
     let v = Raw.ld64(p)
     if v > 0x10000000000 { 0x200000 } else if v < STACK_MIN { STACK_MIN } else { (v + 4095) & 0xfffffffffffff000 }
 }

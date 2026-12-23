@@ -142,7 +142,7 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
     if what == 4 || what == 0 || what == 1 {
         let s: [u8; 16] = [0u8; 16]
         let p = Raw.addr(mut s)
-        let _ = Raw.sys2(97, if what == 4 { 7 } else if what == 1 { 6 } else { 3 }, p)
+        let _ = Raw.sys4(302, 0, if what == 4 { 7 } else if what == 1 { 6 } else { 3 }, 0, p)
         let v = Raw.ld64(p).to_i64()
         if what != 0 { return v }
         // ARG_MAX: a quarter of the stack limit, and never less than the old fixed value
