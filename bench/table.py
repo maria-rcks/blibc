@@ -2,7 +2,8 @@
 """The table from bench/run.sh's results. usage:
   table.py RESULTS                 every row, with the best opponent, as Markdown
   table.py --page RESULTS AGAIN    docs/table.md: the same, with the count of all rows and the noise between two runs
-  table.py --readme RESULTS        fills the section "How much faster" of README.md from the results
+  table.py --readme RESULTS        writes the README's picture (docs/numbers-light.svg and docs/numbers-dark.svg), its
+                                   description and the count of all tests
   table.py --lost RESULTS          the rows we lose, the worst first
   table.py --noise RESULTS AGAIN   how much each row moves between two runs of the same code
   table.py --against OLD NEW       rows that moved between two versions of ours, measured against glibc in the same run
@@ -58,30 +59,24 @@ if mode == '--lost':
     for r, k, l in lost: o, v = best(l); print(f'{r:.2f}  {"/".join(k):60} {show(l["blibc"]):>9} {o} {show(v)}')
     sys.exit()
 if mode == '--readme':
-    import pathlib, re
-    empty = rows[('start', 'best', 'an empty program')]['glibc']
-    pick = [('Start a small static program', ('start', 'best', 'print'), 'µs', empty, 1), ('Read a number with 17 digits', ('numbers', 'best', 'strtod/17'), 'ns', 0, 1),
-            ('Print text and a number', ('numbers', 'best', 'snprintf/%s:%d: %s'), 'ns', 0, 1), ('Search 20 KB with a regular expression', ('numbers', 'best', 'regexec/20K/1'), 'µs', 0, 1000),
-            ('Take and free memory, 1,000 blocks in use, 16 threads', ('heap', 'best', 'thousand-live/16'), 'ns', 0, 1), ('Memory held a second after 512 MB were freed', ('heap', 'best', 'a-second-after-freeing-all/8/memory-KB'), 'MB', 0, 1000),
-            ('SQLite: insert, index, join, 60,000 rows', ('programs', 'best', 'sqlite'), 'ms', 0, 1000), ('Lua: 400,000 small tables', ('programs', 'best', 'lua/tables'), 'ms', 0, 1000),
-            ('Heap under heavy use, 16 threads (mstress)', ('heapprograms', 'best', 'mstress/16'), 'ms', 0, 1000), ('Peak memory of that', ('heapprograms', 'best', 'mstress/16/memory-KB'), 'MB', 0, 1000),
-            ('Compare two texts of 1,000 bytes', ('strings', 'best', 'strcmp/1000/aligned'), 'ns', 0, 1), ('Size of a static program that prints', ('size', 'best', 'print/bytes'), 'KB', 0, 1000)]
-    full = {'mimalloc': 'mimalloc', 'jemalloc': 'jemalloc', 'tcmalloc': 'tcmalloc', 'llvm': "LLVM's libc", 'glibc': 'glibc', 'musl': 'musl'}
-    def cell(v, base, unit): v = (v - base) / unit; return f'{v:,.0f}' if v >= 100 else f'{v:.3g}'
-    out = ['| | blibc | glibc | musl | best other | against the best other |', '|---|--:|--:|--:|--:|--:|']
-    for name, k, unit, base, div in pick:
-        v = rows[k]; others = {l: x for l, x in v.items() if l != 'blibc' and '-dynamic' not in l}; l, x = min(others.items(), key=lambda y: y[1]); q = (x - base) / (v['blibc'] - base)
-        word = {'MB': ('less', 'more'), 'KB': ('smaller', 'larger')}.get(unit, ('faster', 'slower'))
-        say = 'level' if 0.95 < q < 1.05 else f'**{q:.1f}x {word[0]}**' if q > 1 else f'{1 / q:.1f}x {word[1]}'
-        out.append(f"| {name}, {unit} | {cell(v['blibc'], base, div)} | {cell(v['glibc'], base, div)} | {cell(v['musl'], base, div)} | {full[l]} {cell(x, base, div)} | {say} |")
-    rs = [verdict(ratio(v)) for v in rows.values()]; root = pathlib.Path(__file__).parent.parent
+    import pathlib, re, races
+    names = {'mimalloc': 'mimalloc', 'jemalloc': 'jemalloc', 'tcmalloc': 'tcmalloc', 'llvm': 'LLVM', 'glibc': 'glibc', 'musl': 'musl', 'blibc': 'blibc'}
+    # what people know from daily use, and at least one that we lose. title, unit, row, divisor
+    pick = [('Start a small program', 'µs', ('start', 'best', 'print'), 1), ('Read a 17 digit number', 'ns', ('numbers', 'best', 'strtod/17'), 1),
+            ('Search with a regex', 'µs', ('numbers', 'best', 'regexec/20K/1'), 1000), ('SQLite, 60,000 rows', 'ms', ('programs', 'best', 'sqlite'), 1000),
+            ('Heap, 16 busy threads', 'ms', ('heapprograms', 'best', 'mstress/16'), 1000), ('Lua, 400,000 tables', 'ms', ('programs', 'best', 'lua/tables'), 1000)]
+    tests = [(title, unit, {names[l]: v / div for l, v in rows[k].items() if l in names}) for title, unit, k, div in pick]
+    root = pathlib.Path(__file__).parent.parent
     # the mathematics have a table of their own, with x in the last column but one
-    maths = [verdict(float(m[1])) for m in re.finditer(r'^\| `.*\| ([\d.]+) \| \w* \|$', (root / 'docs/table-maths.md').read_text(), re.M)]
-    n = lambda v, w: f"{v.count(w)}"
-    both = rs + maths; total = sum(x is not None for x in both)
-    line = f"Fastest of all in {n(both, 'won')} of {total} rows, level in {n(both, 'level')}, behind in {n(both, 'lost')}. {len(maths)} of the rows are mathematics: {n(maths, 'won')}, {n(maths, 'level')} and {n(maths, 'lost')}. Each row counts against the best of all others, a difference under 5% is level, and rows for memory, page faults and size count too."
-    p = root / 'README.md'; t = p.read_text(); a, b = '<!-- numbers: bench/table.py --readme -->\n', '<!-- end of numbers -->'
-    i, j = t.index(a) + len(a), t.index(b); p.write_text(t[:i] + '\n'.join(out) + '\n\n' + line + '\n' + t[j:]); print('\n'.join(out) + '\n\n' + line); sys.exit()
+    both = [verdict(ratio(v)) for v in rows.values()] + [verdict(float(m[1])) for m in re.finditer(r'^\| `.*\| ([\d.]+) \| \w* \|$', (root / 'docs/table-maths.md').read_text(), re.M)]
+    n = lambda w: f'{both.count(w):,}'
+    line = f"Fastest in {n('won')} of {sum(x is not None for x in both):,} tests, tied in {n('level')}, behind in {n('lost')}."
+    for theme, svg in races.races('blibc', tests).items(): (root / f'docs/numbers-{theme}.svg').write_text(svg)
+    p = root / 'README.md'; t = p.read_text()
+    for old, now in ((r'(?<=<img src="docs/numbers-light.svg" alt=")[^"]*', races.words(tests)), (r'Fastest in [\d,]+ of [\d,]+ tests, tied in [\d,]+, behind in [\d,]+\.', line)):
+        t, found = re.subn(old, lambda m: now, t)
+        if found != 1: sys.exit(f'README.md: {found} places for: {now}')
+    p.write_text(t); print(line); sys.exit()
 if mode == '--page':
     print("""# Every row
 

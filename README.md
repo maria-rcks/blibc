@@ -13,7 +13,7 @@ Today it is above all a static library for x86-64, for programs compiled with gl
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Start a small program: blibc 45 µs, musl 53 µs, glibc 305 µs. Read a 17 digit number: blibc 23 ns, LLVM 49 ns, glibc 87 ns, musl 208 ns. Search with a regex: blibc 34 µs, glibc 65 µs, musl 318 µs. SQLite, 60,000 rows: blibc 156 ms, glibc 203 ms, musl 261 ms. Heap, 16 busy threads: mimalloc 314 ms, blibc 374 ms, tcmalloc 427 ms, glibc 625 ms, jemalloc 637 ms, musl 6.2 s. Lua, 400,000 tables: glibc 215 ms, blibc 240 ms, musl 243 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Start a small program: blibc 232 µs, musl 240 µs, glibc 492 µs. Read a 17 digit number: blibc 23 ns, LLVM 49 ns, glibc 87 ns, musl 208 ns. Search with a regex: blibc 34 µs, glibc 65 µs, musl 318 µs. SQLite, 60,000 rows: blibc 156 ms, glibc 203 ms, musl 261 ms. Heap, 16 busy threads: mimalloc 313 ms, blibc 374 ms, tcmalloc 427 ms, glibc 625 ms, jemalloc 637 ms, musl 6.2 s. Lua, 400,000 tables: glibc 215 ms, blibc 240 ms, musl 243 ms." width="760">
 </picture>
 
 Fastest in 198 of 1,071 tests, tied in 312, behind in 561. Furthest behind: comparing and copying short texts, which is next.
