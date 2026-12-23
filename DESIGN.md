@@ -95,6 +95,54 @@ Constants with addresses in them are read-only after the start, if the linker ma
 
 A pattern becomes a small program. Its threads all run at once, and a table says for each set of threads and each next byte which set follows. The table is built as texts ask for it, up to 256 KiB, and finds whether there is a match, and mostly where. If two threads use one pattern at the same time, or the table is full, the same pass runs without it, in time that grows with text times pattern. Another pass finds the groups, and remembers where it failed, so it can't run away either. Only back-references are searched by trying, with a limit.
 
-## The shared library
+## The shared library and the loader
 
-Not built. `symbols.txt` will gain a version for each name, and the linker a version script made from it. The loader will be part of the same file, reached under glibc's path only inside a container.
+Not built yet: this is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
+
+### What Debian's programs ask for
+
+Counted from the symbol tables of 2,529 programs and libraries of Debian 13 that use glibc and don't belong to it. They come from 818 packages, among them bash, git, perl, python3, node, gcc, clang, systemd, PostgreSQL and ffmpeg:
+
+- **They import 1,530 names of glibc.** blibc has 1,180 of them. Those that coreutils, bash, git, perl, python3, node and `libstdc++` need together and that are missing come to about a hundred: `gettext`'s family, `iconv`, `obstack`, `fts`, `getcontext`'s family, the `*_r` functions for hosts, networks and services, the `*_l` functions of `libstdc++`, and `dladdr`, `_dl_find_object`, `__tls_get_addr` and `__register_atfork`, which belong to the loader.
+- **None of them uses a private name.** What is marked `GLIBC_PRIVATE` is imported by glibc's own files only: `libm`, `libresolv`, `libnss_*`, `libnsl`, the modules of `iconv`, `getent` and the like. They all come with glibc and are replaced with it, so its inner structures (`_rtld_global` and its relatives) need no imitation.
+- **They look at versions.** A program names the file and the version of what it wants, up to `GLIBC_2.41`, the newest of Debian 13.
+- **They ask for eight files:** `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`, `libutil.so.1`, `libresolv.so.2` and `libanl.so.1`, and for `/lib64/ld-linux-x86-64.so.2`.
+
+### One file
+
+The loader, `libc`, `libm` and the small libraries are one file, `libc.so.6`. The other eight names are links to it. When the loader starts, the C library is already there: a program that needs nothing else is ready after its own relocations, without a search, a second file or a second set of tables. glibc opens a cache and a library and makes 12 memory calls for `/bin/true`. It also means that loader and library can't be of different versions, and that no private interface between them exists. The price is that a program without mathematics maps it too, untouched.
+
+- **Versions.** Every name gets the version it has in glibc, from a list made from the symbol tables of Debian's `libc6`. Where a name has an old version as well, both lead to the same function, if that does what the old one did. The names whose old form was different are listed. A program that needs one of those is refused, with the name.
+- **A name the library lacks** stops a program before `main`, as with glibc. So does a version it doesn't know.
+- **Its own names are bound inside.** A program's `malloc` replaces ours for everybody, through `Raw.pub_malloc`, and nothing else of the library can be taken over by accident.
+
+### Memory of a thread
+
+The psABI puts a program's thread-local variables below `%fs`, and the first libraries' below those. The loader knows how much that is only when all of them are found, but it needs `%fs` before, for the canary and `errno`. So the first thread's block lies at the top of a reserved range that costs nothing until it is touched, and the variables grow down into it. Nothing moves.
+
+Libraries that come later through `dlopen` get their variables through `__tls_get_addr`, allocated for each thread at first use. Those that insist on a fixed place (`DF_STATIC_TLS`) get it from what is left in a reserve, as in glibc.
+
+### Safety
+
+Every protection below exists in glibc's loader and has a check before the loader counts as done. Each check must fail when the protection is taken out.
+
+| Protection | Rule |
+|---|---|
+| Read-only relocations | `PT_GNU_RELRO` of every file becomes read-only after its relocations, the loader's own first |
+| Immediate binding | `DF_BIND_NOW`, `DF_1_NOW` and `LD_BIND_NOW` are obeyed. The first version always binds at once, so no table of functions stays writable |
+| Writable or executable | segments get their own rights and no more. A library that wants an executable stack is refused, and so is one with relocations in its code |
+| Random addresses | every library goes where the kernel puts it |
+| Programs with borrowed rights (`AT_SECURE`) | `LD_LIBRARY_PATH`, `LD_AUDIT`, `LD_DEBUG` and the others are ignored and removed, with the list glibc removes. `LD_PRELOAD` counts only for names without a slash, found in the system's folders, whose file is set-user-ID itself. `$ORIGIN` counts only when it leads to one of the system's folders |
+| Damaged files | every offset, size and count in a file and in `/etc/ld.so.cache` is checked against the file's size before it is used |
+| Canary and mixed pointers | set from the kernel's random bytes before the first library is touched. Functions to run at the end are stored mixed |
+| Order | constructors run after those of the libraries they need, destructors the other way round, each once, also when two threads call `dlopen` |
+
+### In what order
+
+1. The library as a shared file, with versions, that relocates itself. The loader maps one program that needs only `libc.so.6`, and starts it: `true`, `echo`, `cat`.
+2. Libraries: the search path, `/etc/ld.so.cache`, `RPATH`, `RUNPATH`, `$ORIGIN`, preloading, symbol lookup by GNU's hash and versions, copies, constructors, RELRO, the rules for set-uid programs. Then coreutils and bash, with the names they lack.
+3. `dlopen`, `dlsym`, `dlclose`, `dladdr`, `dl_iterate_phdr`, `_dl_find_object`, variables of libraries that come later: python3 with its modules, perl.
+4. What `libstdc++` and `libgcc_s` need, exceptions through several libraries: node. git beside it, with `iconv` and `gettext`.
+5. Lazy binding, for programs that ask for it, with every register saved that can carry an argument. `ld.so --list`, `LD_DEBUG`, `dlinfo`, `dlmopen`, what debuggers read.
+
+Each step ends with Debian's own programs, unchanged, in a throwaway container where only glibc's files were replaced, and their own test suites where they have one.

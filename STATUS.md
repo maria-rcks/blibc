@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library, so programs that load glibc at start can't use it. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library yet, so programs that load glibc at start can't use it: `DESIGN.md` has the plan. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
 
 ## What works
 
