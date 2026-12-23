@@ -36,7 +36,8 @@ for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"
 "$bin/clang" -c crt/loader.s -o "$w/loader.o"
 nm --defined-only "$w/libc.o" "$w/arch.o" "$w/context.o" "$w/dl.o" "$w/loader.o" | awk 'NF==3{print $3}' | sort -u >"$w/names"; python3 build/share.py versions.txt "$w/names" >"$w/versions.map"
 nm "$w/libc.o" | python3 build/order.py src/loader.blood src/dl.blood >"$w/order"
-"$bin/ld.lld" -shared --symbol-ordering-file="$w/order" --no-warn-symbol-ordering -soname libc.so.6 -e __blibc_loader -z now -z relro -z separate-code --hash-style=gnu --pack-dyn-relocs=relr --version-script="$w/versions.map" --undefined-version -o "$lib/libc.so.6" "$w/loader.o" "$w/libc.o" "$w/arch.o" "$w/context.o" "$w/dl.o"
+for o in libc arch context; do python3 build/older.py "$bin/llvm-readelf" "$bin/llvm-objcopy" versions.txt "$w/$o.o" "$w/$o.so.o"; done
+"$bin/ld.lld" -shared --symbol-ordering-file="$w/order" --no-warn-symbol-ordering -soname libc.so.6 -e __blibc_loader -z now -z relro -z separate-code --hash-style=gnu --pack-dyn-relocs=relr --version-script="$w/versions.map" --undefined-version -o "$lib/libc.so.6" "$w/loader.o" "$w/libc.so.o" "$w/arch.so.o" "$w/context.so.o" "$w/dl.o"
 # nothing may be missing but what the linker or the program supplies
 export LC_ALL=C    # sort and comm must agree on an order, whatever the user has set
 nm -u "$w/libc.o" "$w/arch.o" "$w/dl.o" | awk '$1=="U"{print $2}' | sort -u >"$w/u"; nm --defined-only "$w/libc.o" "$w/arch.o" "$w/dl.o" | awk 'NF==3{print $3}' | sort -u >"$w/d"

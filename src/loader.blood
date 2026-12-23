@@ -892,6 +892,15 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     0
 }
+/// The names whose oldest version had other arguments or another structure, by their manual pages and headers: conditions that held a
+/// pointer, timers with a number for a name, sets of processors without a length. build/older.py has the same list for the linker.
+@overflow(wrap) fn old_form(name: u64, version: u64) -> bool needs { Raw } {
+    let c = Raw.ld8(name)
+    if c == 0x74 { return compare_text(name, Raw.at("timer_\0"), 6) == 0 && same_words(version, Raw.at("GLIBC_2.2.5\0")) }
+    if c != 0x70 && c != 0x73 { return false }
+    if compare_text(name, Raw.at("pthread_cond_\0"), 13) == 0 { return same_words(version, Raw.at("GLIBC_2.2.5\0")) }
+    same_words(version, Raw.at("GLIBC_2.3.3\0")) && c_strstr(name, Raw.at("affinity\0")) != 0
+}
 @inline(always) @overflow(wrap) fn symbol_fits(m: u64, s: u64, i: u64, name: u64, version: u64) -> bool needs { Raw } {
     if Raw.ld16(s + 6) == 0 { return false }
     let info = Raw.ld8(s + 4)
@@ -904,8 +913,8 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     if table == 0 { return true }
     let v = version_number(m, i)
     if version == 0 { return (v & 0x8000) == 0 }
-    // this library has each name once: an old version leads to the same function
-    if has(m, MS_SELF) { return true }
+    // an old version leads to the same function, unless the old one was called otherwise
+    if has(m, MS_SELF) { return !old_form(name, version) }
     let n = (v & 0x7fff).to_u64()
     if n < 2 { return true }
     let t = if n < Raw.ld64(m + M_VERSIONS_N) { Raw.ld64(Raw.ld64(m + M_VERSIONS) + n * 8) } else { 0 }

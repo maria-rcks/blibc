@@ -17,8 +17,9 @@ for l in open(sys.argv[1]):
 names = {n[0]: [x for x in n[1:] if x in have] for n in nodes}
 for v in sorted(known, key=lambda s: [int(x) for x in s.split('_')[1].split('.')]):
     count += len(names.get(v, []))
-    print(v, '{', *(['  global: ' + '; '.join(names[v]) + ';'] if names.get(v) else []), *(['  local: *;'] if not last else []), '}' + (f' {last}' if last else '') + ';', sep='\n')
+    print(v, '{', *(['  global: ' + '; '.join(names[v]) + ';'] if names.get(v) else []), '}' + (f' {last}' if last else '') + ';', sep='\n')
     last = v
 # a mark for programs with packed relocations, which src/loader.blood reads: a version without names
-print('GLIBC_ABI_DT_RELR { };')
+# everything else is private. That stands here because the linker applies it to the older versions of the version it stands in
+print('GLIBC_ABI_DT_RELR { local: *; };')
 print(f'{count} names with a version', file=sys.stderr)

@@ -103,7 +103,7 @@ Steps 1 to 4 below are built: `src/loader.blood` and `src/dl.blood`. The rest is
 
 Counted from the symbol tables of the programs and libraries of 632 packages of Debian 13 that use glibc and don't belong to it, among them bash, git, perl, python3, node, gcc, clang, systemd, PostgreSQL and ffmpeg:
 
-- **They import 1,529 names of glibc.** blibc has 1,495 of them, and 630 packages find every name they ask for. What is missing is `_Float128` mathematics and two Bessel functions of `long double`, for Fortran's library, and `logf128` for LLVM's.
+- **They import 1,529 names of glibc.** blibc has all of them. The last 34 were `_Float128` mathematics and two Bessel functions of `long double`, for Fortran's library.
 - **None of them uses a private name.** What is marked `GLIBC_PRIVATE` is imported by glibc's own files only: `libm`, `libresolv`, `libnss_*`, `libnsl`, the modules of `iconv`, `getent` and the like. They all come with glibc and are replaced with it, so its inner structures (`_rtld_global` and its relatives) need no imitation.
 - **They look at versions.** A program names the file and the version of what it wants, up to `GLIBC_2.41`, the newest of Debian 13.
 - **They ask for eight files:** `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`, `libutil.so.1`, `libresolv.so.2` and `libanl.so.1`, and for `/lib64/ld-linux-x86-64.so.2`.
@@ -112,7 +112,7 @@ Counted from the symbol tables of the programs and libraries of 632 packages of 
 
 The loader, `libc`, `libm` and the small libraries are one file, `libc.so.6`. The other eight names are links to it. When the loader starts, the C library is already there: a program that needs nothing else is ready after its own relocations, without a search, a second file or a second set of tables. glibc opens a cache and a library and makes 12 memory calls for `/bin/true`. It also means that loader and library can't be of different versions, and that no private interface between them exists. The price is that a program without mathematics maps it too, untouched.
 
-- **Versions.** Every name gets the version it has in glibc, from a list made from the symbol tables of Debian's `libc6`. Where a name has an old version as well, both lead to the same function, if that does what the old one did. The names whose old form was different are listed. A program that needs one of those is refused, with the name.
+- **Versions.** Every name gets the version it has in glibc, from a list made from the symbol tables of Debian's `libc6`. Where a name has an old version as well, both lead to the same function, if that does what the old one did. The old forms of `timer_*`, `pthread_cond_*` and the calls for sets of processors took other arguments or another structure. A program that needs one of those is refused, with the name.
 - **A name the library lacks** stops a program before `main`, as with glibc. So does a version it doesn't know.
 - **Its own names are bound inside.** A program's `malloc` replaces ours for everybody, through `Raw.pub_malloc`, and nothing else of the library can be taken over by accident.
 
