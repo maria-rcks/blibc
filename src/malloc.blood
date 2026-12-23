@@ -752,12 +752,13 @@ priv const REGION_MAX: u64 = 1024
     if (at & (SLAB - 1)) == 0 { return free_odd(at) }
     let s = words(at & (0 - SLAB))
     let key = secret() * 3
-    if Raw.ld64(s + S_MAGIC) != key ^ s { return bad_pointer() }
+    // whatever is wrong is found again and named in `free_odd`: a jump there needs no stack here
+    if Raw.ld64(s + S_MAGIC) != key ^ s { return free_odd(at) }
     // whether it is the start of a block: a multiple of the size, times its inverse, leaves less than the inverse
     let inverse = Raw.ld32(s + S_INVERSE)
     if (at - s - HEAD).to_u32() * inverse >= inverse { return free_odd(at) }
     // a freed block says so in its second word, which `malloc` clears
-    if Raw.ld64(at + 8) == key ^ at { return broken() }
+    if Raw.ld64(at + 8) == key ^ at { return free_odd(at) }
     Raw.st64(at + 8, key ^ at)
     keep(at, Raw.ld32(s + S_CLASS).to_u64())
 }
@@ -768,13 +769,14 @@ priv const REGION_MAX: u64 = 1024
     Raw.st64(tp + T_STACKS + top.to_u64() + 8, p)
     Raw.st16(tp + T_TOP + c * 2, top + 8)
 }
-/// Null, a big block, and what was handed out from the middle of a block for its alignment.
+/// Null, a big block, a pointer that is no block, a second `free`, and what was handed out from the middle of a block for its alignment.
 @inline(never) @overflow(wrap) fn free_odd(at: u64) needs { Raw } {
     if at == 0 { return }
     let s = head_of(at)
     if (at & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { return bad_pointer() }
     let size = Raw.ld32(s + S_SIZE).to_u64()
     if size == 0 { return big_free(s) }
+    if at >= s + HEAD && (at - s - HEAD) % size == 0 && Raw.ld64(at + 8) == mark(at) { return broken() }
     if (Raw.ld32(s + S_FLAGS) & 1) == 0 || at < s + HEAD { return bad_pointer() }
     let p = s + HEAD + (at - s - HEAD) / size * size
     if Raw.ld64(p + 8) == mark(p) { return broken() }
