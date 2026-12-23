@@ -165,14 +165,6 @@ namespace libc;
 
 // --- the rest: the double function, rounded
 
-@export("blc_exp10f") pub fn c_exp10f(x: f32) -> f32 needs { Raw } { to_float(c_exp10(x.to_f64())) }
-@export("blc_expm1f") pub fn c_expm1f(x: f32) -> f32 needs { Raw } { to_float(c_expm1(x.to_f64())) }
-@export("blc_exp2m1f") pub fn c_exp2m1f(x: f32) -> f32 needs { Raw } { to_float(c_exp2m1(x.to_f64())) }
-@export("blc_exp10m1f") pub fn c_exp10m1f(x: f32) -> f32 needs { Raw } { to_float(c_exp10m1(x.to_f64())) }
-@export("blc_log10f") pub fn c_log10f(x: f32) -> f32 needs { Raw } { to_float(c_log10(x.to_f64())) }
-@export("blc_log1pf") pub fn c_log1pf(x: f32) -> f32 needs { Raw } { to_float(c_log1p(x.to_f64())) }
-@export("blc_log2p1f") pub fn c_log2p1f(x: f32) -> f32 needs { Raw } { to_float(c_log2p1(x.to_f64())) }
-@export("blc_log10p1f") pub fn c_log10p1f(x: f32) -> f32 needs { Raw } { to_float(c_log10p1(x.to_f64())) }
 @export("blc_asinf") pub fn c_asinf(x: f32) -> f32 needs { Raw } { to_float(c_asin(x.to_f64())) }
 @export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { to_float(c_acos(x.to_f64())) }
 @export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { to_float(c_atan(x.to_f64())) }
@@ -182,12 +174,6 @@ namespace libc;
 @export("blc_asinpif") pub fn c_asinpif(x: f32) -> f32 needs { Raw } { to_float(c_asinpi(x.to_f64())) }
 @export("blc_acospif") pub fn c_acospif(x: f32) -> f32 needs { Raw } { to_float(c_acospi(x.to_f64())) }
 @export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { to_float(c_atanpi(x.to_f64())) }
-@export("blc_sinhf") pub fn c_sinhf(x: f32) -> f32 needs { Raw } { to_float(c_sinh(x.to_f64())) }
-@export("blc_coshf") pub fn c_coshf(x: f32) -> f32 needs { Raw } { to_float(c_cosh(x.to_f64())) }
-@export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } { to_float(c_tanh(x.to_f64())) }
-@export("blc_asinhf") pub fn c_asinhf(x: f32) -> f32 needs { Raw } { to_float(c_asinh(x.to_f64())) }
-@export("blc_acoshf") pub fn c_acoshf(x: f32) -> f32 needs { Raw } { to_float(c_acosh(x.to_f64())) }
-@export("blc_atanhf") pub fn c_atanhf(x: f32) -> f32 needs { Raw } { to_float(c_atanh(x.to_f64())) }
 @export("blc_erff") pub fn c_erff(x: f32) -> f32 needs { Raw } { to_float(c_erf(x.to_f64())) }
 @export("blc_erfcf") pub fn c_erfcf(x: f32) -> f32 needs { Raw } { to_float(c_erfc(x.to_f64())) }
 @export("blc_tgammaf") pub fn c_tgammaf(x: f32) -> f32 needs { Raw } { to_float(c_tgamma(x.to_f64())) }

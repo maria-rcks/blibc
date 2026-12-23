@@ -1,0 +1,152 @@
+/// Functions of a float that need no more than a double's arithmetic and a table: about 2^-33 of error before the one rounding,
+/// so that nearly every answer is the nearest float. The polynomials are our own (build/floatdata.py), the ways are the usual
+/// ones: a power or logarithm from a table and a short polynomial, arcs by half angles.
+namespace libc;
+
+@inline(always) @overflow(wrap) fn fd(t: u64, i: u64) -> f64 needs { Raw } { real(Raw.ld64(t + i * 8)) }
+
+/// 2^(z / 32) as s and p: s * (1 + p), with s from the table. `down` gives the same for -z.
+@inline(always) @overflow(wrap) fn power_parts(z: f64) -> (f64, f64) needs { Raw } {
+    let kd = z + real(0x4338000000000000)
+    let ki = bits(kd)
+    let r = z - (kd - real(0x4338000000000000))
+    let s = real(Raw.ld64(Raw.m_exp_tab() + (ki & 31) * 64 + 8) + (ki << 47))
+    let c = Raw.f_powm1()
+    (s, r * ((fd(c, 0) + r * fd(c, 1)) + (r * r) * (fd(c, 2) + r * fd(c, 3))))
+}
+/// 2^(z / 32) - 1, also where nearly all of it cancels.
+@inline(always) fn power_less_one(z: f64) -> f64 needs { Raw } { let (s, p) = power_parts(z); (s - 1.0) + s * p }
+priv const PER_E: f64 = 46.16624130844683      // 32 / ln 2
+priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
+/// The natural logarithm of a positive normal double.
+@inline(always) @overflow(wrap) fn ln_of(z: f64) -> f64 needs { Raw } {
+    let ix = bits(z)
+    let tmp = ix - 0x3fe5e00000000000
+    let t = Raw.f_ln() + ((tmp >> 46) & 63) * 16
+    let k = ((tmp.to_i64()) >> 52).to_f64()
+    let r = real(ix - (tmp & 0xfff0000000000000)) * fd(t, 0) - 1.0
+    let c = Raw.f_ln_poly()
+    let r2 = r * r
+    (k * LN2 + fd(t, 1)) + (r + r2 * ((fd(c, 0) + r * fd(c, 1)) + r2 * (fd(c, 2) + r * fd(c, 3) + r2 * fd(c, 4))))
+}
+
+@export("blc_expm1f") pub fn c_expm1f(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a < 0x32800000 { return tiny32(x) }
+    if a >= 0x42b00000 {
+        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if x > 88.72283172607422 { return too_big32(false) }
+        if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
+    }
+    power_less_one(x.to_f64() * PER_E).to_f32()
+}
+@export("blc_exp2m1f") pub fn c_exp2m1f(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x42c00000 {
+        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if x >= 128.0 { return too_big32(false) }
+        if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
+    }
+    if a < 0x32800000 { return judged_small(x, x.to_f64() * LN2) }
+    power_less_one(x.to_f64() * 32.0).to_f32()
+}
+@export("blc_exp10m1f") pub fn c_exp10m1f(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x42180000 {
+        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { -1.0 } else { x + x } }
+        if x > 38.53184127807617 { return too_big32(false) }
+        if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
+    }
+    if a < 0x32800000 { return judged_small(x, x.to_f64() * LN10) }
+    power_less_one(x.to_f64() * PER_TEN).to_f32()
+}
+/// A product rounded once, with the error and flag of an underflow where it is that small.
+@inline(always) fn judged_small(x: f32, v: f64) -> f32 needs { Raw } { let r = v.to_f32(); if size32(r) < 0x00800000 && x != 0.0 { set_errno(ERANGE); underflow() }; r }
+@export("blc_exp10f") pub fn c_exp10f(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x42180000 {
+        if a >= 0x7f800000 { return if bits32(x) == 0xff800000 { 0.0 } else { x + x } }
+        if x > 38.53184127807617 { return too_big32(false) }
+        if x < -45.15450668334961 { return too_small32(false) }
+    }
+    let (s, p) = power_parts(x.to_f64() * PER_TEN)
+    let r = (s + s * p).to_f32()
+    if size32(r) < 0x00800000 { set_errno(ERANGE) }
+    r
+}
+@export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a < 0x39000000 { return tiny32(x) }
+    if a >= 0x41100000 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
+    let m = power_less_one(x.to_f64() * (2.0 * PER_E))
+    (m / (m + 2.0)).to_f32()
+}
+@export("blc_sinhf") pub fn c_sinhf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a < 0x39000000 { return tiny32(x) }
+    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x + x } else { too_big32(x < 0.0) } }
+    let z = x.to_f64() * PER_E
+    let (s, p) = power_parts(z)
+    let (t, q) = power_parts(0.0 - z)
+    (0.5 * ((s - t) + (s * p - t * q))).to_f32()
+}
+@export("blc_coshf") pub fn c_coshf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x * x } else { too_big32(false) } }
+    let z = x.to_f64() * PER_E
+    let (s, p) = power_parts(z)
+    let (t, q) = power_parts(0.0 - z)
+    (0.5 * ((s + t) + (s * p + t * q))).to_f32()
+}
+@export("blc_log10f") pub fn c_log10f(x: f32) -> f32 needs { Raw } {
+    let (fine, ix, end) = log_start(x)
+    if !fine { return end }
+    // with ix as if it were normal, a small one's exponent is below what a float has: the double takes it from x
+    (ln_of(x.to_f64()) * PER_LN10).to_f32()
+}
+/// The logarithm of 1 + x, for x over -1 and finite.
+@inline(always) fn ln_next(x: f64) -> f64 needs { Raw } { if sized(x) < 0.0001220703125 { x - x * x * (0.5 - x * 0.3333333333333333) } else { ln_of(1.0 + x) } }
+@inline(always) fn log1p_ends(x: f32) -> f32 needs { Raw } { if x == -1.0 { pole(true).to_f32() } else if x < -1.0 { no_answer(x.to_f64()).to_f32() } else { x + x } }
+@export("blc_log1pf") pub fn c_log1pf(x: f32) -> f32 needs { Raw } {
+    if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
+    if size32(x) < 0x33000000 { return tiny32(x) }
+    ln_next(x.to_f64()).to_f32()
+}
+@export("blc_log2p1f") pub fn c_log2p1f(x: f32) -> f32 needs { Raw } {
+    if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
+    (ln_next(x.to_f64()) * PER_LN2).to_f32()
+}
+@export("blc_log10p1f") pub fn c_log10p1f(x: f32) -> f32 needs { Raw } {
+    if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
+    judged_small(x, ln_next(x.to_f64()) * PER_LN10)
+}
+@export("blc_acoshf") pub fn c_acoshf(x: f32) -> f32 needs { Raw } {
+    if !(x >= 1.0) { return no_answer(x.to_f64()).to_f32() }
+    if size32(x) >= 0x7f800000 { return x + x }
+    let z = x.to_f64()
+    ln_of(z + std.f64.sqrt(z * z - 1.0)).to_f32()
+}
+@export("blc_asinhf") pub fn c_asinhf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x7f800000 { return x + x }
+    let z = real32(a).to_f64()
+    if a < 0x3c800000 {
+        if a < 0x39000000 { return tiny32(x) }
+        let w = z * z
+        let v = x.to_f64()
+        return (v - v * w * (0.16666666666666666 - w * (0.075 - w * 0.044642857142857144))).to_f32()
+    }
+    let r = ln_of(z + std.f64.sqrt(z * z + 1.0)).to_f32()
+    if x < 0.0 { 0.0 - r } else { r }
+}
+@export("blc_atanhf") pub fn c_atanhf(x: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    if a >= 0x3f800000 { return if a == 0x3f800000 { pole(x < 0.0).to_f32() } else { no_answer(x.to_f64()).to_f32() } }
+    let z = x.to_f64()
+    if a < 0x3c800000 {
+        if a < 0x39000000 { return tiny32(x) }
+        let w = z * z
+        return (z + z * w * (0.3333333333333333 + w * (0.2 + w * 0.14285714285714285))).to_f32()
+    }
+    (0.5 * ln_of((1.0 + z) / (1.0 - z))).to_f32()
+}
