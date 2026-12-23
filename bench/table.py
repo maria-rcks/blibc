@@ -114,7 +114,7 @@ if mode == '--readme':
 if mode == '--page':
     print("""# Every row
 
-What `bench/run.sh` measured and `bench/table.py --page` printed, for the commit below. All values are costs, so less is better: nanoseconds a call for strings, numbers, threads and heap (heap: all threads together), microseconds a run for start and programs, or as the row says. `x` is the best opponent's cost divided by ours. A row is won when `x` is over 1.05, lost when it is under 0.95, and level between them. `strings, avx2` hides AVX-512 from every library, `strings, plain` hides AVX2 as well. LLVM's libc is linked in front of glibc, which gives it what it lacks.
+What `bench/run.sh` measured and `bench/table.py --page` printed, for the commit below. All values are costs, so less is better: nanoseconds a call for strings, numbers, threads and heap (heap: all threads together), microseconds a run for start and programs, or as the row says. `x` is the best opponent's cost divided by ours. A row is won when `x` is over 1.05, lost when it is under 0.95, and level between them. In `strings, avx2` the processor seems to have no AVX-512, and in `strings, plain` no AVX2 either: `bench/hide.c` answers for it, the same to every library. What each of them used then is below, by the instructions that ran. LLVM's libc is linked in front of glibc, which gives it what it lacks.
 
 To repeat it on a machine of your own: `build/build.sh && bench/opponents.sh DIR && bench/build.sh DIR && bench/run.sh DIR`, then `bench/table.py` with the file it names.
 """)
