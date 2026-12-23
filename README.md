@@ -11,6 +11,11 @@ Today it is above all a static library for x86-64, for programs compiled with gl
 
 ## How much faster
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
+  <img src="docs/numbers-light.svg" alt="Start a small program: blibc 45 µs, glibc 305, musl 53. Read a 17 digit number: 23 ns, 87, LLVM 49. Print text and a number: 43 ns, 72, LLVM 71. Search with a regular expression: 34 µs, 65, musl 318. SQLite with 60,000 rows: 156 ms, 203, musl 261. Lua with 400,000 tables: 240 ms, 215, musl 243. Heap with 16 busy threads: 374 ms, 625, mimalloc 313." width="760">
+</picture>
+
 <!-- numbers: bench/table.py --readme -->
 | | blibc | glibc | musl | best other | against the best other |
 |---|--:|--:|--:|--:|--:|
