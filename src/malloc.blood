@@ -427,8 +427,8 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 }
 
 @export("blc_realloc") @overflow(wrap) pub fn c_realloc(p: u64, n: u64) -> u64 needs { Raw } {
-    if p == 0 { return Raw.pub_malloc(n) }
-    if n == 0 { Raw.pub_free(p); return 0 }
+    if p == 0 { return c_malloc(n) }
+    if n == 0 { c_free(p); return 0 }
     let have = c_malloc_usable_size(p)
     if n <= have && (have <= 128 || n > have / 2) { return p }
     let s = head_of(p)
@@ -457,10 +457,10 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
             }
         }
     }
-    let q = Raw.pub_malloc(n)
+    let q = c_malloc(n)
     if q == 0 { return 0 }
     let _ = copy(q, p, if n < have { n } else { have })
-    Raw.pub_free(p)
+    c_free(p)
     q
 }
 

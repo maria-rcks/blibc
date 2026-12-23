@@ -196,18 +196,8 @@ namespace libc;
 @export("blc_ffs") pub fn c_ffs(v: u32) -> i32 needs { Raw } { if v == 0 { 0 } else { std.u32.trailing_zeros(v).to_i32() + 1 } }
 @export("blc_ffsl") pub fn c_ffsl(v: u64) -> i32 needs { Raw } { if v == 0 { 0 } else { std.u64.trailing_zeros(v).to_i32() + 1 } }
 
-// --- random numbers: POSIX's rand48 family's constants, stepped once and mixed
+// --- random numbers from the kernel
 
-@export("blc_srand") pub fn c_srand(seed: u32) needs { Raw } { Raw.st64(Raw.g() + G_RAND, seed.to_u64() + 1) }
-@export("blc_rand") @overflow(wrap) pub fn c_rand() -> i32 needs { Raw } {
-    let p = Raw.g() + G_RAND
-    let s = Raw.ld64(p)
-    let v = (if s == 0 { 2 } else { s }) + 0x9e3779b97f4a7c15
-    Raw.st64(p, v)
-    v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9
-    v = (v ^ (v >> 27)) * 0x94d049bb133111eb
-    ((v ^ (v >> 31)) >> 33).to_i32()
-}
 @export("blc_getentropy") pub fn c_getentropy(p: u64, n: u64) -> i32 needs { Raw } {
     if n > 256 { set_errno(5); return -1 }
     let r = ret(Raw.sys3(318, p, n, 0))

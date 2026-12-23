@@ -1,0 +1,317 @@
+/// Message queues, timers, and reading and writing in the background.
+namespace libc;
+
+/// A name for the kernel: it wants it without the slash that C wants.
+@overflow(wrap) fn queue_name(s: u64) -> u64 needs { Raw } { if Raw.ld8(s) == 0x2f { s + 1 } else { 0 } }
+@export("blc_mq_open4") pub fn c_mq_open(name: u64, flags: u64, mode: u64, attr: u64) -> i32 needs { Raw } { let n = queue_name(name); if n == 0 { set_errno(EINVAL); return -1 }; ret32(Raw.sys4(240, n, flags, mode, if (flags & 0x40) != 0 { attr } else { 0 })) }
+@export("blc_mq_unlink") pub fn c_mq_unlink(name: u64) -> i32 needs { Raw } {
+    let n = queue_name(name)
+    if n == 0 { set_errno(EINVAL); return -1 }
+    let r = Raw.sys1(241, n)
+    ret32(if r == -1 { -13 } else { r })
+}
+@export("blc_mq_close") pub fn c_mq_close(q: u64) -> i32 needs { Raw } { ret32(Raw.sys1(3, q)) }
+@export("blc_mq_timedsend") pub fn c_mq_timedsend(q: u64, p: u64, n: u64, pri: u64, t: u64) -> i32 needs { Raw } { ret32(cancellable(242, q, p, n, pri, t, 0)) }
+@export("blc_mq_send") pub fn c_mq_send(q: u64, p: u64, n: u64, pri: u64) -> i32 needs { Raw } { ret32(cancellable(242, q, p, n, pri, 0, 0)) }
+@export("blc_mq_timedreceive") pub fn c_mq_timedreceive(q: u64, p: u64, n: u64, pri: u64, t: u64) -> i64 needs { Raw } { ret(cancellable(243, q, p, n, pri, t, 0)) }
+@export("blc_mq_receive") pub fn c_mq_receive(q: u64, p: u64, n: u64, pri: u64) -> i64 needs { Raw } { ret(cancellable(243, q, p, n, pri, 0, 0)) }
+@export("blc_mq_setattr") pub fn c_mq_setattr(q: u64, new: u64, old: u64) -> i32 needs { Raw } { ret32(Raw.sys3(245, q, new, old)) }
+@export("blc_mq_getattr") pub fn c_mq_getattr(q: u64, out: u64) -> i32 needs { Raw } { ret32(Raw.sys3(245, q, 0, out)) }
+
+// struct sigevent: value, signal at 8, how at 12 (0 signal, 1 nothing, 2 a thread), function at 16, attributes at 24
+
+/// Starts a thread that will only wait and call: detached, with every signal blocked.
+@overflow(wrap) fn helper(f: u64, arg: u64, attr: u64) -> i32 needs { Raw } {
+    let a: [u8; 56] = [0u8; 56]
+    let p = Raw.addr(mut a)
+    let _ = c_attr_init(p)
+    if attr != 0 { let _ = copy(p, attr, 56) }
+    let _ = c_attr_setdetachstate(p, 1)
+    let m: [u8; 16] = [255u8; 16]
+    let mp = Raw.addr(mut m)
+    let _ = Raw.sys4(14, 2, mp, mp + 8, 8)
+    let r = c_pthread_create(0, p, f, arg)
+    let _ = Raw.sys4(14, 2, mp + 8, 0, 8)
+    r
+}
+/// What a notice in its own thread needs: function, value, and for timers the number and the gate.
+@export("blc_notice_thread") @overflow(wrap) pub fn c_notice_thread(w: u64) -> u64 needs { Raw } {
+    let f = Raw.ld64(w)
+    let v = Raw.ld64(w + 8)
+    c_free(w)
+    let m: [u8; 8] = [0u8; 8]
+    let _ = Raw.sys4(14, 2, Raw.addr(mut m), 0, 8)
+    let _ = Raw.call1(f, v)
+    0
+}
+@overflow(wrap) fn notice(f: u64, v: u64, attr: u64) needs { Raw } { let w = c_malloc(16); if w == 0 { return }; Raw.st64(w, f); Raw.st64(w + 8, v); if helper(Raw.notice_thread(), w, attr) != 0 { c_free(w) } }
+
+// a queue's notice comes through a socket that the kernel writes 32 bytes to
+@export("blc_queue_thread") @overflow(wrap) pub fn c_queue_thread(w: u64) -> u64 needs { Raw } {
+    let fd = Raw.ld64(w + 16)
+    let b: [u8; 32] = [0u8; 32]
+    let p = Raw.addr(mut b)
+    let n = Raw.sys6(45, fd, p, 32, 0x100, 0, 0)
+    let _ = Raw.sys1(3, fd)
+    // the last byte says whether a message came or the notice was taken back
+    let came = n == 32 && Raw.ld8(p + 31) == 1
+    if came { return c_notice_thread(w) }
+    c_free(w)
+    0
+}
+@export("blc_mq_notify") @overflow(wrap) pub fn c_mq_notify(q: u64, ev: u64) -> i32 needs { Raw } {
+    if ev == 0 || Raw.ld32(ev + 12) != 2 { return ret32(Raw.sys2(244, q, ev)) }
+    let s = Raw.sys3(41, 16, 0x80003, 0)
+    if ret(s) < 0 { return -1 }
+    let w = c_malloc(24)
+    let k = c_calloc(1, 32)
+    if w == 0 || k == 0 { c_free(w); c_free(k); let _ = Raw.sys1(3, s.to_u64()); set_errno(ENOMEM); return -1 }
+    Raw.st64(w, Raw.ld64(ev + 16))
+    Raw.st64(w + 8, Raw.ld64(ev))
+    Raw.st64(w + 16, s.to_u64())
+    let e: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut e)
+    Raw.st64(p, k)
+    Raw.st32(p + 8, s.to_u32())
+    Raw.st32(p + 12, 2)
+    let r = Raw.sys2(244, q, p)
+    c_free(k)
+    if r < 0 || helper(Raw.queue_thread(), w, Raw.ld64(ev + 24)) != 0 { let _ = Raw.sys1(3, s.to_u64()); c_free(w); return ret32(if r < 0 { r } else { -11 }) }
+    0
+}
+
+// timer_t is the kernel's number, or for a timer with a thread our block's address with the top bit
+// set: function, value, attributes, the kernel's number at 24, state at 32
+priv const BLOCK: u64 = 0x8000000000000000
+@inline(always) @overflow(wrap) fn timer_number(t: u64) -> u64 needs { Raw } { if (t & BLOCK) != 0 { Raw.ld64((t << 1) + 24) } else { t } }
+@export("blc_timer_thread") @overflow(wrap) pub fn c_timer_thread(w: u64) -> u64 needs { Raw } {
+    // the parent makes the timer once it knows this thread's number
+    Raw.ast32(w + 36, tid())
+    wake(w + 36, 1, 0)
+    let m: [u8; 136] = [0u8; 136]
+    let p = Raw.addr(mut m)
+    // signal 32 is blocked in here, and waited for: it can't be taken for a cancellation
+    Raw.st64(p, 0x80000000)
+    loop {
+        let r = Raw.sys4(128, p, p + 8, 0, 8)
+        if Raw.ald32(w + 32) != 0 { break }
+        if r == 32 && Raw.ld32(p + 16) == 0xfffffffe { notice(Raw.ld64(w), Raw.ld64(w + 8), Raw.ld64(w + 16)) }
+    }
+    c_free(w)
+    0
+}
+@export("blc_timer_create") @overflow(wrap) pub fn c_timer_create(id: i32, ev: u64, out: u64) -> i32 needs { Raw } {
+    let k: [u8; 72] = [0u8; 72]
+    let p = Raw.addr(mut k)
+    let clk = id.to_i64().to_u64()
+    if ev == 0 || Raw.ld32(ev + 12) != 2 {
+        if ret(Raw.sys3(222, clk, ev, p + 64)) < 0 { return -1 }
+        Raw.st64(out, Raw.ld32(p + 64).to_u64())
+        return 0
+    }
+    let w = c_calloc(1, 48)
+    if w == 0 { set_errno(EAGAIN); return -1 }
+    Raw.st64(w, Raw.ld64(ev + 16))
+    Raw.st64(w + 8, Raw.ld64(ev))
+    Raw.st64(w + 16, Raw.ld64(ev + 24))
+    if helper(Raw.timer_thread(), w, 0) != 0 { c_free(w); set_errno(EAGAIN); return -1 }
+    while Raw.ald32(w + 36) == 0 { let _ = wait_on(w + 36, 0, 0, 1, 0) }
+    Raw.st32(p + 8, 32)
+    Raw.st32(p + 12, 4)
+    Raw.st32(p + 16, Raw.ld32(w + 36))
+    let r = Raw.sys3(222, clk, p, p + 64)
+    if r < 0 { Raw.ast32(w + 32, 1); let _ = Raw.sys3(234, Raw.sys0(39).to_u64(), Raw.ld32(w + 36).to_u64(), 32); return ret32(r) }
+    Raw.st64(w + 24, Raw.ld32(p + 64).to_u64())
+    Raw.st64(out, (w >> 1) | BLOCK)
+    0
+}
+@export("blc_timer_delete") @overflow(wrap) pub fn c_timer_delete(t: u64) -> i32 needs { Raw } {
+    let r = Raw.sys1(226, timer_number(t))
+    if (t & BLOCK) != 0 { let w = t << 1; let n = Raw.ld32(w + 36).to_u64(); Raw.ast32(w + 32, 1); let _ = Raw.sys3(234, Raw.sys0(39).to_u64(), n, 32) }
+    ret32(r)
+}
+@export("blc_timer_settime") pub fn c_timer_settime(t: u64, flags: u64, new: u64, old: u64) -> i32 needs { Raw } { ret32(Raw.sys4(223, timer_number(t), flags, new, old)) }
+@export("blc_timer_gettime") pub fn c_timer_gettime(t: u64, out: u64) -> i32 needs { Raw } { ret32(Raw.sys2(224, timer_number(t), out)) }
+@export("blc_timer_getoverrun") pub fn c_timer_getoverrun(t: u64) -> i32 needs { Raw } { ret32(Raw.sys1(225, timer_number(t))) }
+
+// --- asynchronous I/O. struct aiocb: descriptor, what (lio_listio), priority, address at 16, length at
+// 24, sigevent at 32; then ours: next at 96, error at 112, result at 120; the offset at 128
+//
+// One worker for each descriptor that has something to do takes its requests in order.
+
+priv const Q_LOCK: u64 = 5120 - 64     // in the library's block: the lock, a count of finished requests, workers
+priv const Q_DONE: u64 = 5120 - 60
+priv const Q_WORK: u64 = 5120 - 56
+// a worker's block: next worker, descriptor, first request, last request
+@overflow(wrap) fn aio_finish(c: u64, r: i64) needs { Raw } {
+    let g = Raw.g()
+    Raw.st64(c + 120, (if r < 0 { -1 } else { r }).to_u64())
+    let how = Raw.ld32(c + 44)
+    let sig = Raw.ld32(c + 40)
+    let val = Raw.ld64(c + 32)
+    let f = Raw.ld64(c + 48)
+    let attr = Raw.ld64(c + 56)
+    let list = Raw.ld64(c + 104)
+    // from here on the program may take the block back
+    Raw.ast32(c + 112, (0 - (if r < 0 { r } else { 0 })).to_u32())
+    let _ = Raw.add32(g + Q_DONE, 1)
+    wake(g + Q_DONE, 0x7fffffff, 0)
+    tell(how, sig, val, f, attr)
+    if list != 0 && Raw.add32(list, 0xffffffff) == 1 { tell(Raw.ld32(list + 20), Raw.ld32(list + 16), Raw.ld64(list + 8), Raw.ld64(list + 24), Raw.ld64(list + 32)); c_free(list) }
+}
+@overflow(wrap) fn tell(how: u32, sig: u32, val: u64, f: u64, attr: u64) needs { Raw } {
+    if how == 2 { notice(f, val, attr) } else if how == 0 && sig != 0 {
+        let i: [u8; 128] = [0u8; 128]
+        let p = Raw.addr(mut i)
+        Raw.st32(p, sig)
+        Raw.st32(p + 8, 0xfffffffc)
+        Raw.st32(p + 16, Raw.sys0(39).to_u32())
+        Raw.st32(p + 20, Raw.sys0(102).to_u32())
+        Raw.st64(p + 24, val)
+        let _ = Raw.sys3(129, Raw.sys0(39).to_u64(), sig.to_u64(), p)
+    }
+}
+@export("blc_aio_thread") @overflow(wrap) pub fn c_aio_thread(w: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    let fd = Raw.ld64(w + 8)
+    loop {
+        lock(g + Q_LOCK)
+        let c = Raw.ld64(w + 16)
+        if c == 0 {
+            // nothing left: the worker goes
+            let p = g + Q_WORK
+            while Raw.ld64(p) != w { p = Raw.ld64(p) }
+            Raw.st64(p, Raw.ld64(w))
+            unlock(g + Q_LOCK)
+            c_free(w)
+            return 0
+        }
+        Raw.st64(w + 16, Raw.ld64(c + 96))
+        Raw.st64(c + 96, 1)
+        unlock(g + Q_LOCK)
+        let what = Raw.ld32(c + 4)
+        let p = Raw.ld64(c + 16)
+        let n = Raw.ld64(c + 24)
+        let off = Raw.ld64(c + 128)
+        let r: i64 = 0
+        if what == 0x101 { r = Raw.sys1(74, fd) } else if what == 0x102 { r = Raw.sys1(75, fd) }
+        else if (what & 1) == 0 { r = Raw.sys4(17, fd, p, n, off); if r == -29 { r = Raw.sys3(0, fd, p, n) } }
+        else {
+            let fl = Raw.sys3(72, fd, 3, 0)
+            r = if fl > 0 && (fl & 0x400) != 0 { Raw.sys3(1, fd, p, n) } else { Raw.sys4(18, fd, p, n, off) }
+            if r == -29 { r = Raw.sys3(1, fd, p, n) }
+        }
+        aio_finish(c, r)
+    }
+}
+@overflow(wrap) fn aio_start(c: u64, what: u32, list: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    let fd = Raw.ld32(c).to_i32().to_i64().to_u64()
+    // a bad descriptor is found out later, and `aio_error` tells of it
+    if what < 2 && (Raw.ld32(c + 8) > 20 || Raw.ld64(c + 128).to_i64() < 0) { set_errno(EINVAL); return -1 }
+    // the first helper makes locks count, before one of them is taken here
+    first_time()
+    Raw.st32(c + 4, what)
+    Raw.st64(c + 96, 0)
+    Raw.st64(c + 104, list)
+    Raw.ast32(c + 112, 115)
+    lock(g + Q_LOCK)
+    let w = Raw.ld64(g + Q_WORK)
+    while w != 0 && Raw.ld64(w + 8) != fd { w = Raw.ld64(w) }
+    let new = w == 0
+    if new {
+        w = c_calloc(1, 32)
+        if w == 0 { unlock(g + Q_LOCK); set_errno(EAGAIN); return -1 }
+        Raw.st64(w + 8, fd)
+        Raw.st64(w, Raw.ld64(g + Q_WORK))
+        Raw.st64(g + Q_WORK, w)
+    }
+    if Raw.ld64(w + 16) == 0 { Raw.st64(w + 16, c) } else { Raw.st64(Raw.ld64(w + 24) + 96, c) }
+    Raw.st64(w + 24, c)
+    let bad = new && helper(Raw.aio_thread(), w, 0) != 0
+    if bad { Raw.st64(g + Q_WORK, Raw.ld64(w)) }
+    unlock(g + Q_LOCK)
+    if bad { c_free(w); Raw.ast32(c + 112, 11); set_errno(EAGAIN); return -1 }
+    0
+}
+@export("blc_aio_read") pub fn c_aio_read(c: u64) -> i32 needs { Raw } { aio_start(c, 0, 0) }
+@export("blc_aio_write") pub fn c_aio_write(c: u64) -> i32 needs { Raw } { aio_start(c, 1, 0) }
+@export("blc_aio_fsync") pub fn c_aio_fsync(op: i32, c: u64) -> i32 needs { Raw } {
+    if op != 0x101000 && op != 0x1000 { set_errno(EINVAL); return -1 }
+    let fl = Raw.sys3(72, Raw.ld32(c).to_i32().to_i64().to_u64(), 3, 0)
+    if fl < 0 || (fl & 3) == 0 { set_errno(EBADF); return -1 }
+    aio_start(c, if op == 0x1000 { 0x102 } else { 0x101 }, 0)
+}
+@export("blc_aio_error") @overflow(wrap) pub fn c_aio_error(c: u64) -> i32 needs { Raw } { Raw.ald32(c + 112).to_i32() }
+@export("blc_aio_return") @overflow(wrap) pub fn c_aio_return(c: u64) -> i64 needs { Raw } { Raw.ld64(c + 120).to_i64() }
+@export("blc_aio_suspend") @overflow(wrap) pub fn c_aio_suspend(list: u64, n: i32, time: u64) -> i32 needs { Raw } {
+    if n < 0 { set_errno(EINVAL); return -1 }
+    c_pthread_testcancel()
+    let b: [u8; 16] = [0u8; 16]
+    let t = Raw.addr(mut b)
+    if time != 0 { let _ = clock(1, t); let ns = Raw.ld64(t + 8) + Raw.ld64(time + 8); Raw.st64(t, Raw.ld64(t) + Raw.ld64(time) + ns / 1000000000); Raw.st64(t + 8, ns % 1000000000) }
+    let g = Raw.g()
+    loop {
+        let seen = Raw.ald32(g + Q_DONE)
+        let any = false
+        for i in 0..n.to_u64() { let c = Raw.ld64(list + i * 8); if c != 0 { any = true; if Raw.ald32(c + 112) != 115 { return 0 } } }
+        if !any { return 0 }
+        let r = cancellable(202, g + Q_DONE, wait_op(0, 1), seen.to_u64(), if time == 0 { 0 } else { t }, 0, 0xffffffff)
+        if r == -110 { set_errno(EAGAIN); return -1 }
+        if r == -4 { set_errno(EINTR); return -1 }
+    }
+}
+@export("blc_aio_cancel") @overflow(wrap) pub fn c_aio_cancel(fd: u32, c: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    if Raw.sys3(72, fd.to_u64(), 3, 0) < 0 || (c != 0 && Raw.ld32(c) != fd) { set_errno(if c != 0 && Raw.sys3(72, fd.to_u64(), 3, 0) >= 0 { EINVAL } else { EBADF }); return -1 }
+    let gone: u64 = 0
+    let busy = c != 0 && Raw.ald32(c + 112) == 115
+    let any = busy
+    lock(g + Q_LOCK)
+    let w = Raw.ld64(g + Q_WORK)
+    while w != 0 && Raw.ld64(w + 8) != fd.to_u64() { w = Raw.ld64(w) }
+    if w != 0 {
+        if c == 0 { any = true; busy = true; gone = Raw.ld64(w + 16); Raw.st64(w + 16, 0) } else {
+            let p: u64 = 0
+            let x = Raw.ld64(w + 16)
+            while x != 0 && x != c { p = x; x = Raw.ld64(x + 96) }
+            if x != 0 {
+                if p == 0 { Raw.st64(w + 16, Raw.ld64(x + 96)) } else { Raw.st64(p + 96, Raw.ld64(x + 96)); if Raw.ld64(w + 24) == x { Raw.st64(w + 24, p) } }
+                Raw.st64(x + 96, 0)
+                gone = x
+                busy = false
+            }
+        }
+    }
+    unlock(g + Q_LOCK)
+    let first = gone
+    while gone != 0 { let n = Raw.ld64(gone + 96); aio_finish(gone, -125); gone = n }
+    // 0 cancelled, 1 one is under way, 2 all were done
+    if first != 0 && !(c == 0 && false) { if busy && c == 0 { 1 } else { 0 } } else if any && busy { 1 } else { 2 }
+}
+@export("blc_lio_listio") @overflow(wrap) pub fn c_lio_listio(mode: i32, list: u64, n: i32, ev: u64) -> i32 needs { Raw } {
+    if (mode != 0 && mode != 1) || n < 0 { set_errno(EINVAL); return -1 }
+    let count: u32 = 0
+    for i in 0..n.to_u64() { let c = Raw.ld64(list + i * 8); if c != 0 && Raw.ld32(c + 4) != 2 { count += 1 } }
+    // counts down to the notice for all of them; ours is one more, until all have started
+    let l: u64 = 0
+    if mode == 1 && ev != 0 && Raw.ld32(ev + 12) != 1 { l = c_calloc(1, 48); if l == 0 { set_errno(EAGAIN); return -1 }; Raw.st32(l, count + 1); let _ = copy(l + 8, ev, 32) }
+    let bad = false
+    for i in 0..n.to_u64() {
+        let c = Raw.ld64(list + i * 8)
+        if c == 0 || Raw.ld32(c + 4) == 2 { continue }
+        let what = Raw.ld32(c + 4)
+        if what > 1 { set_errno(EINVAL) }
+        if what > 1 || aio_start(c, what, l) < 0 { bad = true; Raw.st64(c + 120, std.u64.MAX); Raw.ast32(c + 112, errno().to_u32()); if l != 0 { let _ = Raw.add32(l, 0xffffffff) } }
+    }
+    if l != 0 && Raw.add32(l, 0xffffffff) == 1 { tell(Raw.ld32(l + 20), Raw.ld32(l + 16), Raw.ld64(l + 8), Raw.ld64(l + 24), Raw.ld64(l + 32)); c_free(l) }
+    if mode == 0 {
+        for i in 0..n.to_u64() {
+            let c = Raw.ld64(list + i * 8)
+            if c == 0 || Raw.ld32(c + 4) == 2 { continue }
+            while Raw.ald32(c + 112) == 115 { let b: [u8; 8] = [0u8; 8]; let p = Raw.addr(mut b); Raw.st64(p, c); if c_aio_suspend(p, 1, 0) < 0 { return -1 } }
+            if Raw.ald32(c + 112) != 0 { bad = true }
+        }
+    }
+    if bad { set_errno(5); -1 } else { 0 }
+}

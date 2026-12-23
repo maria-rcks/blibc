@@ -59,7 +59,12 @@ namespace libc;
 }
 @export("blc_sigsuspend") pub fn c_sigsuspend(m: u64) -> i32 needs { Raw } { ret32(cancellable(130, m, 8, 0, 0, 0, 0)) }
 @export("blc_sigpending") @overflow(wrap) pub fn c_sigpending(m: u64) -> i32 needs { Raw } { let _ = fill(m, 0, 128); ret32(Raw.sys2(127, m, 8)) }
-@export("blc_sigtimedwait") pub fn c_sigtimedwait(m: u64, info: u64, time: u64) -> i32 needs { Raw } { ret32(cancellable(128, m, info, time, 8, 0, 0)) }
+@export("blc_sigtimedwait") @overflow(wrap) pub fn c_sigtimedwait(m: u64, info: u64, time: u64) -> i32 needs { Raw } {
+    let r = ret32(cancellable(128, m, info, time, 8, 0, 0))
+    // a signal from `raise` counts as one from `kill`
+    if r > 0 && info != 0 && Raw.ld32(info + 8) == 0xfffffffa { Raw.st32(info + 8, 0) }
+    r
+}
 @export("blc_sigwaitinfo") pub fn c_sigwaitinfo(m: u64, info: u64) -> i32 needs { Raw } { c_sigtimedwait(m, info, 0) }
 @export("blc_sigwait") @overflow(wrap) pub fn c_sigwait(m: u64, sig: u64) -> i32 needs { Raw } {
     let r = cancellable(128, m, 0, 0, 8, 0, 0)

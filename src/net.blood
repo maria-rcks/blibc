@@ -222,7 +222,7 @@ namespace libc;
                 let d = p + 16
                 let index = Raw.ld32(d + 4)
                 if (turn == 0 && t == 16) || (turn == 1 && t == 20 && (Raw.ld8(d) == 2 || Raw.ld8(d) == 10)) {
-                    let x = c_calloc(1, 400)
+                    let x = Raw.pub_calloc(1, 400)
                     if x == 0 { bad = true; break }
                     Raw.st64(x + 8, x + 56)
                     if turn == 0 {
@@ -779,7 +779,7 @@ struct Dns { servers: u64, n: u64, ndots: u64, wait: u64, tries: u64, search: u6
         }
     }
     let size = o.n * np * 80 + 256
-    let mem = c_calloc(1, size)
+    let mem = Raw.pub_calloc(1, size)
     if mem == 0 { Raw.pub_free(work); return -10 }
     let real = mem + o.n * np * 80
     let _ = c_strlcpy(real, if Raw.ld8(o.name) != 0 { o.name } else if name != 0 { name } else { Raw.at("\0") }, 256)

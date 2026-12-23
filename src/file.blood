@@ -422,7 +422,7 @@ priv const BUF: u64 = 16384
 }
 @overflow(wrap) fn file_new(fd: i32, flags: i32) -> u64 needs { Raw } {
     ready()
-    let f = c_calloc(1, 256)
+    let f = Raw.pub_calloc(1, 256)
     if f == 0 { return 0 }
     let way = flags & 3
     file_init(f, fd.to_u32(), (if way == 0 { FM_READ } else if way == 1 { FM_WRITE } else { FM_READ | FM_WRITE }) | (if (flags & 0x400) != 0 { FM_APPEND } else { 0 }))
@@ -540,6 +540,20 @@ priv const BUF: u64 = 16384
     unlock(g + G_FILES_LOCK)
     r
 }
+/// Moves to another place in a stream that writes to memory; a gap is filled with zeros.
+@overflow(wrap) fn mem_seek(f: u64, off: i64, whence: i32) -> i64 needs { Raw } {
+    let _ = mem_sync(f)
+    let len = Raw.ld64(Raw.ld64(f + F_COOKIE) + 16)
+    let b = Raw.ld64(f + F_BUF)
+    let to = (if whence == 0 { 0 } else if whence == 1 { (Raw.ld64(f + F_WPTR) - b).to_i64() } else { len.to_i64() }) + off
+    if to < 0 { set_errno(EINVAL); return -1 }
+    let p = to.to_u64()
+    if b + p > Raw.ld64(f + F_BUF_END) && !mem_grow(f, p) { return -1 }
+    b = Raw.ld64(f + F_BUF)
+    if p > len { let _ = fill(b + len, 0, p - len) }
+    Raw.st64(f + F_WPTR, b + p)
+    to
+}
 /// At exit: what waits is written, and input that was read ahead is given back.
 @overflow(wrap) pub fn flush_all() needs { Raw } {
     if Raw.ld32(Raw.g() + G_STDIO_READY) == 0 { return }
@@ -564,6 +578,7 @@ priv const BUF: u64 = 16384
 @export("blc_fseeko") @overflow(wrap) pub fn c_fseeko(f: u64, off: i64, whence: i32) -> i32 needs { Raw } {
     if whence < 0 || whence > 2 { set_errno(EINVAL); return -1 }
     hold(f)
+    if (mode_of(f) & (FM_MEM | FM_WRITE)) == (FM_MEM | FM_WRITE) { let r = mem_seek(f, off, whence); release(f); return if r < 0 { -1 } else { 0 } }
     let bad = flush(f) < 0
     let o = off
     if whence == 1 && (mode_of(f) & FM_READING) != 0 { o -= (Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)).to_i64() }
@@ -623,12 +638,14 @@ priv const BUF: u64 = 16384
 // --- a stream that writes to memory the program receives
 
 @export("blc_open_memstream") @overflow(wrap) pub fn c_open_memstream(at: u64, size: u64) -> u64 needs { Raw } {
-    let t = Raw.pub_malloc(16)
+    let t = Raw.pub_malloc(24)
     let b = Raw.pub_malloc(128)
     let f = if t == 0 || b == 0 { 0 } else { file_new(-1, 1) }
     if f == 0 { Raw.pub_free(t); Raw.pub_free(b); return 0 }
     Raw.st64(t, at)
     Raw.st64(t + 8, size)
+    // how far it was ever written, for programs that go back
+    Raw.st64(t + 16, 0)
     Raw.st64(f + F_COOKIE, t)
     Raw.st64(f + F_BUF, b)
     Raw.st64(f + F_BUF_END, b + 127)
@@ -641,7 +658,7 @@ priv const BUF: u64 = 16384
     let t = Raw.ld64(f + F_COOKIE)
     let b = Raw.ld64(f + F_BUF)
     let p = Raw.ld64(f + F_WPTR)
-    Raw.st8(p, 0)
+    if p - b >= Raw.ld64(t + 16) { Raw.st64(t + 16, p - b); Raw.st8(p, 0) }
     Raw.st64(Raw.ld64(t), b)
     Raw.st64(Raw.ld64(t + 8), p - b)
     0

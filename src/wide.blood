@@ -436,13 +436,13 @@ pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = clas
     let want = if Raw.ld8(name) == 0 { locale_wanted(0) } else { name }
     let n = locale_number(want)
     if n < 0 { set_errno(ENOENT); return 0 }
-    let l = if base != 0 { base } else { c_calloc(1, 32) }
+    let l = if base != 0 { base } else { Raw.pub_calloc(1, 32) }
     if l == 0 { return 0 }
     if (mask & 1) != 0 { Raw.st32(l, if n > 0 { 1 } else { 0 }) }
     l
 }
 @export("blc_duplocale") pub fn c_duplocale(l: u64) -> u64 needs { Raw } {
-    let p = c_calloc(1, 32)
+    let p = Raw.pub_calloc(1, 32)
     if p == 0 { return 0 }
     Raw.st32(p, if l == std.u64.MAX { Raw.ld32(Raw.g() + G_UTF8) } else { Raw.ld32(l) })
     p

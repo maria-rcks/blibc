@@ -241,7 +241,7 @@ priv const A_CPUS_SIZE: u64 = 48
 priv const STACK_MIN: u64 = 16384
 
 /// Before the second thread: the first joins the ring, and locks count from here on.
-@overflow(wrap) fn first_time() needs { Raw } {
+@overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) != 0 { return }
     let tp = Raw.tp()

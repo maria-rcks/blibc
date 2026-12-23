@@ -102,8 +102,7 @@ __isoc23_strtoumax __isoc23_strtoul
 atoll atol
 llabs labs
 ffsll ffsl
-random rand
-srandom srand
+srand srandom
 __secure_getenv secure_getenv
 __strerror_r strerror_r
 __fork fork
@@ -183,3 +182,12 @@ __res_init res_init
 __res_query res_query
 __res_mkquery res_mkquery
 cfgetispeed cfgetospeed
+mq_open mq_open4
+aio_read64 aio_read
+aio_write64 aio_write
+aio_fsync64 aio_fsync
+aio_error64 aio_error
+aio_return64 aio_return
+aio_suspend64 aio_suspend
+aio_cancel64 aio_cancel
+lio_listio64 lio_listio

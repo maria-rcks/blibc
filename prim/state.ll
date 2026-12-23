@@ -79,6 +79,22 @@ define i64 @blp_error_count() alwaysinline nounwind { ret i64 ptrtoint (ptr @err
 define i64 @blp_net_room() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_net_room to i64) }
 @in6addr_any = weak constant [16 x i8] zeroinitializer, align 4
 @in6addr_loopback = weak constant [16 x i8] c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\01", align 4
+declare i64 @blc_notice_thread(i64)
+define i64 @blp_notice_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_notice_thread to i64) }
+declare i64 @blc_queue_thread(i64)
+define i64 @blp_queue_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_queue_thread to i64) }
+declare i64 @blc_timer_thread(i64)
+define i64 @blp_timer_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_timer_thread to i64) }
+declare i64 @blc_aio_thread(i64)
+define i64 @blp_aio_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_aio_thread to i64) }
+declare i64 @blc_mem_read(i64, i64, i64)
+define i64 @blp_mem_read() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_mem_read to i64) }
+declare i64 @blc_mem_write(i64, i64, i64)
+define i64 @blp_mem_write() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_mem_write to i64) }
+declare i32 @blc_mem_seek(i64, i64, i32)
+define i64 @blp_mem_seek() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_mem_seek to i64) }
+declare i32 @blc_mem_close(i64)
+define i64 @blp_mem_close() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_mem_close to i64) }
 declare void @blc_once_undo(i64)
 define i64 @blp_once_undo() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_once_undo to i64) }
 define i64 @blp_on_ids() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_ids to i64) }

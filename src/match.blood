@@ -353,7 +353,7 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
     Raw.st32(g + 24, flags.to_u32())
     let o = Globs { g: g, flags: flags, err: err, fail: 0 }
     if (flags & GL_BRACE) == 0 || !glob_braces(mut o, p) { glob_one(mut o, p) }
-    if (flags & GL_DOOFFS) != 0 && Raw.ld64(g + 8) == 0 { Raw.st64(g + 8, c_calloc(Raw.ld64(g + 16) + 1, 8)) }
+    if (flags & GL_DOOFFS) != 0 && Raw.ld64(g + 8) == 0 { Raw.st64(g + 8, Raw.pub_calloc(Raw.ld64(g + 16) + 1, 8)) }
     o.fail
 }
 @export("blc_globfree") @overflow(wrap) pub fn c_globfree(g: u64) needs { Raw } {
