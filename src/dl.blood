@@ -16,6 +16,8 @@ namespace libc;
     Raw.st32(g + G_LOADER_LOCK + 4, n)
     if n == 0 { Raw.ast64(g + G_LOADER_OWNER, 0); give_lock(g + G_LOADER_LOCK) }
 }
+/// A copy in the library's own memory. strdup's belongs to the program, which may have a malloc of its own.
+@overflow(wrap) pub fn own_copy(s: u64) -> u64 needs { Raw } { let n = length(s) + 1; let p = c_malloc(n); if p != 0 { let _ = copy(p, s, n) }; p }
 /// Keeps words for dlerror, in this thread.
 @overflow(wrap) fn dl_wrong(a: u64, b: u64, c: u64, d: u64) needs { Raw } {
     let room: [u8; 2048] = [0u8; 2048]
@@ -23,7 +25,7 @@ namespace libc;
     for t in [a, b, c, d] { if t != 0 { let _ = c_strlcat(p, t, 2040) } }
     let at = Raw.tp() + T_DLERROR
     c_free(Raw.ld64(at))
-    Raw.st64(at, c_strdup(p))
+    Raw.st64(at, own_copy(p))
 }
 /// In a call of dlopen, an error ends that call and not the program.
 @overflow(wrap) pub fn dl_catches(a: u64, b: u64, c: u64, d: u64) needs { Raw } {
