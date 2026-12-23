@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is a first shared library, `out/lib/libc.so.6`, which is its own loader. Debian 13's `git` and `python3` run on it unchanged; its coreutils and `bash` don't start yet, because names are missing, and `dlopen` doesn't exist. Its protections are written and not yet checked. Use it only in a container. A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is a first shared library, `out/lib/libc.so.6`, which is its own loader. Debian 13's `git` and `python3` run on it unchanged; its coreutils and `bash` don't start yet, because names are missing, and `dlopen` doesn't exist. **The loader is new: its protections are written and not yet checked. Use it only in a container.** A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
 
 ## What works
 
