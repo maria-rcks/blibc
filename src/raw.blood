@@ -92,11 +92,16 @@ extern service Raw {
     fn ldv32_v3(p: u64) -> V32 = "blp_ldv32_v3"
     fn stv32_v3(p: u64, v: V32) = "blp_stv32_v3"
 
+    // first looks of functions that every processor has, after they asked v3()
+    fn eq32_if_v3(p: u64, c: u32) -> u32 = "blp_eq32_if_v3"
+    fn zero32_if_v3(p: u64) -> u32 = "blp_zero32_if_v3"
+    fn eqz32_if_v3(p: u64, c: u32) -> u32 = "blp_eqz32_if_v3"
+    /// Which of the first `n` differ, up to 32.
+    fn ne32_if_v3(p: u64, q: u64, n: u64) -> u32 = "blp_ne32_if_v3"
+    fn nez32_if_v3(p: u64, q: u64) -> u32 = "blp_nez32_if_v3"
     // AVX-512: registers 16 to 31 only
     fn eq64_v4(p: u64, c: u32) -> u64 = "blp_eq64_v4"
     fn eqz64_v4(p: u64, c: u32) -> u64 = "blp_eqz64_v4"
-    /// 0 when all 32 are equal and not zero; the lowest bit set is the first place where they aren't.
-    fn nez32_v4(p: u64, q: u64) -> u64 = "blp_nez32_v4"
     /// Up to 32 bytes: the mask keeps the processor from the others, even across the end of a page.
     fn nem32_v4(p: u64, q: u64, n: u64) -> u64 = "blp_nem32_v4"
     fn ne32_v4(p: u64, q: u64) -> u64 = "blp_ne32_v4"

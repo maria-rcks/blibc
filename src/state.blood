@@ -146,6 +146,8 @@ pub const T_SIZE: u64 = 0x3900
 }
 /// Whether the processor is known to have AVX2 and its companions.
 @inline(always) pub fn v3() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V3) != 0 }
+/// The same, for where the way without a jump is the one for AVX2.
+@inline(always) pub fn v3_likely() -> bool needs { Raw } { let yes = v3(); if !yes { Raw.rarely() }; yes }
 
 @inline(always) @overflow(wrap) pub fn set_errno(e: i32) needs { Raw } { Raw.st32(Raw.tp() + T_ERRNO, e.to_u32()) }
 @inline(always) @overflow(wrap) pub fn errno() -> i32 needs { Raw } { Raw.ld32(Raw.tp() + T_ERRNO).to_i32() }
