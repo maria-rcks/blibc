@@ -444,7 +444,8 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
         let p = ph + i * 56
         let kind = Raw.ld32(p)
         let v = Raw.ld64(p + 16)
-        if kind == 2 && Raw.array(10) != 0 { bias = Raw.array(10) - v }
+        let b = moved_by(ph, p)
+        if b != 0 { bias = b }
         if kind == 1 { if v < low { low = v }; if v + Raw.ld64(p + 40) > high { high = v + Raw.ld64(p + 40) } }
         if kind == 0x6474e550 { table = v }
     }

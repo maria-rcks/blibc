@@ -37,6 +37,8 @@ pub const G_HANDLERS: u64 = 248     // u32: the handlers for signals 32 and 33 a
 pub const G_TZ: u64 = 256          // to 1024
 pub const G_ATEXIT: u64 = 1024     // 32 entries of 24 bytes: function, argument, library
 pub const G_STACKS: u64 = 1792      // 8 stacks of joined threads: thread block and mapping size
+// 1920 to 1960: functions that src/malloc.blood names M_REST to M_DTORS. The first 3072 bytes share a page
+// with the variables of prim/state.ll, and are what the smallest program touches
 pub const G_SCRATCH: u64 = 2816    // results of asctime, strerror and other single-buffer functions, to 3072
 pub const G_MALLOC: u64 = 4096     // to 5120
 // the loader's, from 5120 to 5376: src/loader.blood

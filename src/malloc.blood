@@ -54,12 +54,13 @@ priv const M_JAIL_IN: u64 = 4760
 priv const M_JAIL_OUT: u64 = 4768
 priv const M_JAIL_BYTES: u64 = 4776
 // The library calls these only through here, once there is a heap, a second thread or an object with a
-// destructor. A direct call would put all of malloc and the threads into every program, however small
-pub const M_REST: u64 = 4792       // blc_heap_rest
-pub const M_END: u64 = 4800        // blc_heap_end
-pub const M_QUIET: u64 = 4808      // blc_call_quietly
-pub const M_STOP: u64 = 4816       // blc_cancel_now
-pub const M_DTORS: u64 = 4824      // blc_run_dtors
+// destructor. A direct call would put all of malloc and the threads into every program, however small.
+// These words are on the block's first page, so that asking for them touches no other
+pub const M_REST: u64 = 1920       // blc_heap_rest
+pub const M_END: u64 = 1928        // blc_heap_end
+pub const M_QUIET: u64 = 1936      // blc_call_quietly
+pub const M_STOP: u64 = 1944       // blc_cancel_now
+pub const M_DTORS: u64 = 1952      // blc_run_dtors
 pub const M_JAIL_LOCK: u64 = 4784
 priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
@@ -220,7 +221,7 @@ priv const REGION_MAX: u64 = 1024
 /// Whether so much is free that it is worth a thought before the program waits.
 @inline(always) @overflow(wrap) pub fn heap_is_large() -> bool needs { Raw } {
     let g = Raw.g()
-    Raw.ld64(g + M_DIRTY) > 64 || Raw.ld64(Raw.tp() + T_BIG_BYTES) > 2097152 || Raw.ld64(g + M_BIG) > 4194304
+    Raw.ld64(g + M_REST) != 0 && (Raw.ld64(g + M_DIRTY) > 64 || Raw.ld64(Raw.tp() + T_BIG_BYTES) > 2097152 || Raw.ld64(g + M_BIG) > 4194304)
 }
 /// Gives back what has been free for half a second. `idle`: this thread has done nothing for as long, so
 /// what it keeps to itself goes too.

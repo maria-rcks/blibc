@@ -3,22 +3,27 @@
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"
 
-@blc_g = internal global [8192 x i8] zeroinitializer, align 64
-define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64) }
-
+; In this order, what the smallest program touches lies on two pages: these variables and the first half of
+; the block on one, and the first thread's block on the other. Each page costs a fault when a program starts.
+@blc_environ = internal global ptr null, align 4096
+@blc_progname = internal global ptr null, align 8
+@blc_progfull = internal global ptr null, align 8
+@blc_stdin = internal global [256 x i8] zeroinitializer, align 16
+@blc_stdout = internal global [256 x i8] zeroinitializer, align 16
+@blc_stderr = internal global [256 x i8] zeroinitializer, align 16
+@blc_g = internal global [8192 x i8] zeroinitializer, align 1024
 ; the first thread's block, when the program's thread-local variables are few
 @blc_first = internal global [14592 x i8] zeroinitializer, align 4096
+define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64) }
+
 define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }
 
-@blc_environ = internal global ptr null, align 8
 @environ = weak alias ptr, ptr @blc_environ
 @__environ = weak alias ptr, ptr @blc_environ
 @_environ = weak alias ptr, ptr @blc_environ
 define i64 @blp_environ() alwaysinline nounwind { ret i64 ptrtoint (ptr @environ to i64) }
 
 @blc_empty = internal constant [1 x i8] zeroinitializer
-@blc_progname = internal global ptr @blc_empty, align 8
-@blc_progfull = internal global ptr @blc_empty, align 8
 @__progname = weak alias ptr, ptr @blc_progname
 @program_invocation_short_name = weak alias ptr, ptr @blc_progname
 @__progname_full = weak alias ptr, ptr @blc_progfull
@@ -28,9 +33,6 @@ define i64 @blp_progfull() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_pr
 
 ; struct _IO_FILE is 216 bytes, and programs may name the three objects as well as the pointers.
 ; 256 bytes each: the last 40 are ours.
-@blc_stdin = internal global [256 x i8] zeroinitializer, align 16
-@blc_stdout = internal global [256 x i8] zeroinitializer, align 16
-@blc_stderr = internal global [256 x i8] zeroinitializer, align 16
 @_IO_2_1_stdin_ = weak alias [256 x i8], ptr @blc_stdin
 @_IO_2_1_stdout_ = weak alias [256 x i8], ptr @blc_stdout
 @_IO_2_1_stderr_ = weak alias [256 x i8], ptr @blc_stderr
@@ -138,12 +140,11 @@ define i64 @blp_optopt() alwaysinline nounwind { ret i64 ptrtoint (ptr @optopt t
 @__preinit_array_end = external hidden global [0 x ptr]
 @__rela_iplt_start = extern_weak hidden global [0 x ptr]
 @__rela_iplt_end = extern_weak hidden global [0 x ptr]
-; where a program that can move has its table for the linker; 0 in one that can't
-@_DYNAMIC = extern_weak hidden global [0 x ptr]
-declare extern_weak hidden void @_init()
-declare extern_weak hidden void @_fini()
+; the old kind of start and end: a crti.o may bring its own
+define weak hidden void @_init() nounwind { ret void }
+define weak hidden void @_fini() nounwind { ret void }
 define i64 @blp_array(i32 %which) alwaysinline nounwind {
-  switch i32 %which, label %none [ i32 0, label %a0 i32 1, label %a1 i32 2, label %a2 i32 3, label %a3 i32 4, label %a4 i32 5, label %a5 i32 6, label %a6 i32 7, label %a7 i32 8, label %a8 i32 9, label %a9 i32 10, label %a10 ]
+  switch i32 %which, label %none [ i32 0, label %a0 i32 1, label %a1 i32 2, label %a2 i32 3, label %a3 i32 4, label %a4 i32 5, label %a5 i32 6, label %a6 i32 7, label %a7 i32 8, label %a8 i32 9, label %a9 ]
 none:
   ret i64 0
 a0:
@@ -166,8 +167,6 @@ a8:
   ret i64 ptrtoint (ptr @_init to i64)
 a9:
   ret i64 ptrtoint (ptr @_fini to i64)
-a10:
-  ret i64 ptrtoint (ptr @_DYNAMIC to i64)
 }
 
 ; the class of a block of up to 1024 bytes, by its size in steps of 16

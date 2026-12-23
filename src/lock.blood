@@ -413,8 +413,8 @@ priv const C_LEAVING: u32 = 0x80000000
     set_errno(EAGAIN)
     0
 }
-// one semaphore opened twice must be one address: 64 of them, each with its file, address and users
-priv const SEMS: u64 = 5120        // in the library's block, to 7168
+// one semaphore opened twice must be one address: 56 of them, each with its file, address and users
+priv const SEMS: u64 = 5376        // in the library's block, after the loader's words, to 7168
 @overflow(wrap) fn sem_map(fd: u64) -> u64 needs { Raw } {
     let b: [u8; 144] = [0u8; 144]
     let st = Raw.addr(mut b)
@@ -423,7 +423,7 @@ priv const SEMS: u64 = 5120        // in the library's block, to 7168
     lock(g + G_THREADS_LOCK)
     let free: u64 = 0
     let out: u64 = 0
-    for i in 0..64 {
+    for i in 0..56 {
         let e = g + SEMS + i * 32
         if Raw.ld64(e + 16) == 0 { if free == 0 { free = e }; continue }
         if Raw.ld64(e) == Raw.ld64(st) && Raw.ld64(e + 8) == Raw.ld64(st + 8) { Raw.st64(e + 24, Raw.ld64(e + 24) + 1); out = Raw.ld64(e + 16) }
@@ -446,7 +446,7 @@ priv const SEMS: u64 = 5120        // in the library's block, to 7168
     let g = Raw.g()
     lock(g + G_THREADS_LOCK)
     let found = false
-    for i in 0..64 {
+    for i in 0..56 {
         let e = g + SEMS + i * 32
         if s != 0 && Raw.ld64(e + 16) == s {
             found = true

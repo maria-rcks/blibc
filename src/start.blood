@@ -84,9 +84,13 @@ priv const PT_RELRO: u32 = 0x6474e552
 /// The block's busy part, and small variables before it, share one page.
 pub const FIRST_ROOM: u64 = 14592
 
+/// How far a program was moved, if `ph` is the part of its file that holds the headers: they follow the 64
+/// bytes at the file's start.
+@inline(always) @overflow(wrap) pub fn moved_by(phdr: u64, ph: u64) -> u64 needs { Raw } { if Raw.ld32(ph) == 1 && Raw.ld64(ph + 8) == 0 { phdr - 64 - Raw.ld64(ph + 16) } else { 0 } }
+
 /// Some programs choose a function when they start: the linker leaves a list of who to ask.
-@overflow(wrap) fn choose_functions(bias: u64) needs { Raw } {
-    let d = Raw.array(10)
+@overflow(wrap) fn choose_functions(bias: u64, table: u64) needs { Raw } {
+    let d = table
     if d != 0 {
         // a program that can move keeps the list among its relocations
         let at: [u64; 4] = [0; 4]
@@ -190,14 +194,17 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     let bias: u64 = 0
     let fixed: u64 = 0
     let fixed_end: u64 = 0
+    let table: u64 = 0
     for pass in 0..2 {
         let i: u64 = 0
         while i < phnum {
             let ph = phdr + i * 56
             let kind = Raw.ld32(ph)
             // how far a program that can move was moved
-            if pass == 0 && kind == PT_DYNAMIC && Raw.array(10) != 0 { bias = Raw.array(10) - Raw.ld64(ph + 16) }
-            if pass == 1 && kind == PT_RELRO { fixed = Raw.ld64(ph + 16) + bias; fixed_end = fixed + Raw.ld64(ph + 40) }
+            if pass == 0 { let b = moved_by(phdr, ph); if b != 0 { bias = b } }
+            if pass == 1 && kind == PT_DYNAMIC { table = Raw.ld64(ph + 16) + bias }
+            // an empty one is only the linker's padding
+            if pass == 1 && kind == PT_RELRO && Raw.ld64(ph + 32) != 0 { fixed = Raw.ld64(ph + 16) + bias; fixed_end = fixed + Raw.ld64(ph + 40) }
             if pass == 1 && kind == PT_TLS {
                 Raw.st64(g + G_TLS_IMAGE, Raw.ld64(ph + 16) + bias)
                 Raw.st64(g + G_TLS_FILESZ, Raw.ld64(ph + 32))
@@ -208,7 +215,7 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
         }
     }
     first_thread(hwcap2, random)
-    choose_functions(bias)
+    choose_functions(bias, table)
     // what only the start had to write, no stray write can reach from here on
     fixed = fixed & (0 - page)
     fixed_end = fixed_end & (0 - page)
@@ -219,7 +226,7 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
         Raw.st64(Raw.g_progfull(), name)
         let slash = last_byte(name, 0x2f)
         Raw.st64(Raw.g_progname(), if slash == 0 { name } else { slash + 1 })
-    }
+    } else { Raw.st64(Raw.g_progfull(), Raw.at("\0")); Raw.st64(Raw.g_progname(), Raw.at("\0")) }
     if rtld_fini != 0 { let _ = c_atexit(rtld_fini) }
     run_array(Raw.array(0), Raw.array(1), n, argv, envp)
     if init != 0 { let _ = Raw.call3(init, n, argv, envp) } else {
