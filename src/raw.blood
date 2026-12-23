@@ -146,6 +146,8 @@ extern service Raw {
     fn v_error_count() -> u64 = "blp_error_count"
     fn net_room() -> u64 = "blp_net_room"
     fn toint(x: f64) -> i64 = "blp_toint"
+    fn n_powers() -> u64 = "blp_n_powers"
+    fn n_tens() -> u64 = "blp_n_tens"
     fn m_exp_poly() -> u64 = "blp_m_exp_poly"
     fn m_exp_tab() -> u64 = "blp_m_exp_tab"
     fn m_log_poly1() -> u64 = "blp_m_log_poly1"

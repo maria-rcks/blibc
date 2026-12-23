@@ -233,7 +233,9 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
     // the double's room is small enough to clear each time; the long double's comes from the heap
     if !long && x.e > -1075 {
         let b: [u8; 704] = [0u8; 704]
-        print_decimal(mut o, conv, flags, width, prec, dec_from(Raw.addr(mut b), 38, x.m, x.e), sp, sn)
+        let at = Raw.addr(mut b)
+        let (d, sure) = dec_quick(at, 38, x.m, x.e, conv | 32, if prec < 0 { 6 } else { prec })
+        print_decimal(mut o, conv, flags, width, prec, if sure { d } else { dec_from(at, 38, x.m, x.e) }, sp, sn)
     } else {
         let b = c_malloc(10000)
         if b == 0 { o.bad = true; return }

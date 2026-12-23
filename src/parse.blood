@@ -266,16 +266,113 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     sign | (m.to_u32() & 0x7fffff) | ((e + 150).to_u32() << 23)
 }
 
+// --- the short way: most numbers have few digits and a small exponent
+
+/// The digits of eight characters as a number, or a number too large if one of them isn't a digit.
+@inline(always) @overflow(wrap) fn eight_digits(v: u64) -> u64 {
+    let d = v - 0x3030303030303030
+    if ((v + 0x4646464646464646) | d) & 0x8080808080808080 != 0 { return std.u64.MAX }
+    // pairs, then fours, then all eight
+    d = d * 10 + (d >> 8);
+    (((d & 0x000000ff000000ff) * 0x000f424000000064) + (((d >> 16) & 0x000000ff000000ff) * 0x0000271000000001)) >> 32
+}
+/// Reads `[sign] digits [. digits] [e exponent]` with the exponent of a normal double. Answers the double's
+/// bits and the end; or an end of 0 for everything else, and when the nearest double can't be told.
+@overflow(wrap) fn quick_double(s: u64) -> (u64, u64) needs { Raw } {
+    let p = s
+    while is_space(Raw.ld8(p)) { p += 1 }
+    let c = Raw.ld8(p)
+    let sign: u64 = if c == 0x2d { 0x8000000000000000 } else { 0 }
+    if c == 0x2d || c == 0x2b { p += 1 }
+    let from = p
+    let w: u64 = 0
+    while is_digit(Raw.ld8(p)) { w = w * 10 + (Raw.ld8(p) - 0x30).to_u64(); p += 1 }
+    let many = p - from
+    let q: i64 = 0
+    if Raw.ld8(p) == 0x2e {
+        p += 1
+        let dot = p
+        while on_page(p, 8) { let v = eight_digits(Raw.ld64(p)); if v == std.u64.MAX { break }; w = w * 100000000 + v; p += 8 }
+        while is_digit(Raw.ld8(p)) { w = w * 10 + (Raw.ld8(p) - 0x30).to_u64(); p += 1 }
+        many += p - dot
+        q = 0 - (p - dot).to_i64()
+    } else if (Raw.ld8(p) | 32) == 0x78 { return (0, 0) }
+    if many == 0 { return (0, 0) }
+    if many > 19 {
+        // zeros in front don't count
+        let z = from
+        while Raw.ld8(z) == 0x30 || Raw.ld8(z) == 0x2e { if Raw.ld8(z) == 0x30 { many -= 1 }; z += 1 }
+        if many > 19 {
+            // the first 19 digits, and those with one more in the last place: if both have the same
+            // nearest double, so has everything between them
+            let k: u32 = 0
+            w = 0
+            while k < 19 { let d = Raw.ld8(z); z += 1; if d != 0x2e { w = w * 10 + (d - 0x30).to_u64(); k += 1 } }
+            let (x, end) = read_exp(p, 0x65)
+            q += (many - 19).to_i64() + x
+            if q < -342 || q > 308 { return (0, 0) }
+            let b = nearest_double(w, q)
+            return if b != std.u64.MAX && b == nearest_double(w + 1, q) { (b | sign, end) } else { (0, 0) }
+        }
+    }
+    let (x, end) = read_exp(p, 0x65)
+    if w == 0 { return (sign, end) }
+    q += x
+    if q < -342 || q > 308 { return (0, 0) }
+    if q >= -22 && q <= 22 && w <= 9007199254740992 {
+        // both are exact, so one operation rounds once (Clinger, 1990)
+        let f = w.to_i64().to_f64()
+        let t = std.f64.from_bits(Raw.ld64(Raw.n_tens() + (if q < 0 { 0 - q } else { q }).to_u64() * 8))
+        return ((if q < 0 { f / t } else { f * t }).to_bits() | sign, end)
+    }
+    let b = nearest_double(w, q)
+    if b == std.u64.MAX { (0, 0) } else { (b | sign, end) }
+}
+/// The double nearest to w * 10^q, by the first 128 bits of 5^q (Lemire, 2021). Answers u64.MAX when
+/// that isn't enough, and outside the normal numbers.
+@overflow(wrap) fn nearest_double(w0: u64, q: i64) -> u64 needs { Raw } {
+    let l = std.u64.leading_zeros(w0)
+    let w = w0 << l
+    let t = Raw.n_powers() + (q + 342).to_u64() * 16
+    let five = Raw.ld64(t)
+    let lo = w * five
+    let hi = std.u64.mul_hi(w, five)
+    if (hi & 0x1ff) == 0x1ff {
+        let more = std.u64.mul_hi(w, Raw.ld64(t + 8))
+        lo += more
+        if lo < more { hi += 1 }
+        if lo == std.u64.MAX && (q < -27 || q > 55) { return std.u64.MAX }
+    }
+    let up = hi >> 63
+    let m = hi >> (up + 9)
+    let e = ((217706 * q) >> 16) + 1086 + up.to_i64() - l.to_i64()
+    if e <= 0 || e >= 2046 { return std.u64.MAX }
+    // exactly between two doubles: to the even one
+    if lo <= 1 && q >= -4 && q <= 23 && (m & 3) == 1 && (m << (up + 9)) == hi { m -= 1 }
+    m = (m + (m & 1)) >> 1
+    if m >= 0x20000000000000 { m = 0x10000000000000; e += 1 };
+    (m & 0xfffffffffffff) | (e.to_u64() << 52)
+}
+
 @export("blc_strtod") @overflow(wrap) pub fn c_strtod(s: u64, end: u64) -> f64 needs { Raw } {
+    let (b, e) = quick_double(s)
+    if e != 0 { if end != 0 { Raw.st64(end, e) }; return std.f64.from_bits(b) }
+    slow_double(s, end)
+}
+@inline(never) @overflow(wrap) fn slow_double(s: u64, end: u64) -> f64 needs { Raw } {
     let r = read_float(s)
     if end != 0 { Raw.st64(end, r.end) }
     if r.kind == 3 { return 0.0 }
     std.f64.from_bits(double_bits(r))
 }
 @export("blc_strtof") @overflow(wrap) pub fn c_strtof(s: u64, end: u64) -> f32 needs { Raw } {
+    let (b, e) = quick_double(s)
+    // the double decides, unless it lies exactly between two floats or outside their normal numbers
+    let x = (b >> 52) & 0x7ff
+    if e != 0 && (b & 0x1fffffff) != 0x10000000 && (x == 0 || (x > 897 && x < 1150)) { if end != 0 { Raw.st64(end, e) }; return std.f64.from_bits(b).to_f32() }
     let r = read_float(s)
     if end != 0 { Raw.st64(end, r.end) }
-    if r.kind == 3 { return 0.0 }
+    if r.kind == 3 { return std.f32.from_bits(0) }
     std.f32.from_bits(float_bits(r))
 }
 @export("blc_atof") pub fn c_atof(s: u64) -> f64 needs { Raw } { c_strtod(s, 0) }
