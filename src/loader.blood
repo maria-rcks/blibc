@@ -41,7 +41,9 @@ priv const M_READ_END: u64 = 248
 priv const M_WRITE: u64 = 640       // the last segment something was written to
 priv const M_WRITE_END: u64 = 648
 priv const M_WANT: u64 = 256        // the entries of the dynamic section, by tag
-priv const M_SIZE: u64 = 656
+priv const M_NAMED: u64 = 656       // u32 each: the hashes of its own name and of the one it was asked for by
+priv const M_SIZE: u64 = 672
+priv const MS_CHOOSES: u64 = 64     // some of its relocations ask a function
 
 priv const MS_BOUND: u64 = 1
 priv const MS_STARTED: u64 = 2
@@ -210,8 +212,21 @@ priv const RESERVE: u64 = 1081344
 /// The words for an error number of opening a file.
 @inline(always) fn file_error(e: i64) -> u64 needs { Raw } { c_strerror((0 - e).to_i32()) }
 
+/// Memory for what stays as long as the program: zeros, in a row, from the library's own. So the first libraries need no malloc,
+/// which would touch a page for each size. When the row is full, malloc takes over.
+priv const ROW: u64 = 131072
+@overflow(wrap) fn keep_room(n: u64) -> u64 needs { Raw } {
+    let at = Raw.g() + G_ROW
+    let used = Raw.ld64(at)
+    let size = (n + 15) & 0xfffffffffffffff0
+    if n > ROW || used + size > ROW { return c_calloc(1, n) }
+    Raw.st64(at, used + size)
+    Raw.loader_row() + used
+}
+@overflow(wrap) fn keep_text(s: u64, n: u64) -> u64 needs { Raw } { let p = keep_room(n + 1); if p != 0 { let _ = copy(p, s, n); Raw.st8(p + n, 0) }; p }
+
 fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
-    let m = c_calloc(1, M_SIZE)
+    let m = keep_room(M_SIZE)
     if m == 0 { cannot_start(name, Raw.at(": cannot allocate memory\0"), 0, 0) }
     module_named(m, name, by)
     m
@@ -271,7 +286,12 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     if want(m, D_RELR) != 0 && !inside(m, want(m, D_RELR), want(m, D_RELRSZ)) { return bad }
     if want(m, D_INIT_ARRAY) != 0 && !inside(m, want(m, D_INIT_ARRAY), want(m, D_INIT_ARRAYSZ)) { return bad }
     if want(m, D_FINI_ARRAY) != 0 && !inside(m, want(m, D_FINI_ARRAY), want(m, D_FINI_ARRAYSZ)) { return bad }
-    if want(m, D_GNU_HASH) != 0 && !inside(m, want(m, D_GNU_HASH), 16) { return bad }
+    let t = want(m, D_GNU_HASH)
+    if t != 0 {
+        if !inside(m, t, 16) { return bad }
+        let words = Raw.ld32(t + 8).to_u64()
+        if Raw.ld32(t) == 0 || words == 0 || (words & (words - 1)) != 0 || !inside(m, t, 16 + words * 8 + Raw.ld32(t).to_u64() * 4) { return bad }
+    }
     if want(m, D_HASH) != 0 && !inside(m, want(m, D_HASH), 8) { return bad }
     if want(m, D_REL) != 0 || (want(m, D_JMPREL) != 0 && want(m, D_PLTREL) != 7) { return Raw.at("relocations of a kind this processor doesn't use\0") }
     if want(m, D_TEXTREL) != 0 || (want(m, D_FLAGS) & 4) != 0 { return Raw.at("its code would have to be changed in memory, which is refused\0") }
@@ -309,7 +329,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             r += Raw.ld32(r + 12).to_u64()
         }
         if pass == 0 {
-            let room = c_calloc(most + 1, 8)
+            let room = keep_room((most + 1) * 8)
             if room == 0 { return Raw.at("cannot allocate memory\0") }
             Raw.st64(m + M_VERSIONS, room)
             Raw.st64(m + M_VERSIONS_N, most + 1)
@@ -366,13 +386,14 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let n: u64 = 0
     m = program
     while m != 0 { n += 1; m = Raw.ld64(m + M_NEXT) }
-    let scope = c_malloc(n * 8)
+    let scope = keep_room(n * 8)
     if scope == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
     n = 0
     m = program
     while m != 0 { Raw.st64(scope + n * 8, m); set_state(m, MS_GLOBAL); n += 1; m = Raw.ld64(m + M_NEXT) }
     Raw.st64(g + G_SCOPE, scope)
     Raw.st64(g + G_SCOPE_COUNT, n)
+    make_filters()
     m = program
     while m != 0 { check_versions(m); m = Raw.ld64(m + M_NEXT) }
     fix_thread_variables()
@@ -407,20 +428,20 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 @overflow(wrap) fn is_ours(name: u64) -> bool needs { Raw } {
     let slash = last_byte(name, 0x2f)
     let short = if slash == 0 { name } else { slash + 1 }
-    let p = Raw.at("libc.so.6\0libm.so.6\0libpthread.so.0\0libdl.so.2\0librt.so.1\0libutil.so.1\0libresolv.so.2\0libanl.so.1\0ld-linux-x86-64.so.2\0\0")
-    while Raw.ld8(p) != 0 { if same_words(p, short) { return true }; p += length(p) + 1 }
-    false
+    let list = match gnu_hash(short) { 0x5fd7d493 => Raw.at("libc.so.6\0"), 0x772b6add => Raw.at("libm.so.6\0"), 0xd4c03fd2 => Raw.at("libpthread.so.0\0"), 0x338f251c => Raw.at("libdl.so.2\0"), 0x7be7bcb1 => Raw.at("librt.so.1\0"), 0x1b258f49 => Raw.at("libutil.so.1\0"), 0xa6dca967 => Raw.at("libresolv.so.2\0"), 0x06654566 => Raw.at("libanl.so.1\0"), 0xf0cd994c => Raw.at("ld-linux-x86-64.so.2\0"), _ => { return false } }
+    same_words(list, short)
 }
 /// A module that is there already under this name.
 @overflow(wrap) fn known_module(name: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     if is_ours(name) { let own = Raw.ld64(g + G_SELF); if !has(own, MS_GLOBAL) { module_joins(own); set_state(own, MS_GLOBAL) }; return own }
+    let h = gnu_hash(name)
     let m = Raw.ld64(g + G_MODULES)
     while m != 0 {
         if !has(m, MS_PROGRAM) {
-            if want(m, D_SONAME) != 0 && same_words(text_of(m, want(m, D_SONAME)), name) { return m }
-            let s = Raw.ld64(m + M_SHORT)
-            if (s != 0 && same_words(s, name)) || same_words(Raw.ld64(m + M_NAME), name) { return m }
+            if Raw.ld32(m + M_NAMED) == h && want(m, D_SONAME) != 0 && same_words(text_of(m, want(m, D_SONAME)), name) { return m }
+            if Raw.ld32(m + M_NAMED + 4) == h && same_words(Raw.ld64(m + M_SHORT), name) { return m }
+            if Raw.ld8(name) == 0x2f && same_words(Raw.ld64(m + M_NAME), name) { return m }
         }
         m = Raw.ld64(m + M_NEXT)
     }
@@ -431,7 +452,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let n: u64 = 0
     let p = Raw.ld64(m + M_LD)
     while Raw.ld64(p) != 0 { if Raw.ld64(p) == 1 { n += 1 }; p += 16 }
-    let deps = c_calloc(n + 1, 8)
+    let deps = keep_room((n + 1) * 8)
     if deps == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
     Raw.st64(m + M_DEPS, deps)
     p = Raw.ld64(m + M_LD)
@@ -453,8 +474,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 @overflow(wrap) fn load_library(name: u64, by: u64) -> (u64, i64, u64) needs { Raw } {
     let old = known_module(name)
     if old != 0 { return (old, 0, 0) }
-    let room: [u8; 4096] = [0u8; 4096]
-    let path = Raw.addr(mut room)
+    let path = Raw.loader_pages()
     let fd: i64 = -2
     if has_slash(name) {
         if expand(path, name, length(name), by) { fd = open_library(path) }
@@ -471,18 +491,19 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         if Raw.ld64(m + M_INO) == Raw.ld64(s + 8) && Raw.ld64(m + M_DEV) == Raw.ld64(s) && Raw.ld64(m + M_INO) != 0 { let _ = Raw.sys1(3, fd.to_u64()); return (m, 0, 0) }
         m = Raw.ld64(m + M_NEXT)
     }
-    m = new_module(c_strdup(path), by)
+    m = new_module(keep_text(path, length(path)), by)
     Raw.st64(m + M_DEV, Raw.ld64(s))
     Raw.st64(m + M_INO, Raw.ld64(s + 8))
-    Raw.st64(m + M_SHORT, c_strdup(name))
+    Raw.st64(m + M_SHORT, keep_text(name, length(name)))
     let wrong = if (Raw.ld32(s + 24) & 0xf000) != 0x8000 { Raw.at("not a file\0") } else { map_library(m, fd.to_u64(), Raw.ld64(s + 48)) }
     let _ = Raw.sys1(3, fd.to_u64())
     if wrong == 0 { wrong = read_dynamic(m) }
     if wrong != 0 {
         if Raw.ld64(m + M_LOW) != 0 { let _ = Raw.sys2(11, Raw.ld64(m + M_LOW), Raw.ld64(m + M_HIGH) - Raw.ld64(m + M_LOW)) }
-        c_free(m)
         return (0, 0, wrong)
     }
+    if want(m, D_SONAME) != 0 { Raw.st32(m + M_NAMED, gnu_hash(text_of(m, want(m, D_SONAME)))) }
+    Raw.st32(m + M_NAMED + 4, gnu_hash(name))
     module_joins(m)
     (m, 0, 0)
 }
@@ -491,8 +512,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 /// Each segment in its place, with its own rights. Answers 0, or what is wrong. Every number of the file is checked
 /// against the file's size first.
 @overflow(wrap) fn map_library(m: u64, fd: u64, size: u64) -> u64 needs { Raw } {
-    let room: [u8; 4096] = [0u8; 4096]
-    let h = Raw.addr(mut room)
+    let h = Raw.loader_pages() + 4096
     let got = Raw.sys4(17, fd, h, 4096, 0)
     if got < 64 { return Raw.at("file too short\0") }
     if Raw.ld32(h) != 0x464c457f { return Raw.at("invalid ELF header\0") }
@@ -506,6 +526,10 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let high: u64 = 0
     let align: u64 = 4096
     let last: u64 = 0
+    let first_whole = false
+    let first_at: u64 = 0
+    let first_rights: u64 = 0
+    let gap = false
     for i in 0..n {
         let p = h + ph + i * 56
         let kind = Raw.ld32(p)
@@ -522,21 +546,27 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             if a > align { align = a }
             if (a & (a - 1)) != 0 || a > 0x40000000 || ((v - Raw.ld64(p + 8)) & 4095) != 0 || v < last { return Raw.at("a segment is not aligned\0") }
             if (Raw.ld32(p + 4) & 3) == 3 { return Raw.at("a segment is writable and executable, which is refused\0") }
+            if low == std.u64.MAX { first_whole = file == mem; first_at = Raw.ld64(p + 8) & 0xfffffffffffff000; let f = Raw.ld32(p + 4); first_rights = (((f >> 2) & 1) | (f & 2) | ((f & 1) << 2)).to_u64() }
+            else if (v & 0xfffffffffffff000) > ((last + 4095) & 0xfffffffffffff000) { gap = true }
             last = v + mem
             if v < low { low = v }
             if last > high { high = last }
         }
     }
     if high == 0 { return Raw.at("object file has no loadable segments\0") }
+    let low_v = low
     low = low & 0xfffffffffffff000
     high = (high + 4095) & 0xfffffffffffff000
-    // room for all of it, wherever the kernel likes; what lies between the segments stays closed
-    let r = Raw.sys6(9, 0, high - low + (align - 4096), 0, 0x4022, std.u64.MAX, 0)
+    // room for all of it, wherever the kernel likes. When the segments leave no gap, the file itself is laid there, and its
+    // first segment is done; else the gaps stay closed
+    let whole = align == 4096 && first_whole && !gap
+    let r = if whole { Raw.sys6(9, 0, high - low, first_rights, 2, fd, first_at) } else { Raw.sys6(9, 0, high - low + (align - 4096), 0, 0x4022, std.u64.MAX, 0) }
     if r < 0 { return Raw.at("cannot map it: no room\0") }
     let at = (r.to_u64() + align - 1) & (0 - align)
     if at > r.to_u64() { let _ = Raw.sys2(11, r.to_u64(), at - r.to_u64()) }
     let end = r.to_u64() + high - low + (align - 4096)
     if end > at + high - low { let _ = Raw.sys2(11, at + high - low, end - (at + high - low)) }
+    let first_v = low_v
     let base = at - low
     Raw.st64(m + M_ADDR, base)
     Raw.st64(m + M_LOW, at)
@@ -552,7 +582,9 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             let rights = (((flags >> 2) & 1) | (flags & 2) | ((flags & 1) << 2)).to_u64()
             let from = v & 0xfffffffffffff000
             let to = (v + file + 4095) & 0xfffffffffffff000
-            if file != 0 && Raw.sys6(9, base + from, to - from, rights, 0x12, fd, Raw.ld64(p + 8) - (v - from)) < 0 { return Raw.at("cannot map it\0") }
+            // a small segment that is written gets its pages at once: nearly all of them are touched, and most twice
+            let at_once: u64 = if (rights & 2) != 0 && to - from <= 65536 { 0x8000 } else { 0 }
+            if file != 0 && !(whole && v == first_v) && Raw.sys6(9, base + from, to - from, rights, 0x12 | at_once, fd, Raw.ld64(p + 8) - (v - from)) < 0 { return Raw.at("cannot map it\0") }
             if mem > file {
                 if file != 0 && (rights & 2) != 0 && ((v + file) & 4095) != 0 { let _ = fill(base + v + file, 0, to - (v + file)) }
                 let start = if file == 0 { from } else { to }
@@ -611,7 +643,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     true
 }
 /// The folder a module lies in.
-@overflow(wrap) fn folder_of(m: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn folder_of(m: u64) -> u64 needs { Raw } {
     if m == 0 { return 0 }
     if Raw.ld64(m + M_FOLDER) != 0 { return Raw.ld64(m + M_FOLDER) }
     let room: [u8; 4096] = [0u8; 4096]
@@ -625,7 +657,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     let slash = last_byte(p, 0x2f)
     Raw.st8(if slash == p { p + 1 } else { slash }, 0)
-    let r = c_strdup(p)
+    let r = keep_text(p, length(p))
     Raw.st64(m + M_FOLDER, r)
     r
 }
@@ -688,7 +720,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 }
 /// The path /etc/ld.so.cache has for a name. Its form, seen from outside: 48 bytes with the count of entries at 20 and
 /// the size of the texts at 24; entries of 24 bytes with kind, name, path, and a word that is 0 for the plain form.
-@overflow(wrap) fn cached(name: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn cached(name: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     if Raw.ld64(g + G_CACHE) == 0 {
         Raw.st64(g + G_CACHE, 1)
@@ -726,20 +758,22 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 @overflow(wrap) fn load_preloads(program: u64, list: u64) needs { Raw } {
     if list != 0 { preload_list(program, list, length(list), Raw.ld32(Raw.g() + G_SECURE) != 0) }
     let fd = open_library(Raw.at("/etc/ld.so.preload\0"))
-    if fd < 0 { return }
+    if fd >= 0 { preload_file(program, fd.to_u64()) }
+}
+@inline(never) @overflow(wrap) fn preload_file(program: u64, fd: u64) needs { Raw } {
     let room: [u8; 4096] = [0u8; 4096]
     let p = Raw.addr(mut room)
-    let n = Raw.sys3(0, fd.to_u64(), p, 4095)
-    let _ = Raw.sys1(3, fd.to_u64())
+    let n = Raw.sys3(0, fd, p, 4095)
+    let _ = Raw.sys1(3, fd)
     if n > 0 { preload_list(program, p, n.to_u64(), false) }
 }
-@overflow(wrap) fn preload_list(program: u64, list: u64, n: u64, secure: bool) needs { Raw } {
+@inline(never) @overflow(wrap) fn preload_list(program: u64, list: u64, n: u64, secure: bool) needs { Raw } {
     let i: u64 = 0
     while i < n {
         let from = i
         while i < n && Raw.ld8(list + i) != 0x20 && Raw.ld8(list + i) != 0x3a && Raw.ld8(list + i) != 10 && Raw.ld8(list + i) != 9 { i += 1 }
         if i > from {
-            let name = c_strndup(list + from, i - from)
+            let name = keep_text(list + from, i - from)
             if secure && !has_slash(name) && !may_preload(name) { warn_preload(name, Raw.at("cannot open shared object file\0"), 0) }
             else if !secure || !has_slash(name) {
                 let (m, e, why) = load_library(name, program)
@@ -749,7 +783,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         i += 1
     }
 }
-@overflow(wrap) fn may_preload(name: u64) -> bool needs { Raw } {
+@inline(never) @overflow(wrap) fn may_preload(name: u64) -> bool needs { Raw } {
     let room: [u8; 4096] = [0u8; 4096]
     let fd = search_system(Raw.addr(mut room), name)
     if fd < 0 { return false }
@@ -759,7 +793,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let _ = Raw.sys1(3, fd.to_u64())
     r == 0 && (Raw.ld32(s + 24) & 0x800) != 0
 }
-@overflow(wrap) fn warn_preload(name: u64, why: u64, e: i64) needs { Raw } {
+@inline(never) @overflow(wrap) fn warn_preload(name: u64, why: u64, e: i64) needs { Raw } {
     let room: [u8; 2048] = [0u8; 2048]
     let p = Raw.addr(mut room)
     for t in [Raw.at("ERROR: ld.so: object '\0"), name, Raw.at("' from LD_PRELOAD cannot be preloaded (\0"), why, if e != 0 { file_error(e) } else { Raw.at("\0") }, Raw.at("): ignored.\n\0")] { let _ = c_strlcat(p, t, 2040) }
@@ -778,8 +812,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         let buckets = Raw.ld32(t).to_u64()
         let first = Raw.ld32(t + 4).to_u64()
         let words = Raw.ld32(t + 8).to_u64()
-        if buckets == 0 || words == 0 || !inside(m, t, 16 + words * 8 + buckets * 4) { return 0 }
-        let w = Raw.ld64(t + 16 + ((h >> 6).to_u64() % words) * 8)
+        let w = Raw.ld64(t + 16 + ((h >> 6).to_u64() & (words - 1)) * 8)
         let mask = (1u64 << (h & 63).to_u64()) | (1u64 << ((h >> (Raw.ld32(t + 12) & 31)) & 63).to_u64())
         if (w & mask) != mask { return 0 }
         let i = Raw.ld32(t + 16 + words * 8 + (h.to_u64() % buckets) * 4).to_u64()
@@ -836,6 +869,61 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     (0, 0)
 }
+/// The filters of all modules that everybody sees, side by side: where it is, how many words less one, the shift, the module.
+/// A name that isn't there costs one look at one word for each module.
+@overflow(wrap) fn make_filters() needs { Raw } {
+    let g = Raw.g()
+    let n = Raw.ld64(g + G_SCOPE_COUNT)
+    let scope = Raw.ld64(g + G_SCOPE)
+    let f = keep_room((n + 1) * 32)
+    if f == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
+    for i in 0..n {
+        let m = Raw.ld64(scope + i * 8)
+        let e = f + i * 32
+        let t = if Raw.ld64(m + M_LD) == 0 { 0 } else { want(m, D_GNU_HASH) }
+        Raw.st64(e, if t == 0 { 0 } else { t + 16 })
+        Raw.st64(e + 8, if t == 0 { 0 } else { Raw.ld32(t + 8).to_u64() - 1 })
+        Raw.st64(e + 16, if t == 0 { 0 } else { (Raw.ld32(t + 12) & 31).to_u64() })
+        Raw.st64(e + 24, m)
+    }
+    // it takes pages of its own, which a few libraries don't repay
+    if n > 12 && Raw.ld64(g + G_FOUND) == 0 { Raw.st64(g + G_FOUND, keep_room(FOUND_SIZE * 40)) }
+    Raw.ast64(g + G_FILTERS, f)
+}
+priv const FOUND_SIZE: u64 = 512
+/// The same as find_name for the names everybody sees. What was found is kept: many libraries ask for the same names, and
+/// modules only ever join at the end.
+@overflow(wrap) fn find_global(name: u64, version: u64, but: u64) -> (u64, u64) needs { Raw } {
+    let g = Raw.g()
+    let h = gnu_hash(name)
+    let kept = if but == 0 { Raw.ld64(g + G_FOUND) } else { 0 }
+    let k = kept + (h.to_u64() & (FOUND_SIZE - 1)) * 40
+    if kept != 0 && Raw.ld64(k) != 0 && Raw.ld32(k + 32) == h && same_words(Raw.ld64(k + 8), name) {
+        let v = Raw.ld64(k + 16)
+        if v == version || (v != 0 && version != 0 && same_words(v, version)) { return (Raw.ld64(k), Raw.ld64(k + 24)) }
+    }
+    let e = Raw.ld64(g + G_FILTERS)
+    let end = e + Raw.ld64(g + G_SCOPE_COUNT) * 32
+    let bit = 1u64 << (h & 63).to_u64()
+    let at = (h >> 6).to_u64()
+    while e < end {
+        let words = Raw.ld64(e)
+        if words != 0 {
+            let w = Raw.ld64(words + (at & Raw.ld64(e + 8)) * 8)
+            if (w & bit) == 0 || (w >> ((h.to_u64() >> Raw.ld64(e + 16)) & 63)) & 1 == 0 { e += 32; continue }
+        }
+        let m = Raw.ld64(e + 24)
+        if m != but && Raw.ld64(m + M_LD) != 0 {
+            let s = symbol_in(m, name, h, version)
+            if s != 0 {
+                if kept != 0 { Raw.st64(k + 8, name); Raw.st64(k + 16, version); Raw.st64(k + 24, m); Raw.st32(k + 32, h); Raw.st64(k, s) }
+                return (s, m)
+            }
+        }
+        e += 32
+    }
+    (0, 0)
+}
 /// Every version a module needs must exist in the library it names.
 @overflow(wrap) fn check_versions(m: u64) needs { Raw } {
     let r = want(m, D_VERNEED)
@@ -846,7 +934,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         let a = r + Raw.ld32(r + 8).to_u64()
         for _ in 0..Raw.ld16(r + 2) {
             let v = text_of(m, Raw.ld32(a + 8).to_u64())
-            if d != 0 && (Raw.ld16(a + 4) & 2) == 0 && want(d, D_VERDEF) != 0 && !defines_version(d, v) {
+            if d != 0 && (Raw.ld16(a + 4) & 2) == 0 && want(d, D_VERDEF) != 0 && !defines_version(d, v, Raw.ld32(a)) {
                 cannot_start(file, Raw.at(": version `\0"), v, Raw.at("' not found\0"))
             }
             if Raw.ld32(a + 12) == 0 { break }
@@ -856,10 +944,11 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         r += Raw.ld32(r + 12).to_u64()
     }
 }
-@overflow(wrap) fn defines_version(m: u64, v: u64) -> bool needs { Raw } {
+/// `h` is the ELF hash of the version's name, which both tables carry.
+@overflow(wrap) fn defines_version(m: u64, v: u64, h: u32) -> bool needs { Raw } {
     let d = want(m, D_VERDEF)
     for _ in 0..want(m, D_VERDEFNUM) {
-        if same_words(text_of(m, Raw.ld32(d + Raw.ld32(d + 12).to_u64()).to_u64()), v) { return true }
+        if Raw.ld32(d + 8) == h && same_words(text_of(m, Raw.ld32(d + Raw.ld32(d + 12).to_u64()).to_u64()), v) { return true }
         if Raw.ld32(d + 16) == 0 { return false }
         d += Raw.ld32(d + 16).to_u64()
     }
@@ -876,9 +965,11 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let own = has(m, MS_SELF)
     if !own { bind_packed(m, base) }
     // functions that choose functions come last: they may use what the others bind
-    for late in 0..2 {
-        bind_table(m, want(m, D_RELA), want(m, D_RELASZ), scope, n, late == 1)
-        bind_table(m, want(m, D_JMPREL), want(m, D_PLTRELSZ), scope, n, late == 1)
+    bind_table(m, want(m, D_RELA), want(m, D_RELASZ), scope, n, false)
+    bind_table(m, want(m, D_JMPREL), want(m, D_PLTRELSZ), scope, n, false)
+    if has(m, MS_CHOOSES) {
+        bind_table(m, want(m, D_RELA), want(m, D_RELASZ), scope, n, true)
+        bind_table(m, want(m, D_JMPREL), want(m, D_PLTRELSZ), scope, n, true)
     }
     // what will be called at the start and at the end must be code. Behind this, the lists are read-only
     if !own { check_calls(m, want(m, D_INIT_ARRAY), want(m, D_INIT_ARRAYSZ)); check_calls(m, want(m, D_FINI_ARRAY), want(m, D_FINI_ARRAYSZ)) }
@@ -912,6 +1003,18 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let own = has(m, MS_SELF)
     let r = table
     let end = table + size / 24 * 24
+    // most only add where the file lies, and come first
+    if !own && !late && r < end && Raw.ld64(r + 8) == 8 {
+        if !may_write(m, base + Raw.ld64(r)) { outside(m) }
+        let low = Raw.ld64(m + M_WRITE)
+        let room = Raw.ld64(m + M_WRITE_END) - low - 8
+        while r < end && Raw.ld64(r + 8) == 8 {
+            let at = base + Raw.ld64(r)
+            if at - low > room { break }
+            Raw.st64(at, base + Raw.ld64(r + 16))
+            r += 24
+        }
+    }
     // many relocations in a row ask for the same name
     let last: u64 = 0
     let value: u64 = 0
@@ -924,7 +1027,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         let kind = info & 0xffffffff
         r += 24
         if kind == 0 { continue }
-        if (kind == 37) != late { continue }
+        if (kind == 37) != late { if kind == 37 { set_state(m, MS_CHOOSES) }; continue }
         if !may_write(m, at) { outside(m) }
         if kind == 8 { if !own { Raw.st64(at, base + add) }; continue }
         if kind == 37 { if !own { if !segment_holds(m, base + add, 1, 1, 0) { outside(m) }; Raw.st64(at, Raw.call0(base + add)) }; continue }
@@ -978,7 +1081,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
         f = 0
         if want(m, D_SYMBOLIC) != 0 || (want(m, D_FLAGS) & 2) != 0 { f = symbol_in(m, name, gnu_hash(name), version) }
         if f == 0 {
-            let (a, b) = find_name(name, version, scope, n, if kind == 5 { m } else { 0 })
+            let (a, b) = find_global(name, version, if kind == 5 { m } else { 0 })
             f = a
             d = b
         }
@@ -1027,7 +1130,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let n: u64 = 0
     let m = Raw.ld64(g + G_MODULES)
     while m != 0 { if Raw.ld64(m + M_TLS_SIZE) != 0 { n += 1 }; m = Raw.ld64(m + M_NEXT) }
-    let table = c_calloc(n + 1, 8)
+    let table = keep_room((n + 1) * 8)
     if table == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
     Raw.st64(g + G_TLS_TABLE, table)
     let used: u64 = 0
@@ -1107,10 +1210,14 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 @overflow(wrap) fn note_order(m: u64) needs { Raw } {
     let g = Raw.g()
     let n = Raw.ld64(g + G_ORDER_COUNT)
-    let more = c_realloc(Raw.ld64(g + G_ORDER), (n + 1) * 8)
-    if more == 0 { return }
-    Raw.st64(more + n * 8, m)
-    Raw.st64(g + G_ORDER, more)
+    if n >= Raw.ld64(g + G_ORDER_ROOM) {
+        let more = keep_room((n * 2 + 8) * 8)
+        if more == 0 { return }
+        let _ = copy(more, Raw.ld64(g + G_ORDER), n * 8)
+        Raw.st64(g + G_ORDER, more)
+        Raw.st64(g + G_ORDER_ROOM, n * 2 + 8)
+    }
+    Raw.st64(Raw.ld64(g + G_ORDER) + n * 8, m)
     Raw.st64(g + G_ORDER_COUNT, n + 1)
 }
 /// Runs a module's constructors, after those of what it needs. Of a circle, one has to be first.

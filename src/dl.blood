@@ -85,6 +85,7 @@ namespace libc;
     // the old list stays: another thread may be reading it
     Raw.ast64(g + G_SCOPE, more)
     Raw.ast64(g + G_SCOPE_COUNT, n)
+    make_filters()
 }
 /// Numbers for the thread-local variables of new modules. They get their memory in each thread at first use; only what
 /// insists on a fixed place takes some of the reserve that every thread has.
@@ -285,7 +286,7 @@ namespace libc;
         m = b
     } else { dl_wrong(Raw.at("invalid handle\0"), 0, 0, 0); loader_release(); return 0 }
     // this library has each name once, whatever the version: but the version must be one of glibc's
-    if s != 0 && version != 0 && has(m, MS_SELF) && !defines_version(m, version) { s = 0 }
+    if s != 0 && version != 0 && has(m, MS_SELF) && !defines_version(m, version, old_hash(version)) { s = 0 }
     if s == 0 {
         let who = if h != 0 && h != std.u64.MAX { h } else { by }
         let file = if who == 0 || Raw.ld8(Raw.ld64(who + M_NAME)) == 0 { Raw.ld64(Raw.g_progfull()) } else { Raw.ld64(who + M_NAME) }

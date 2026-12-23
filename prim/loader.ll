@@ -5,6 +5,11 @@ target triple = "x86_64-unknown-linux-gnu"
 ; memory until it is touched
 @blc_tls_reserve = internal global [1081344 x i8] zeroinitializer, align 4096
 define i64 @blp_tls_reserve() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_tls_reserve to i64) }
+; two pages for paths and headers, for whoever holds the loader, and a row of memory for what stays
+@blc_loader_pages = internal global [8192 x i8] zeroinitializer, align 4096
+define i64 @blp_loader_pages() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_loader_pages to i64) }
+@blc_loader_row = internal global [131072 x i8] zeroinitializer, align 64
+define i64 @blp_loader_row() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_loader_row to i64) }
 @_r_debug = weak global [5 x i64] zeroinitializer, align 8
 define i64 @blp_r_debug() alwaysinline nounwind { ret i64 ptrtoint (ptr @_r_debug to i64) }
 @__libc_stack_end = weak global i64 0, align 8

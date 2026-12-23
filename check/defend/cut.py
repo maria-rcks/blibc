@@ -17,7 +17,8 @@ CUTS = {
         ('&& ends_within(c, size, key) && ends_within(c, size, value)', ''),
         ('Raw.st64(tp + T_CANARY, Raw.ld64(random) & 0xffffffffffffff00)', 'Raw.st64(tp + T_CANARY, 0x1100)'),
         ('Raw.st64(tp + T_GUARD, Raw.ld64(random + 8))', 'Raw.st64(tp + T_GUARD, 0x1100)'),
-        ('let r = Raw.sys6(9, 0, high - low + (align - 4096), 0, 0x4022,', 'let r = Raw.sys6(9, 0x700000000000 + low + Raw.ld64(Raw.g() + G_LOADS) * 0x10000000, high - low + (align - 4096), 0, 0x4022,'),
+        ('Raw.sys6(9, 0, high - low, first_rights,', 'Raw.sys6(9, 0x700000000000 + low + Raw.ld64(Raw.g() + G_LOADS) * 0x10000000, high - low, first_rights,'),
+        ('Raw.sys6(9, 0, high - low + (align - 4096), 0, 0x4022,', 'Raw.sys6(9, 0x700000000000 + low + Raw.ld64(Raw.g() + G_LOADS) * 0x10000000, high - low + (align - 4096), 0, 0x4022,'),
         ('if has(m, MS_STARTED) || has(m, MS_PROGRAM) { return }', 'if has(m, MS_PROGRAM) { return }'),
     ],
 }

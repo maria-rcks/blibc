@@ -203,6 +203,8 @@ extern service Raw {
     fn single_threaded() -> u64 = "blp_single_threaded"
     fn tls_fixed() -> u64 = "blp_tls_fixed"
     fn late() -> u64 = "blp_late"
+    fn loader_row() -> u64 = "blp_loader_row"
+    fn loader_pages() -> u64 = "blp_loader_pages"
     fn lists() -> u64 = "blp_lists"
     fn attempt(f: u64, arg: u64, room: u64) -> u64 = "__blibc_attempt"
     fn throw(room: u64) = "__blibc_throw"
