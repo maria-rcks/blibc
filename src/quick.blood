@@ -10,6 +10,8 @@ namespace libc;
     let kd = z + real(0x4338000000000000)
     let ki = bits(kd)
     let r = z - (kd - real(0x4338000000000000))
+    // when the program rounds in one direction, that may be the row beside it, and a power less one would cancel
+    if sized(r) > 0.50000001 { let one: f64 = if r > 0.0 { 1.0 } else { -1.0 }; kd = kd + one; ki = bits(kd); r = z - (kd - real(0x4338000000000000)) }
     let s = real(Raw.ld64(Raw.m_exp_tab() + (ki & 31) * 64 + 8) + (ki << 47))
     let c = Raw.f_powm1()
     (s, r * ((fd(c, 0) + r * fd(c, 1)) + (r * r) * (fd(c, 2) + r * fd(c, 3))))
@@ -177,6 +179,8 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 /// atan of a quotient from 0 to 1.
 @inline(always) fn atan_of(q: f64) -> f64 needs { Raw } {
+    // its powers would underflow, and the program could see that
+    if q < 7.450580596923828e-09 { return q }
     let c = Raw.f_atan()
     let z = q * q
     let w = z * z
@@ -185,7 +189,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 @inline(always) fn arc_end(x: f32) -> f32 needs { Raw } { no_answer(x.to_f64()).to_f32() }
 @export("blc_asinf") pub fn c_asinf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x3f800000 { return arc_end(x) }; if a < 0x38000000 { return tiny32(x) }; asin_of(x.to_f64()).to_f32() }
-@export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; acos_of(x.to_f64()).to_f32() }
+@export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; acos_of(x.to_f64()).to_f32() }
 @export("blc_asinpif") pub fn c_asinpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; judged_small(x, asin_of(x.to_f64()) * PER_PI) }
 @export("blc_acospif") pub fn c_acospif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; (acos_of(x.to_f64()) * PER_PI).to_f32() }
 @inline(always) fn atan_any(z: f64) -> f64 needs { Raw } { let a = sized(z); let r = if a <= 1.0 { atan_of(a) } else { HALF_PI - atan_of(1.0 / a) }; if z < 0.0 { 0.0 - r } else { r } }
