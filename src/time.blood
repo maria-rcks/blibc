@@ -99,6 +99,12 @@ namespace libc;
     Raw.st64(p + 8, (n % 1000000).to_u64() * 1000)
     ret32(cancellable(35, p, 0, 0, 0, 0, 0))
 }
+@export("blc_ualarm") @overflow(wrap) pub fn c_ualarm(us: u32, every: u32) -> u32 needs { Raw } {
+    let t: [u64; 8] = [(every / 1000000).to_u64(), (every % 1000000).to_u64(), (us / 1000000).to_u64(), (us % 1000000).to_u64(), 0, 0, 0, 0]
+    let p = Raw.addr_words(mut t)
+    if ret(Raw.sys3(38, 0, p, p + 32)) < 0 { return 0xffffffff }
+    (Raw.ld64(p + 48) * 1000000 + Raw.ld64(p + 56)).to_u32()
+}
 @export("blc_difftime") @overflow(wrap) pub fn c_difftime(a: i64, b: i64) -> f64 needs { Raw } { (a - b).to_f64() }
 
 // --- the calendar

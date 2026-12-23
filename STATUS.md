@@ -33,7 +33,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Mathematics against the true value, from MPFR, 20,000 arguments for each of 93 functions (`check/reals.sh`) | with and without AVX2: 69 functions within 0.6 units in the last place, the others within 1, except for the Bessel functions near their zeros |
 | Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
 | musl's libc-test, mathematics | 162 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers, 31 need `long double` functions that are missing |
-| Defences: smashed stack, double free, stray pointers, overwritten links and constants, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
+| Defences: smashed stack, double free, stray pointers, overwritten links and constants, the mode that finds writes after free, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
 | musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
 | Open POSIX tests from LTP | 1,570 programs: 1,427 pass, 131 end with the same verdict as on glibc, 10 differ, 2 don't link. Eight of the ten need priority ceilings, one was timing and is the same when run again, and `shm_open/37-1` fails for a cause that isn't found |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
@@ -52,6 +52,16 @@ Where we differ from glibc on purpose:
 - Ranges such as `[à-ï]` go by character number in every locale. In en_US.UTF-8, glibc goes by its sorting table.
 
 Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
+
+### Mistakes with memory
+
+- **Always on:** a double free, a pointer into a block and one that was never handed out stop the program. So does a link between free blocks that was written over, when it is used.
+- **Not always noticed:** a write to a block after it was freed. The blocks a thread keeps for its next `malloc` hold no links, so such a write changes nothing the allocator relies on, and the program goes on. It can still damage the program's own data, once the block is handed out again.
+- **`BLIBC_CHECK_HEAP=1` in the environment finds those writes.** Freed blocks are filled with a pattern and wait behind up to 8191 others or 64 MiB. A damaged one stops the program when its turn comes, or when the program ends. Blocks over 16 KiB can't be touched while they wait. The mode costs time and memory, and is off for set-uid programs.
+
+### Memory that is given back
+
+What a program frees goes back to the kernel after about a second of rest. There is no helper thread. A later `malloc` or `free` does it, or the first call that waits: `poll`, `epoll_wait`, `read`, `accept`, `nanosleep`, a mutex or condition and others wait for half a second, give the memory back if nothing came, and go on waiting. That only happens when more than about 4 MiB is free. A program that frees and then computes without waiting or allocating keeps what it freed. `select` with a time limit, `clock_nanosleep` and `waitpid` don't give anything back that was freed in the last half second.
 
 ## Speed
 

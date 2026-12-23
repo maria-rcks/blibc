@@ -59,7 +59,7 @@ Each hot function has a form for any x86-64 and one for AVX2, and most string fu
 - Slabs, and blocks from 16 KiB to 1 MiB in 24 sizes, are cut from regions of 1 to 64 MiB that all threads share, in steps of 64 KiB. Taking a run of steps needs a lock and a look at a few words of bits. A thread keeps up to 8 MiB of such blocks for itself.
 - Blocks over 1 MiB get their own mapping, and grow by moving pages instead of copying bytes. Up to 64 MiB of freed ones are kept.
 - The heap is at a new address in each run.
-- What is free in a region goes back to the kernel after a second of rest. Nobody watches the clock: a later `malloc` or `free` that needs the regions does it, so a program that goes quiet keeps its memory. `malloc_trim` gives everything back at once.
+- What is free in a region goes back to the kernel after a second of rest. A later `malloc` or `free` that needs the regions does it, or a call that waits. Such a call waits for half a second first if much is free, gives it back, and goes on waiting. `malloc_trim` gives everything back at once.
 - A thread that ends leaves its slabs to the next one that needs them.
 - Nothing is stored beside a block. Its slab is its address with the low 16 bits cleared, so an overflow can't reach a size.
 - Links between free blocks are mixed with a random word and their own address. A link that leads out of its slab, a double free, a pointer into a block or one from elsewhere stops the program.

@@ -16,15 +16,15 @@ link() { local l=$1 o=$2; shift 2; case $l in
 # cc NAME OPTIONS SOURCES...: objects in o/NAME and om/NAME
 cc() { local n=$1 f=$2; shift 2; [ -f "$B/o/$n/.done" ] && return; rm -rf "$B/o/$n" "$B/om/$n"; mkdir -p "$B/o/$n" "$B/om/$n"; for s in "$@"; do echo "$s"; done | xargs -P"$(nproc)" -I{} sh -c 'o=$(basename {}); gcc -w '"$f"' -c {} -o '"$B/o/$n"'/$o.o || echo "glibc: {}"; gcc -w '"$MI $f"' -c {} -o '"$B/om/$n"'/$o.o || echo "musl: {}"' 2>&1 | grep -E 'error|^glibc|^musl' | head -8; touch "$B/o/$n/.done"; }
 each() { local n=$1; shift; for l in "$@"; do d=o; [ "$l" = musl ] && d=om; link "$l" "$B/bin/$n.$l" "$B/$d/$n"/*.o & done; wait; }
-rm -f "$B"/o/{func,alloc,hello,print}/.done; LIBS="blibc glibc musl" HEAPS="blibc glibc musl mimalloc jemalloc tcmalloc"
+rm -f "$B"/o/{func,alloc,idle,hello,print}/.done; LIBS="blibc glibc musl" HEAPS="blibc glibc musl mimalloc jemalloc tcmalloc"
 echo 'int write(int, const void *, unsigned long); int main(void) { write(1, "hello\n", 6); return 0; }' >"$B/hello.c"; echo '#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 int main(int c, char **v) { char *volatile p = malloc(100); snprintf(p, 100, "%s, %d words, %.2f", "hello", c, c * 1.5); puts(p); free(p); return 0; }' >"$B/print.c"
 printf '.globl _start\n_start: mov $231, %%eax\nxor %%edi, %%edi\nsyscall\n' >"$B/none.s"; gcc -c "$B/none.s" -o "$B/none.o"; ld.lld -static -o "$B/bin/none" "$B/none.o"
-cc func "-O2 -fno-builtin" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
+cc func "-O2 -fno-builtin" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc idle "-O2 -fno-builtin" bench/idle.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
 gcc -O1 -w -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o"
-each func $LIBS llvm; each alloc $HEAPS; each hello $LIBS; each print $LIBS llvm
+each func $LIBS llvm; each alloc $HEAPS; each idle $HEAPS; each hello $LIBS; each print $LIBS llvm
 for p in hello print; do gcc -o "$B/bin/$p.glibc-dynamic" "$B/o/$p/$p.c.o" -L"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-rpath,"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-dynamic-linker,"$O/deb/libc6/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"; ld.lld --dynamic-linker "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" -o "$B/bin/$p.musl-dynamic" "$M/crt1.o" "$M/crti.o" "$B/om/$p/$p.c.o" "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" "$M/crtn.o"; done
 # the allocator programs of mimalloc-bench that are C
 H=$O/mimalloc-bench/bench; cc cfrac "-O3 -DNOMEMOPT=1 -std=gnu89" $(ls "$H"/cfrac/*.c | grep -vE '/(getopt|pfactor)\.c$'); cc espresso "-O3 -std=gnu89" "$H"/espresso/*.c

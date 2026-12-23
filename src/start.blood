@@ -122,7 +122,7 @@ pub const FIRST_ROOM: u64 = 14592
 /// A program with borrowed rights must not obey variables that load code or choose files, and must not
 /// hand them on to what it starts. The names are those of ld.so's manual, and all that begin with LD_.
 @inline(never) @overflow(wrap) fn drop_variables(envp: u64) needs { Raw } {
-    let names = Raw.at("GCONV_PATH\0GETCONF_DIR\0GLIBC_TUNABLES\0HOSTALIASES\0LOCALDOMAIN\0LOCPATH\0MALLOC_ARENA_MAX\0MALLOC_ARENA_TEST\0MALLOC_CHECK_\0MALLOC_MMAP_MAX_\0MALLOC_MMAP_THRESHOLD_\0MALLOC_PERTURB_\0MALLOC_TOP_PAD_\0MALLOC_TRACE\0MALLOC_TRIM_THRESHOLD_\0NIS_PATH\0NLSPATH\0RESOLV_HOST_CONF\0RES_OPTIONS\0TMPDIR\0TZDIR\0\0")
+    let names = Raw.at("BLIBC_CHECK_HEAP\0GCONV_PATH\0GETCONF_DIR\0GLIBC_TUNABLES\0HOSTALIASES\0LOCALDOMAIN\0LOCPATH\0MALLOC_ARENA_MAX\0MALLOC_ARENA_TEST\0MALLOC_CHECK_\0MALLOC_MMAP_MAX_\0MALLOC_MMAP_THRESHOLD_\0MALLOC_PERTURB_\0MALLOC_TOP_PAD_\0MALLOC_TRACE\0MALLOC_TRIM_THRESHOLD_\0NIS_PATH\0NLSPATH\0RESOLV_HOST_CONF\0RES_OPTIONS\0TMPDIR\0TZDIR\0\0")
     let from = envp
     let to = envp
     loop {
@@ -309,6 +309,7 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     let f = Raw.array(9)
     if f != 0 { let _ = Raw.call0(f) }
     flush_all()
+    heap_end()
     c__exit(code)
 }
 

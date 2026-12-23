@@ -31,6 +31,8 @@ static const char *what[] = {"stack overwritten", "freed twice", "freed in the m
 int main(int c, char **v) {
   int bad = 0; uintptr_t canary, guard; __asm__("mov %%fs:0x28,%0" : "=r"(canary)); __asm__("mov %%fs:0x30,%0" : "=r"(guard));
   if (c > 1 && !strcmp(v[1], "words")) { printf("%lx %lx\n", canary, guard); return 0; }
+  if (c > 2 && !strcmp(v[1], "late")) { /* under BLIBC_CHECK_HEAP=1: a write after free, found when the program ends, or soon after */
+    size_t z = atol(v[2]); char *volatile p = malloc(z), *volatile q = malloc(z); memset(p, 1, z); free(p); if (c > 3) p[z / 2] = 7; for (int i = 0; c > 4 && i < 20000; i++) free(malloc(z)); free(q); return 0; }
   if (c > 1 && !strcmp(v[1], "heap")) { printf("%p %p\n", malloc(100), malloc(100000)); return 0; }
   if (c > 1) { printf("%s %s %d %s\n", getenv("SECRET") ? "set" : "unset", secure_getenv("SECRET") ? "given" : "withheld", fcntl(2, F_GETFD) >= 0, getenv("LD_PRELOAD") || getenv("LD_X") || getenv("TMPDIR") ? "dangerous ones kept" : "dangerous ones gone"); return 0; }
   for (int k = 0; k < 10; k++) { fflush(0); pid_t p = fork(); if (!p) { close(2); run(k); _exit(0); } int st; waitpid(p, &st, 0); int ok = WIFSIGNALED(st) && WTERMSIG(st) == (k == 9 ? SIGSEGV : SIGABRT); printf("%s: %s\n", what[k], ok ? "stopped" : "NOT STOPPED"); bad |= !ok; }

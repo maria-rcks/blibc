@@ -358,7 +358,9 @@ priv const C_LEAVING: u32 = 0x80000000
     let b: [u8; 288] = [0u8; 288]
     let p = Raw.addr(mut b)
     if !shm_path(Raw.at("/dev/shm/\0"), name, p, 255) { return -1 }
-    ret32(Raw.sys4(257, 0, p, flags | 0xa0000, mode))
+    let r = Raw.sys4(257, 0, p, flags | 0xa0000, mode)
+    // ".." and other folders aren't names of shared memory
+    ret32(if r == -21 { 0 - EINVAL.to_i64() } else { r })
 }
 @export("blc_shm_unlink") pub fn c_shm_unlink(name: u64) -> i32 needs { Raw } {
     let b: [u8; 288] = [0u8; 288]

@@ -18,7 +18,8 @@ for ((r = 0; r < N; r++)); do
   fi
   if has numbers; then for l in blibc glibc musl llvm; do for g in n s p r; do taskset -c $cpu "$b/func.$l" "$S" "" $g; done | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add numbers best $l; done; fi
   if has threads; then for l in blibc glibc musl; do "$b/func.$l" "$S" "" t | add threads best $l; done; fi
-  if has heap; then for t in 1 4 16; do for k in 0 1 2 3 4; do n=(one-block thousand-live freed-by-others big growing); for l in blibc glibc musl mimalloc jemalloc tcmalloc; do "$b/alloc.$l" $t $k "$S" | awk -F'\t' -v n="${n[k]}/$t" '{print n"\t"$1; print n"/memory-KB\t"$2}' | add heap best $l; done; done; done; fi
+  if has heap; then for t in 1 4 16; do for k in 0 1 2 3 4; do n=(one-block thousand-live freed-by-others big growing); for l in blibc glibc musl mimalloc jemalloc tcmalloc; do "$b/alloc.$l" $t $k "$S" | awk -F'\t' -v n="${n[k]}/$t" '{print n"\t"$1; print n"/memory-KB\t"$2}' | add heap best $l; done; done; done
+    for t in 1 8; do for l in blibc glibc musl mimalloc jemalloc tcmalloc; do "$b/idle.$l" $t 1 | awk -F'\t' -v n="a-second-after-freeing-all/$t/memory-KB" '{print n"\t"$3}' | add heap best $l; done; done; fi
 done
 # programs, by bench/spawn: NAME, RUNS, COMMAND with @ where the library's name goes
 progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=(); for l in $libs; do set -- ${cmd//@/$l}; [ -x "$1" ] && { a+=("${cmd//@/$l}"); ls+=("$l"); } || echo "$name: no $l"; done

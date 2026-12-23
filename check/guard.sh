@@ -9,6 +9,12 @@ $t/guard
 clang -O1 -w -fPIE -fstack-protector-all -fno-builtin -c check/guard.c -o $t/guard-pie.o
 clang -static-pie -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now,-z,text out/lib/rcrt1.o $t/guard-pie.o out/lib/libc.a -o $t/guard-pie; $t/guard-pie >$t/pie.out && echo "static-pie: the same"
 clang -static-pie -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now,-z,text,-z,pack-relative-relocs out/lib/rcrt1.o $t/guard-pie.o out/lib/libc.a -o $t/guard-relr; $t/guard-relr >$t/pie.out && echo "static-pie, packed relocations: the same"
+# the mode that looks for writes after free: quiet for a program that makes none
+for z in 40 3000 100000 3000000; do
+  BLIBC_CHECK_HEAP=1 $t/guard late $z || { echo "check mode: stopped a good program ($z)"; exit 1; }
+  ! BLIBC_CHECK_HEAP=1 $t/guard late $z write 2>/dev/null || { echo "check mode: missed a write ($z)"; exit 1; }
+  ! BLIBC_CHECK_HEAP=1 $t/guard late $z write soon 2>/dev/null || { echo "check mode: missed a write ($z, soon)"; exit 1; }
+done 2>/dev/null; echo "check mode: finds writes after free"
 # no function with a buffer goes without a check of the canary
 echo "functions that check the canary: $(objdump -d --no-show-raw-insn out/w/libc.o | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /%fs:0x28/{print f}' | sort -u | wc -l)"
 [ "$($t/guard words)" != "$($t/guard words)" ] && echo "random words: new each time"

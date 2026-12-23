@@ -42,11 +42,18 @@ priv const M_DIRTY: u64 = 4104     // free granules that were used before, in al
 priv const M_LAST: u64 = 4112      // the newest region
 priv const M_CLEANED: u64 = 4120   // u32: when old ones were last given to the kernel
 priv const M_COUNT: u64 = 4128     // granules of the newest region
+priv const M_BIG_TIME: u64 = 4152  // u32: when a mapping was last kept, in quarter seconds
 priv const M_HINT: u64 = 4136
 priv const M_BIG: u64 = 4144       // bytes kept in the 32 entries below
 priv const M_ORPHANS: u64 = 4160   // for each class, slabs whose thread has ended
 priv const M_KEPT: u64 = 4480      // 32 freed mappings
 priv const M_FIRST: u64 = 4736     // the first region
+priv const M_HARD: u64 = 4744      // u32: the checking mode: 0 nobody has asked, 1 off, 2 on
+priv const M_JAIL: u64 = 4752      // its ring of freed blocks: 8192 entries of an address, a size and a region
+priv const M_JAIL_IN: u64 = 4760
+priv const M_JAIL_OUT: u64 = 4768
+priv const M_JAIL_BYTES: u64 = 4776
+pub const M_JAIL_LOCK: u64 = 4784
 priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
 priv const BIG_CLASSES: u64 = 24
@@ -202,6 +209,39 @@ priv const REGION_MAX: u64 = 1024
     Raw.st64(g + M_DIRTY, Raw.ld64(g + M_DIRTY) - was);
     (Raw.ld64(r + R_BASE) + at * SLAB, r, was == 0)
 }
+/// Whether so much is free that it is worth a thought before the program waits.
+@inline(always) @overflow(wrap) pub fn heap_is_large() -> bool needs { Raw } {
+    let g = Raw.g()
+    Raw.ld64(g + M_DIRTY) > 64 || Raw.ld64(Raw.tp() + T_BIG_BYTES) > 2097152 || Raw.ld64(g + M_BIG) > 4194304
+}
+/// Gives back what has been free for half a second. `idle`: this thread has done nothing for as long, so
+/// what it keeps to itself goes too.
+@inline(never) @overflow(wrap) pub fn heap_rest(idle: bool) needs { Raw } {
+    let g = Raw.g()
+    let e = errno()
+    let t = quarter_seconds()
+    if idle { stacks_empty(Raw.tp()); big_leave(Raw.tp()) } else if t == Raw.ld32(g + M_CLEANED) { return }
+    lock(g + M_LOCK)
+    Raw.st32(g + M_CLEANED, t)
+    // alone, there is nobody else who could want it soon
+    let age: u32 = if idle && Raw.ld32(g + G_THREADED) == 0 { 0 } else { 2 }
+    let _ = regions_clean(t, age)
+    if Raw.ld64(g + M_BIG) != 0 && t - Raw.ld32(g + M_BIG_TIME) >= age { let _ = kept_drop() }
+    unlock(g + M_LOCK)
+    set_errno(e)
+}
+/// Gives the freed mappings that are kept back to the kernel. The lock is held.
+@overflow(wrap) fn kept_drop() -> bool needs { Raw } {
+    let g = Raw.g()
+    let did = false
+    for i in 0..32 {
+        let e = g + M_KEPT + i * 8
+        let h = Raw.ld64(e)
+        if h != 0 { Raw.st64(e, 0); let _ = Raw.sys2(11, h & (0 - SLAB), Raw.ld64(h + S_MAP_SIZE)); did = true }
+    }
+    Raw.st64(g + M_BIG, 0)
+    did
+}
 @overflow(wrap) fn region_give(r: u64, p: u64, k: u64) needs { Raw } {
     let g = Raw.g()
     let at = (p - Raw.ld64(r + R_BASE)) / SLAB
@@ -332,6 +372,7 @@ priv const REGION_MAX: u64 = 1024
 
 /// Fills half of an empty stack from one slab, and answers one block more.
 @inline(never) @overflow(wrap) fn refill(c: u64) -> u64 needs { Raw } {
+    if hard() { return hard_take(c) }
     let s = slab_with_blocks(c)
     if s == 0 { set_errno(ENOMEM); return 0 }
     let tp = Raw.tp()
@@ -373,6 +414,7 @@ priv const REGION_MAX: u64 = 1024
 
 /// Puts a block on a full stack: the stack grows, or its older half goes back to the slabs.
 @inline(never) @overflow(wrap) fn spill(p: u64, c: u64) needs { Raw } {
+    if hard() { return hard_put(p, class_size(c), 0) }
     let tp = Raw.tp()
     let (base, most) = stack_of(c)
     let limit = Raw.ld16(tp + T_LIMIT + c * 2).to_u64()
@@ -394,6 +436,95 @@ priv const REGION_MAX: u64 = 1024
     }
     Raw.st64(at + (n + 1) * 8, p)
     Raw.st16(tp + T_TOP + c * 2, (base + (n + 1) * 8).to_u16())
+}
+
+// --- the checking mode, for BLIBC_CHECK_HEAP=1
+//
+// Finds writes to freed blocks. The stacks stay empty, so every call comes through here, and without
+// the mode nothing is slower. A freed block is filled with a pattern and waits behind up to 8191 others
+// or 64 MiB. If the pattern is damaged when its time comes, or when the program ends, the program stops.
+// Blocks over 16 KiB can't be touched at all while they wait.
+
+@inline(always) @overflow(wrap) fn hard() -> bool needs { Raw } { let v = Raw.ld32(Raw.g() + M_HARD); if v == 0 { hard_ask() } else { v == 2 } }
+@inline(never) @overflow(wrap) fn hard_ask() -> bool needs { Raw } {
+    let g = Raw.g()
+    let v = if Raw.ld32(g + G_SECURE) != 0 { 0 } else { c_getenv(Raw.at("BLIBC_CHECK_HEAP\0")) }
+    let on = v != 0 && Raw.ld8(v) != 0 && Raw.ld8(v) != 0x30
+    if on {
+        let m = Raw.sys6(9, 0, 8192 * 24, 3, 0x22, std.u64.MAX, 0)
+        if m < 0 { on = false } else { Raw.st64(g + M_JAIL, m.to_u64()) }
+    }
+    Raw.ast32(g + M_HARD, if on { 2 } else { 1 })
+    on
+}
+@overflow(wrap) fn hard_take(c: u64) -> u64 needs { Raw } {
+    let s = slab_with_blocks(c)
+    if s == 0 { set_errno(ENOMEM); return 0 }
+    let p = Raw.ld64(s + S_FREE)
+    if p != 0 {
+        let next = seal(p, Raw.ld64(p))
+        if next != 0 && ((next ^ s) & (0 - SLAB)) != 0 { broken() }
+        Raw.st64(s + S_FREE, next)
+    } else {
+        p = Raw.ld64(s + S_END)
+        Raw.st32(s + S_FRESH, Raw.ld32(s + S_FRESH) - 1)
+        Raw.st64(s + S_END, p + Raw.ld32(s + S_SIZE).to_u64())
+    }
+    Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
+    Raw.st64(p + 8, 0)
+    p
+}
+/// Locks a freed block up, and lets the oldest go if there are too many. `from` is 0 for a small
+/// block, 1 for a mapping, and otherwise where a big block came from.
+@overflow(wrap) fn hard_put(p: u64, size: u64, from: u64) needs { Raw } {
+    let g = Raw.g()
+    if from == 0 { let _ = fill(p, 0xdf, size); Raw.st64(p + 8, mark(p)) }
+    else { let _ = Raw.sys3(28, p, size, 4); let _ = Raw.sys3(10, p, size, 0) }
+    lock(g + M_JAIL_LOCK)
+    let i = Raw.ld64(g + M_JAIL_IN)
+    let e = Raw.ld64(g + M_JAIL) + (i & 8191) * 24
+    Raw.st64(e, p)
+    Raw.st64(e + 8, size)
+    Raw.st64(e + 16, from)
+    Raw.st64(g + M_JAIL_IN, i + 1)
+    Raw.st64(g + M_JAIL_BYTES, Raw.ld64(g + M_JAIL_BYTES) + size)
+    loop {
+        let o = Raw.ld64(g + M_JAIL_OUT)
+        let n = Raw.ld64(g + M_JAIL_IN) - o
+        if n <= 1 || (n < 8191 && Raw.ld64(g + M_JAIL_BYTES) <= 67108864) { break }
+        let q = Raw.ld64(g + M_JAIL) + (o & 8191) * 24
+        let at = Raw.ld64(q)
+        let z = Raw.ld64(q + 8)
+        let r = Raw.ld64(q + 16)
+        Raw.st64(g + M_JAIL_OUT, o + 1)
+        Raw.st64(g + M_JAIL_BYTES, Raw.ld64(g + M_JAIL_BYTES) - z)
+        unlock(g + M_JAIL_LOCK)
+        if r == 0 {
+            hard_check(at, z)
+            let one: [u64; 1] = [at]
+            give_back(Raw.tp(), Raw.addr_words(mut one), 1)
+        } else if r == 1 { let _ = Raw.sys2(11, at, z) }
+        else { let _ = Raw.sys3(10, at, z, 3); region_give(r, at, (z + SLAB - 1) / SLAB) }
+        lock(g + M_JAIL_LOCK)
+    }
+    unlock(g + M_JAIL_LOCK)
+}
+@overflow(wrap) fn hard_check(p: u64, size: u64) needs { Raw } {
+    let ok = Raw.ld64(p) == 0xdfdfdfdfdfdfdfdf && Raw.ld64(p + 8) == mark(p)
+    let i: u64 = 16
+    while ok && i < size { ok = Raw.ld64(p + i) == 0xdfdfdfdfdfdfdfdf; i += 8 }
+    if !ok { die("malloc: a block was written to after it was freed\n") }
+}
+/// At the end of the program: looks at everything that still waits.
+@overflow(wrap) pub fn heap_end() needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld32(g + M_HARD) != 2 { return }
+    let o = Raw.ld64(g + M_JAIL_OUT)
+    while o != Raw.ld64(g + M_JAIL_IN) {
+        let q = Raw.ld64(g + M_JAIL) + (o & 8191) * 24
+        if Raw.ld64(q + 16) == 0 { hard_check(Raw.ld64(q), Raw.ld64(q + 8)) }
+        o += 1
+    }
 }
 
 /// Gives `n` blocks, whose addresses are at `list`, back to their slabs.
@@ -643,6 +774,7 @@ priv const REGION_MAX: u64 = 1024
     let m = Raw.ld64(h + S_MAP)
     let size = Raw.ld64(h + S_MAP_SIZE)
     Raw.st64(h + S_MAGIC, 0)
+    if hard() { let r = Raw.ld64(h + S_REGION); return hard_put(m, size, if r == 0 { 1 } else { r }) }
     if h == words(m) && size <= BIG_MAX / 8 {
         let tp = Raw.tp()
         if size > SMALL_MAX && size <= BIG_CLASSED {
@@ -673,7 +805,7 @@ priv const REGION_MAX: u64 = 1024
     if kept + size <= BIG_MAX {
         for i in 0..32 {
             let e = g + M_KEPT + i * 8
-            if Raw.ld64(e) == 0 { Raw.st64(e, h); Raw.st64(g + M_BIG, kept + size); done = true; break }
+            if Raw.ld64(e) == 0 { Raw.st32(g + M_BIG_TIME, quarter_seconds()); Raw.st64(e, h); Raw.st64(g + M_BIG, kept + size); done = true; break }
         }
     }
     unlock(g + M_LOCK)
@@ -794,12 +926,7 @@ priv const REGION_MAX: u64 = 1024
     stacks_empty(Raw.tp())
     big_leave(Raw.tp())
     lock(g + M_LOCK)
-    for i in 0..32 {
-        let e = g + M_KEPT + i * 8
-        let h = Raw.ld64(e)
-        if h != 0 { Raw.st64(e, 0); let _ = Raw.sys2(11, h & (0 - SLAB), Raw.ld64(h + S_MAP_SIZE)); did = 1 }
-    }
-    Raw.st64(g + M_BIG, 0)
+    if kept_drop() { did = 1 }
     if Raw.ld64(g + M_LAST) != 0 && regions_clean(0, 0) { did = 1 }
     unlock(g + M_LOCK)
     did
