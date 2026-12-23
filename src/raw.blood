@@ -45,6 +45,7 @@ extern service Raw {
     fn pause() = "blp_pause"
     fn at(s: [u8]) -> u64 = "blp_addr"
     fn addr(mut b: [u8]) -> u64 = "blp_addr"
+    fn addr_words(mut b: [u64]) -> u64 = "blp_addr"
     fn cpuid_ab(leaf: u32, sub: u32) -> u64 = "blp_cpuid_ab"
     fn cpuid_cd(leaf: u32, sub: u32) -> u64 = "blp_cpuid_cd"
     fn xgetbv() -> u32 = "blp_xgetbv"
