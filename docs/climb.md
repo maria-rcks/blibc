@@ -78,3 +78,8 @@ From here on `bench/table.py --lost` decides the order: it shows how often real 
 ## The table after step 11
 
 Commit 8005985: 184 rows won, 253 level, 448 lost. Since then a difference under 5% counts as level: by that count, the start had 111 won, 152 level and 615 lost. Half of the string rows now move under 2.4% between two runs of the same code, and half of the others under 4%, except for threads (15%).
+
+## The table after step 21
+
+Commit 12c2acf, two passes taken together: 275 rows won, 336 level, 356 lost. Before, at commit 8005985 and with 82 rows fewer: 184 won, 253 level, 448 lost. 212 of the lost rows are text functions with AVX-512 or AVX2 hidden, 68 are text functions with everything, and 42 are memory, size or page faults. Of the 34 recorded sequences 16 are won and 3 lost: `memchr` and `strncmp` in bash, and `memmove` in sqlite3.
+A row of one program differed by up to 43% between two passes on this shared host, so the two are pooled: sqlite and Lua's tables each had another winner in each pass, and are level.

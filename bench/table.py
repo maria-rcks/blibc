@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The table from bench/run.sh's results. usage:
   table.py RESULTS                 every row, with the best opponent, as Markdown
-  table.py --page RESULTS AGAIN    docs/table.md: the same, with the count of all rows and the noise between two runs
-  table.py --readme RESULTS        writes the README's picture (docs/numbers-light.svg and docs/numbers-dark.svg), its
+  table.py --page RESULTS AGAIN    docs/table.md: the same from both runs together, with the count of all rows and the noise between them
+  table.py --readme RESULTS AGAIN  writes the README's picture (docs/numbers-light.svg and docs/numbers-dark.svg), its
                                    description and the count of all tests
   table.py --lost RESULTS CALLS... the rows we lose, and how often the programs that bench/calls.sh counted call each: what
                                    costs them most comes first, and what nobody calls comes last
@@ -13,11 +13,14 @@ All values are costs: nanoseconds a call (strings, numbers, threads, heap), micr
 programs), or as the row says. "x" is the best opponent's cost divided by ours: over 1.05 is won, under 0.95 lost, and between them level."""
 import collections, statistics, sys
 
-def read(path):
+def read(*paths):
+    """One or more runs of the same code, taken together."""
     head, rows = [], collections.OrderedDict()
-    for line in open(path):
+    for path, line in ((p, line) for p in paths for line in open(p)):
         if line[0] == '#':
-            head.append(line[2:].strip()); continue
+            if path == paths[0]: head.append(line[2:].strip() + (f', and that {len(paths)} times over' if line.startswith('# rounds') and len(paths) > 1 else ''))
+            elif line.startswith('# commit') and line[2:].strip() != head[0]: sys.exit(f'{path} is of another commit')
+            continue
         part, kind, lib, row, value = line.rstrip('\n').split('\t')
         rows.setdefault((part, kind, row), {}).setdefault(lib, []).append(float(value))
     # a call's best time is the one without disturbance; rows with several threads or processes have no such floor
@@ -54,7 +57,7 @@ if mode in ('--noise', '--against'):
             m = sorted(abs(d) for d, k, _, _ in out if k[0] == part); print(f'{part:14} {len(m):4} rows: half move under {m[len(m) // 2]:.1%}, nine in ten under {m[len(m) * 9 // 10]:.1%}, the most {m[-1]:.1%}')
     for d, k, ra, rb in sorted(out, key=lambda x: -abs(x[0]))[:40]: print(f'{d:+8.1%}  {"/".join(k):60} {ra:.2f} -> {rb:.2f}')
     sys.exit()
-head, rows = read(sys.argv[2] if mode in ('--page', '--felt', '--lost') else sys.argv[-1])
+head, rows = read(*sys.argv[2:]) if mode in ('--page', '--readme') else read(sys.argv[2] if mode in ('--felt', '--lost') else sys.argv[-1])
 same = {'memrchr': 'memchr', 'strnlen': 'strlen', 'strncmp': 'strcmp', 'stpcpy': 'strcpy', 'strchrnul': 'strchr', '__memcpy_chk': 'memcpy'}
 flat = {'malloc': ('heap', 'thousand-live/1'), 'pthread_mutex_lock': ('threads', 'mutex/alone'), 'getenv': ('numbers', 'getenv/missing'), 'clock_gettime': ('numbers', 'clock_gettime'), 'localtime_r': ('numbers', 'localtime_r'), 'strftime': ('numbers', 'strftime'), 'strtol': ('numbers', 'strtol/10'), 'strtoul': ('numbers', 'strtoul/16'), 'strtod': ('numbers', 'strtod/short'), 'snprintf': ('numbers', 'snprintf/%s:%d: %s'), 'getc': ('numbers', 'getc'), 'fputs': ('numbers', 'fputs/line'), 'fwrite': ('numbers', 'fwrite/100')}
 flat |= {k: flat['snprintf'] for k in ('vsnprintf', '__vsnprintf_chk', '__snprintf_chk')} | {'calloc': flat['malloc'], 'realloc': flat['malloc']}
@@ -119,7 +122,7 @@ To repeat it on a machine of your own: `build/build.sh && bench/opponents.sh DIR
 print('\n'.join('- ' + h for h in head) + '\n')
 if mode == '--page':
     print('How far `x` moved between two runs of the same code, on a host that others use too:\n\n| rows | half of them under | nine in ten under | the most |\n|---|--:|--:|--:|')
-    for part, n, half, nine, most in noise(rows, read(sys.argv[3])[1]): print(f'| {part} ({n}) | {half:.1%} | {nine:.0%} | {most:.0%} |')
+    for part, n, half, nine, most in noise(read(sys.argv[2])[1], read(sys.argv[3])[1]): print(f'| {part} ({n}) | {half:.1%} | {nine:.0%} | {most:.0%} |')
     print()
 order = ['blibc', 'glibc', 'glibc-dynamic', 'musl', 'musl-dynamic', 'llvm', 'mimalloc', 'jemalloc', 'tcmalloc']
 for part, kind in dict.fromkeys(k[:2] for k in rows):
