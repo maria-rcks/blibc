@@ -349,3 +349,51 @@ define weak i32 @strfromf128(i64 %to, i64 %size, i64 %form, fp128 %x) nounwind {
   %r = call i32 @blc_strfrom128(i64 %to, i64 %size, i64 %form, i64 %lo, i64 %hi)
   ret i32 %r
 }
+declare i32 @blc_vfwprintf(i64, i64, i64)
+define weak i32 @fwprintf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vfwprintf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc_vwprintf(i64, i64)
+define weak i32 @wprintf(i64 %a0, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vwprintf(i64 %a0, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc_vswprintf(i64, i64, i64, i64)
+define weak i32 @swprintf(i64 %a0, i64 %a1, i64 %a2, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vswprintf(i64 %a0, i64 %a1, i64 %a2, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc___vfwprintf_chk(i64, i32, i64, i64)
+define weak i32 @__fwprintf_chk(i64 %a0, i32 %a1, i64 %a2, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___vfwprintf_chk(i64 %a0, i32 %a1, i64 %a2, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc___vwprintf_chk(i32, i64, i64)
+define weak i32 @__wprintf_chk(i32 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___vwprintf_chk(i32 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc___vswprintf_chk(i64, i64, i32, i64, i64, i64)
+define weak i32 @__swprintf_chk(i64 %a0, i64 %a1, i32 %a2, i64 %a3, i64 %a4, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___vswprintf_chk(i64 %a0, i64 %a1, i32 %a2, i64 %a3, i64 %a4, i64 %v)
+  ret i32 %r
+}
