@@ -92,3 +92,7 @@ Commit 12c2acf, two passes taken together: 229 rows won, 319 level, 419 lost. 27
 A row of one program differed by up to 43% between two passes on this shared host, so the two are pooled: sqlite and Lua's tables each had another winner in each pass, and are level.
 
 **A correction.** From step 4 on, the 241 rows `strings, avx2` were unfair: the benchmark hid AVX-512 from glibc by a setting, but started blibc as it was, with AVX-512. This table first said 68 won, 103 level and 70 lost there, and 275, 336 and 356 in all. With AVX-512 hidden from both it is 22, 86 and 133. The counts of the tables before, 184 won, 253 level and 448 lost at commit 8005985, have the same fault and can't be compared with this one. blibc now has a program of its own for these rows, as it had for those without AVX2.
+
+## The table after step 22
+
+Commit f085d6a, two passes taken together: 208 rows won, 320 level, 439 lost. With the mathematics that is 231 of 1,194 won, 400 level and 563 behind, where the corrected table before had 252, 399 and 543. Three things moved it. musl and LLVM's libc are opponents in the rows without AVX-512 and without AVX2 now, which costs 4 wins in the first and 21 in the second. Without AVX-512, 52 rows up to 64 KB are faster than at 12c2acf and 4 slower, and against glibc alone blibc is ahead in 37 of the 241 instead of 22. And without AVX2, 39 rows are slower by about a cycle: step 22 put the way for those processors behind one more jump, and only the other two kinds were looked at. That is the next thing to repair.
