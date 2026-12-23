@@ -1,0 +1,6 @@
+# as root in a container: a set-uid program, called by somebody else, with everything that could lead it astray. Prints what it did
+B=/b/busybox; L=/lib/x86_64-linux-gnu; [ -n "$1" ] && { $B cp /t/$1/libc.so.6 $L/libblibc.so; for f in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libresolv.so.2 libanl.so.1 ld-linux-x86-64.so.2; do $B ln -sf libblibc.so $L/$f; done; }
+$B mkdir -p /s/evil; $B cp /t/show /t/picks /t/origin /s/; $B cp /t/evil/libpick.so /s/evil/; $B cp /t/libpick.so /t/libpre.so $L/; $B chmod 4755 /s/show /s/picks /s/origin; echo 'u:x:1000:1000::/:/b/busybox' >>/etc/passwd; echo 'u:x:1000:' >>/etc/group
+u() { echo "== $*"; $B su u -s /b/busybox -- sh -c "$B env -i $*" 2>&1; }
+u LD_PRELOAD=/t/libpre.so /s/show; u LD_PRELOAD=libpre.so /s/show; u LD_LIBRARY_PATH=/s/evil /s/picks; u /s/origin; u LD_LIBRARY_PATH=/s/evil:/x LD_AUDIT=/t/libpre.so LD_DEBUG=all LD_BIND_NOW=1 LD_PROFILE=x LD_SHOW_AUXV=1 LD_ORIGIN_PATH=/x LD_DYNAMIC_WEAK=1 GCONV_PATH=/x MALLOC_TRACE=/x TMPDIR=/x GLIBC_TUNABLES=glibc.malloc.check=1 LOCPATH=/x HOSTALIASES=/x RES_OPTIONS=x RESOLV_HOST_CONF=/x NLSPATH=/x TZDIR=/x LOCALDOMAIN=x NIS_PATH=x GETCONF_DIR=/x KEEP=me /s/show
+$B chmod u+s $L/libpre.so; u LD_PRELOAD=libpre.so /s/show; echo "== not set-uid"; $B cp /t/show /s/plain; LD_PRELOAD=libpre.so /s/plain | $B head -1

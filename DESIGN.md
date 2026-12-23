@@ -97,7 +97,7 @@ A pattern becomes a small program. Its threads all run at once, and a table says
 
 ## The shared library and the loader
 
-Steps 1 to 3 below are built, but not the checks of the protections: `src/loader.blood` and `src/dl.blood`. The rest is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
+Steps 1 to 4 below are built: `src/loader.blood` and `src/dl.blood`. The rest is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
 
 ### What Debian's programs ask for
 
@@ -124,7 +124,7 @@ Libraries that come later through `dlopen` get their variables through `__tls_ge
 
 ### Safety
 
-Every protection below exists in glibc's loader and has a check before the loader counts as done. Each check must fail when the protection is taken out.
+Every protection below exists in glibc's loader, or goes further than it. `check/defend.sh` checks each one twice: on the library, where it must hold, and on a second one, built from the same sources with the protections cut out (`check/defend/cut.py`), where it must fail.
 
 | Protection | Rule |
 |---|---|
@@ -133,7 +133,7 @@ Every protection below exists in glibc's loader and has a check before the loade
 | Writable or executable | segments get their own rights and no more. A library that wants an executable stack is refused, and so is one with relocations in its code |
 | Random addresses | every library goes where the kernel puts it |
 | Programs with borrowed rights (`AT_SECURE`) | `LD_LIBRARY_PATH`, `LD_AUDIT`, `LD_DEBUG` and the others are ignored and removed, with the list glibc removes. `LD_PRELOAD` counts only for names without a slash, found in the system's folders, whose file is set-user-ID itself. `$ORIGIN` counts only when it leads to one of the system's folders |
-| Damaged files | every offset, size and count in a file and in `/etc/ld.so.cache` is checked against the file's size before it is used |
+| Damaged files | every offset, size and count in a file and in `/etc/ld.so.cache` is checked before it is used: tables must lie in a segment that can be read, what is written in one that can be written, and what is called at the start and the end in code. 3,000 damaged libraries and 200 damaged caches don't crash the loader |
 | Canary and mixed pointers | set from the kernel's random bytes before the first library is touched. Functions to run at the end are stored mixed |
 | Order | constructors run after those of the libraries they need, destructors the other way round, each once, also when two threads call `dlopen` |
 

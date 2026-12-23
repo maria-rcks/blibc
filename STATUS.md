@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new, its protections are written and not yet checked, and it is only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -41,7 +41,8 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian 13's own programs on the shared library, in a container (`check/debian.sh`) | 28 of 28 lines give the same output and exit code as on glibc |
+| Debian 13's own programs on the shared library, in a container (`check/debian.sh`) | 32 of 32 lines give the same output and exit code as on glibc |
+| The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:
@@ -67,7 +68,7 @@ What a program frees goes back to the kernel after about a second of rest. There
 
 ## Debian programs that start
 
-Unchanged, from Debian 13, in a container where only glibc's files were replaced. `check/debian.sh` runs what is listed here and in `check/debian.list` on glibc too and compares. That they pass says that these uses work, not that all do. node has not been tried yet.
+Unchanged, from Debian 13, in a container where only glibc's files were replaced. `check/debian.sh` runs what is listed here and in `check/debian.list` on glibc too and compares. That they pass says that these uses work, not that all do.
 
 | Package | Version | What was tried |
 |---|---|---|
@@ -90,6 +91,7 @@ Unchanged, from Debian 13, in a container where only glibc's files were replaced
 | openssl | 3.5.10-1~deb13u1 | a digest |
 | xz-utils | 5.8.1-1+deb13u2 | `xz` and `zstd`, there and back |
 | binutils | 2.44-3 | `readelf`, `strings`, `objdump` |
+| nodejs | 20.19.2+dfsg-1+deb13u3 | HTTP server and `fetch`, workers, child processes, files, `crypto`, `zlib`, `Intl`, WebAssembly |
 
 ## Speed
 
