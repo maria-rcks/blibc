@@ -65,7 +65,7 @@ Each hot function has a form for any x86-64 and one for AVX2, and most string fu
 
 ## Numbers
 
-Printing and reading floating point is exact for every precision and for `long double`: the number becomes a row of nine-digit words, and doubling or halving such a row loses nothing. There is no fast path yet.
+Printing and reading floating point is exact for every precision and for `long double`: the number becomes a row of nine-digit words, and doubling or halving such a row loses nothing. Most numbers don't need that: up to 19 digits are read, and up to 17 printed, with one multiplication by the first 128 bits of a power of ten, and only what those bits can't decide goes the exact way.
 
 ## Security
 

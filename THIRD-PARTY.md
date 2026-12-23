@@ -21,6 +21,7 @@ Algorithms, written here in our own words:
 
 - Dates to days and back, in `src/time.blood`: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (https://howardhinnant.github.io/date_algorithms.html), public domain.
 - `random`, `rand` and their seeding, in `src/search.blood`: Peter Selinger, "The GLIBC random number generator", 2007 (https://www.mathstat.dal.ca/~selinger/random/), which describes the numbers in formulas. The kinds of tables for `initstate`, their sizes and the word in front of each are those of FreeBSD's `random.c`: Copyright (c) 1983, 1993 The Regents of the University of California. All rights reserved. Its license follows below.
+- Reading decimal numbers, in `src/parse.blood` and `build/numberdata.py`: Daniel Lemire, "Number Parsing at a Gigabyte per Second", 2021 (https://arxiv.org/abs/2101.11408), with Michael Eisel's method, and William Clinger, "How to Read Floating Point Numbers Accurately", 1990.
 - The last mixing step of MurmurHash3, in `rand_r`: Austin Appleby, public domain.
 
 The license of FreeBSD's `random.c` (BSD, 3 clauses):

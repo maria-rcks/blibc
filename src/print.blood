@@ -148,7 +148,12 @@ struct Spec { flags: u32, width: i64, prec: i64, size: u32, conv: u8, pos: u64, 
 @overflow(wrap) pub fn put_digits(end: u64, v: u64, base: u64, caps: bool) -> u64 needs { Raw } {
     let p = end
     let x = v
-    if base == 10 { while x != 0 { p -= 1; Raw.st8(p, (x % 10).to_u8() + 0x30); x = x / 10 }; return p }
+    if base == 10 {
+        let pairs = Raw.at("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899")
+        while x >= 100 { p -= 2; Raw.st16(p, Raw.ld16(pairs + x % 100 * 2)); x = x / 100 }
+        if x >= 10 { p -= 2; Raw.st16(p, Raw.ld16(pairs + x * 2)) } else if x != 0 { p -= 1; Raw.st8(p, x.to_u8() + 0x30) }
+        return p
+    }
     let shift: u64 = if base == 16 { 4 } else if base == 8 { 3 } else { 1 }
     let ten: u8 = if caps { 0x37 } else { 0x57 }
     while x != 0 {
@@ -399,6 +404,18 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
 
 // --- the loop
 
+/// `%d`, `%u`, and with `l` or `z`.
+@overflow(wrap) fn plain_number(mut o: Out, raw: u64, signed: bool, long: bool) needs { Raw } {
+    let b: [u8; 24] = [0u8; 24]
+    let end = Raw.addr(mut b) + 24
+    let v = if long { raw } else if signed { raw.to_i32().to_i64().to_u64() } else { raw & 0xffffffff }
+    let neg = signed && v.to_i64() < 0
+    if neg { v = 0 - v }
+    let p = if v == 0 { Raw.st8(end - 1, 0x30); end - 1 } else { put_digits(end, v, 10, false) }
+    if neg { p -= 1; Raw.st8(p, 0x2d) }
+    say(mut o, p, end - p)
+}
+
 @overflow(wrap) fn format(mut o: Out, fmt: u64, va: u64) -> i32 needs { Raw } {
     let first = errno()
     let a = Args { va: va, table: 0, next: 0 }
@@ -410,6 +427,24 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
         if Raw.ld8(q) == 0 { break }
         p = q + 1
         if Raw.ld8(p) == 0x25 { say(mut o, p, 1); p += 1; continue }
+        // most conversions are one of these, with nothing between
+        if table == 0 {
+            let c = Raw.ld8(p)
+            if c == 0x73 {
+                let t = va_word(va)
+                if t == 0 { t = Raw.at("(null)\0") }
+                say(mut o, t, length(t))
+                p += 1
+                continue
+            }
+            let long = c == 0x6c || c == 0x7a
+            let k = if long { Raw.ld8(p + 1) } else { c }
+            if k == 0x64 || k == 0x75 {
+                plain_number(mut o, va_word(va), k == 0x64, long)
+                p += if long { 2 } else { 1 }
+                continue
+            }
+        }
         let s = parse_spec(p)
         if s.pos != 0 && table == 0 {
             table = c_malloc(2048)
