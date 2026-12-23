@@ -7,9 +7,10 @@ priv const L_SERVICES: u64 = 0
 priv const L_PROTOCOLS: u64 = 1
 priv const L_NETWORKS: u64 = 2
 priv const L_HOSTS: u64 = 3
+priv const L_RPC: u64 = 5
 priv const L_ROOM: u64 = 2048
-@inline(always) @overflow(wrap) fn list_place(which: u64) -> u64 needs { Raw } { Raw.lists() + which * L_ROOM }
-@inline(always) fn list_file(which: u64) -> u64 needs { Raw } { match which { 0 => Raw.at("/etc/services\0"), 1 => Raw.at("/etc/protocols\0"), 2 => Raw.at("/etc/networks\0"), _ => Raw.at("/etc/hosts\0") } }
+@inline(always) @overflow(wrap) fn list_place(which: u64) -> u64 needs { Raw } { if which == L_RPC { kept() + K_RPC } else { Raw.lists() + which * L_ROOM } }
+@inline(always) fn list_file(which: u64) -> u64 needs { Raw } { match which { 0 => Raw.at("/etc/services\0"), 1 => Raw.at("/etc/protocols\0"), 2 => Raw.at("/etc/networks\0"), 5 => Raw.at("/etc/rpc\0"), _ => Raw.at("/etc/hosts\0") } }
 
 /// Splits one line into the entry `e`, its text in `b` and its list of names behind it. The entries of <netdb.h> begin
 /// alike: name, other names. A service then has port and protocol, a protocol its number, a network kind and number, a
@@ -45,7 +46,7 @@ priv const L_ROOM: u64 = 2048
         Raw.st8(s, 0)
         Raw.st32(e + 16, std.u16.swap_bytes((to_unsigned(second, 0, 10, false) & 0xffff).to_u16()).to_u32())
         Raw.st64(e + 24, s + 1)
-    } else if which == L_PROTOCOLS { Raw.st32(e + 16, to_unsigned(second, 0, 10, false).to_u32()) } else {
+    } else if which == L_PROTOCOLS || which == L_RPC { Raw.st32(e + 16, to_unsigned(second, 0, 10, false).to_u32()) } else {
         let v: u32 = 0
         let q = second
         while Raw.ld8(q) != 0 { let stop: [u64; 1] = [0]; let t = Raw.at_u64(mut stop); v = (v << 8) | (to_unsigned(q, t, 10, false) & 255).to_u32(); let z = Raw.ld64(t); if z == q { return false }; q = if Raw.ld8(z) == 0x2e { z + 1 } else { z } }
@@ -113,23 +114,64 @@ priv const L_ROOM: u64 = 2048
 @export("blc_getprotobynumber_r") pub fn c_getprotobynumber_r(number: i32, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_PROTOCOLS, 0, number.to_u32(), 0, e, b, n), e, out) }
 @export("blc_getnetbyname_r") pub fn c_getnetbyname_r(name: u64, e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_find(L_NETWORKS, name, 0, 0, e, b, n); if r != 0 { Raw.st32(h, 1) }; list_answer(r, e, out) }
 @export("blc_getnetbyaddr_r") pub fn c_getnetbyaddr_r(number: u32, kind: i32, e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_find(L_NETWORKS, 0, number, 0, e, b, n); if r != 0 { Raw.st32(h, 1) }; list_answer(r, e, out) }
+@export("blc_getnetbyname") @overflow(wrap) pub fn c_getnetbyname(name: u64) -> u64 needs { Raw } { let m = kept() + K_NET; let r = list_find(L_NETWORKS, name, 0, 0, m, m + 32, 1500); if r != 0 { Raw.st32(c_h_errno_location(), 1); 0 } else { m } }
+@export("blc_getnetbyaddr") @overflow(wrap) pub fn c_getnetbyaddr(number: u32, kind: i32) -> u64 needs { Raw } { let m = kept() + K_NET; let r = list_find(L_NETWORKS, 0, number, 0, m, m + 32, 1500); if r != 0 { Raw.st32(c_h_errno_location(), 1); 0 } else { m } }
+@export("blc_getrpcent") pub fn c_getrpcent() -> u64 needs { Raw } { list_next_of(L_RPC) }
+@export("blc_setrpcent") pub fn c_setrpcent(stay: i32) needs { Raw } { list_close(L_RPC) }
+@export("blc_endrpcent") pub fn c_endrpcent() needs { Raw } { list_close(L_RPC) }
+@export("blc_getrpcbyname_r") pub fn c_getrpcbyname_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_RPC, name, 0, 0, e, b, n), e, out) }
+@export("blc_getrpcbynumber_r") pub fn c_getrpcbynumber_r(number: i32, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_RPC, 0, number.to_u32(), 0, e, b, n), e, out) }
+@export("blc_getrpcbyname") @overflow(wrap) pub fn c_getrpcbyname(name: u64) -> u64 needs { Raw } { let m = kept() + K_NET + 1600; if list_find(L_RPC, name, 0, 0, m, m + 32, 1500) == 0 { m } else { 0 } }
+@export("blc_getrpcbynumber") @overflow(wrap) pub fn c_getrpcbynumber(number: i32) -> u64 needs { Raw } { let m = kept() + K_NET + 1600; if list_find(L_RPC, 0, number.to_u32(), 0, m, m + 32, 1500) == 0 { m } else { 0 } }
 @export("blc_getpwent_r") pub fn c_getpwent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { people_step(true, e, b, n, out) }
 @export("blc_getgrent_r") pub fn c_getgrent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { people_step(false, e, b, n, out) }
 
 // --- passwords, which only root may read: struct spwd is name, word, and seven numbers, -1 where there is none
 
+/// The number at `p`, up to a colon: it may be missing, but not where the line ends. Answers with where the next field
+/// begins, or 0 when this is no number or the line ends too early.
+@overflow(wrap) fn shadow_number(p0: u64, to: u64, may_end: bool) -> u64 needs { Raw } {
+    let p = p0
+    if Raw.ld8(p) == 0 { return 0 }
+    Raw.st64(to, std.u64.MAX)
+    while Raw.ld8(p) == 0x20 || Raw.ld8(p) == 9 { p += 1 }
+    let v: u64 = 0
+    let q = p
+    while Raw.ld8(q) >= 0x30 && Raw.ld8(q) <= 0x39 { v = v * 10 + (Raw.ld8(q) - 0x30).to_u64(); if v > 0xffffffff { return 0 }; q += 1 }
+    // blanks alone are no number, and not nothing either
+    if q != p { Raw.st64(to, v) } else if q != p0 { return 0 }
+    if Raw.ld8(q) == 0x3a { return q + 1 }
+    if Raw.ld8(q) == 0 && may_end { q } else { 0 }
+}
+/// A line of /etc/shadow, by which lines glibc takes: nine fields, or eight, or an older form that ends after five.
 @overflow(wrap) fn shadow_line(e: u64, line: u64) -> bool needs { Raw } {
     let p = line
-    for i in 0..9 {
-        let s = p
-        let q = find_or_end(p, 0x3a)
-        let more = Raw.ld8(q) != 0
-        Raw.st8(q, 0)
-        if i < 2 { Raw.st64(e + i * 8, s) } else { Raw.st64(e + i * 8, if Raw.ld8(s) == 0 { std.u64.MAX } else { c_strtol(s, 0, 10).to_u64() }) }
-        if !more && i < 1 { return false }
-        p = if more { q + 1 } else { q }
+    while Raw.ld8(p) == 0x20 || Raw.ld8(p) == 9 { p += 1 }
+    let c = Raw.ld8(p)
+    Raw.st64(e, p)
+    p = find_or_end(p, 0x3a)
+    for i in 5..9 { Raw.st64(e + i * 8, std.u64.MAX) }
+    if Raw.ld8(p) == 0 || Raw.ld8(p + 1) == 0 {
+        // a name alone stands for others, from NIS
+        if c != 0x2b && c != 0x2d { return false }
+        Raw.st8(p, 0)
+        for i in 1..5 { Raw.st64(e + i * 8, 0) }
+        return true
     }
-    Raw.ld8(Raw.ld64(e)) != 0
+    Raw.st8(p, 0)
+    p += 1
+    Raw.st64(e + 8, p)
+    p = find_or_end(p, 0x3a)
+    if Raw.ld8(p) == 0 { return false }
+    Raw.st8(p, 0)
+    p += 1
+    for i in 2..5 { p = shadow_number(p, e + i * 8, i == 4); if p == 0 { return false } }
+    while Raw.ld8(p) == 0x20 || Raw.ld8(p) == 9 { p += 1 }
+    if Raw.ld8(p) == 0 { return true }
+    for i in 5..8 { p = shadow_number(p, e + i * 8, i == 7); if p == 0 { return false } }
+    if Raw.ld8(p) == 0 { return true }
+    p = shadow_number(p, e + 64, true)
+    p != 0 && Raw.ld8(p) == 0 && Raw.ld8(p - 1) != 0x3a
 }
 @export("blc_getspnam_r") @overflow(wrap) pub fn c_getspnam_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
     Raw.st64(out, 0)

@@ -1,0 +1,273 @@
+/// The files of accounts beyond passwd and group: /etc/shadow and /etc/gshadow, writing entries, the lock on them, and
+/// asking for a password. From shadow(3), getpass(3), putpwent(3) and the headers <shadow.h> and <gshadow.h>.
+namespace libc;
+
+// One piece of memory for results that a function keeps to itself, made at first use: 16 KB from the kernel
+priv const K_SHADOW: u64 = 0       // the open file, then an entry of 72 bytes, then its text
+priv const K_GROUPS: u64 = 1200    // the open file, then an entry of 32 bytes, then its text and lists
+priv const K_PASSWORD: u64 = 4000
+priv const K_USER: u64 = 8100
+pub const K_RESOLVER: u64 = 8200
+pub const K_RPC: u64 = 8800
+pub const K_NET: u64 = 10848
+@overflow(wrap) pub fn kept() -> u64 needs { Raw } {
+    let at = Raw.g() + G_KEPT
+    let p = Raw.ald64(at)
+    if p != 0 { return p }
+    let r = Raw.sys6(9, 0, 16384, 3, 0x22, std.u64.MAX, 0)
+    if r < 0 && r > -4096 { c_abort() }
+    lock(Raw.g() + G_ATEXIT_LOCK)
+    p = Raw.ld64(at)
+    if p == 0 { p = r.to_u64(); Raw.ast64(at, p) } else { let _ = Raw.sys2(11, r.to_u64(), 16384) }
+    unlock(Raw.g() + G_ATEXIT_LOCK)
+    p
+}
+
+// --- /etc/shadow
+
+@export("blc_sgetspent_r") @overflow(wrap) pub fn c_sgetspent_r(s: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    let k = length(s) + 1
+    if k > n { return ERANGE }
+    let _ = copy(b, s, k)
+    if !shadow_line(e, b) { return ENOENT }
+    Raw.st64(out, e)
+    0
+}
+@export("blc_fgetspent_r") @overflow(wrap) pub fn c_fgetspent_r(f: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    loop {
+        let k = text_line(f, b, n)
+        if k <= 0 { return if k < 0 { ERANGE } else { ENOENT } }
+        if Raw.ld8(b) != 0x23 && Raw.ld8(b) != 0 && shadow_line(e, b) { Raw.st64(out, e); return 0 }
+    }
+}
+@overflow(wrap) fn kept_answer(r: i32, e: u64) -> u64 needs { Raw } { if r != 0 { set_errno(r); 0 } else { e } }
+@export("blc_sgetspent") @overflow(wrap) pub fn c_sgetspent(s: u64) -> u64 needs { Raw } { let m = kept() + K_SHADOW; let o: [u64; 1] = [0]; kept_answer(c_sgetspent_r(s, m + 8, m + 80, 1100, Raw.at_u64(mut o)), m + 8) }
+@export("blc_fgetspent") @overflow(wrap) pub fn c_fgetspent(f: u64) -> u64 needs { Raw } { let m = kept() + K_SHADOW; let o: [u64; 1] = [0]; kept_answer(c_fgetspent_r(f, m + 8, m + 80, 1100, Raw.at_u64(mut o)), m + 8) }
+@overflow(wrap) fn kept_file(at: u64, path: u64) -> u64 needs { Raw } { if Raw.ld64(at) == 0 { Raw.st64(at, c_fopen(path, Raw.at("re\0"))) }; Raw.ld64(at) }
+@overflow(wrap) fn kept_close(at: u64) needs { Raw } { if Raw.ld64(at) != 0 { let _ = c_fclose(Raw.ld64(at)); Raw.st64(at, 0) } }
+@export("blc_getspent_r") pub fn c_getspent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let f = kept_file(kept() + K_SHADOW, Raw.at("/etc/shadow\0")); Raw.st64(out, 0); if f == 0 { return errno() }; c_fgetspent_r(f, e, b, n, out) }
+@export("blc_getspent") pub fn c_getspent() -> u64 needs { Raw } { let f = kept_file(kept() + K_SHADOW, Raw.at("/etc/shadow\0")); if f == 0 { 0 } else { c_fgetspent(f) } }
+@export("blc_setspent") pub fn c_setspent() needs { Raw } { kept_close(kept() + K_SHADOW) }
+@export("blc_endspent") pub fn c_endspent() needs { Raw } { kept_close(kept() + K_SHADOW) }
+
+/// Whether a text can stand between two colons.
+@overflow(wrap) fn field_fits(s: u64) -> bool needs { Raw } { if s == 0 { return true }; let p = s; loop { let c = Raw.ld8(p); if c == 0 { return true }; if c == 0x3a || c == 10 { return false }; p += 1 } }
+@overflow(wrap) fn put_text(f: u64, s: u64) -> bool needs { Raw } { s == 0 || c_fputs(s, f) >= 0 }
+/// A number, or nothing for -1, and what follows it.
+@overflow(wrap) fn put_number(f: u64, v: u64, after: i32) -> bool needs { Raw } {
+    if v != std.u64.MAX {
+        let b: [u8; 32] = [0u8; 32]
+        let p = Raw.addr(mut b)
+        let neg = v > 0x7fffffffffffffff
+        let q = put_digits(p + 31, if neg { 0 - v } else { v }, 10, false)
+        if v == 0 { q -= 1; Raw.st8(q, 0x30) }
+        if neg { q -= 1; Raw.st8(q, 0x2d) }
+        if c_fputs(q, f) < 0 { return false }
+    }
+    after == 0 || c_fputc(after, f) >= 0
+}
+@export("blc_putspent") @overflow(wrap) pub fn c_putspent(e: u64, f: u64) -> i32 needs { Raw } {
+    if Raw.ld64(e) == 0 || !field_fits(Raw.ld64(e)) || !field_fits(Raw.ld64(e + 8)) { set_errno(EINVAL); return -1 }
+    hold(f)
+    let ok = put_text(f, Raw.ld64(e)) && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 8)) && c_fputc(0x3a, f) >= 0
+    for i in 2..9 { ok = ok && put_number(f, Raw.ld64(e + i * 8), if i < 8 { 0x3a } else { 10 }) }
+    release(f)
+    if ok { 0 } else { -1 }
+}
+@export("blc_putpwent") @overflow(wrap) pub fn c_putpwent(e: u64, f: u64) -> i32 needs { Raw } {
+    if e == 0 || f == 0 || Raw.ld64(e) == 0 || !field_fits(Raw.ld64(e)) || !field_fits(Raw.ld64(e + 8)) || !field_fits(Raw.ld64(e + 32)) || !field_fits(Raw.ld64(e + 40)) { set_errno(EINVAL); return -1 }
+    // entries for NIS have no numbers
+    let c = Raw.ld8(Raw.ld64(e))
+    let nis = c == 0x2b || c == 0x2d
+    hold(f)
+    let ok = put_text(f, Raw.ld64(e)) && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 8)) && c_fputc(0x3a, f) >= 0
+    for i in 0..2 { ok = ok && put_number(f, if nis { std.u64.MAX } else { Raw.ld32(e + 16 + i * 4).to_u64() }, 0x3a) }
+    // the real name may hold anything, and loses what would break the line
+    let g = Raw.ld64(e + 24)
+    if g != 0 { while ok && Raw.ld8(g) != 0 { let k = Raw.ld8(g); ok = c_fputc(if k == 0x3a || k == 10 { 0x20 } else { k.to_i32() }, f) >= 0; g += 1 } }
+    ok = ok && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 32)) && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 40)) && c_fputc(10, f) >= 0
+    release(f)
+    if ok { 0 } else { -1 }
+}
+/// Names with commas between them.
+@overflow(wrap) fn put_names(f: u64, list: u64) -> bool needs { Raw } {
+    if list == 0 { return true }
+    let i = list
+    while Raw.ld64(i) != 0 { if (i != list && c_fputc(0x2c, f) < 0) || c_fputs(Raw.ld64(i), f) < 0 { return false }; i += 8 }
+    true
+}
+@overflow(wrap) fn names_fit(list: u64) -> bool needs { Raw } { if list == 0 { return true }; let i = list; while Raw.ld64(i) != 0 { if !field_fits(Raw.ld64(i)) || Raw.ld8(find_or_end(Raw.ld64(i), 0x2c)) != 0 { return false }; i += 8 }; true }
+@export("blc_putgrent") @overflow(wrap) pub fn c_putgrent(e: u64, f: u64) -> i32 needs { Raw } {
+    if e == 0 || f == 0 || Raw.ld64(e) == 0 || !field_fits(Raw.ld64(e)) || !field_fits(Raw.ld64(e + 8)) || !names_fit(Raw.ld64(e + 24)) { set_errno(EINVAL); return -1 }
+    let c = Raw.ld8(Raw.ld64(e))
+    hold(f)
+    let ok = put_text(f, Raw.ld64(e)) && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 8)) && c_fputc(0x3a, f) >= 0 && put_number(f, if c == 0x2b || c == 0x2d { std.u64.MAX } else { Raw.ld32(e + 16).to_u64() }, 0x3a) && put_names(f, Raw.ld64(e + 24)) && c_fputc(10, f) >= 0
+    release(f)
+    if ok { 0 } else { -1 }
+}
+
+// --- /etc/gshadow: name, word, administrators, members
+
+/// Splits the line at `b` and puts the two lists behind its text, up to `b + n`. What is missing is empty.
+@overflow(wrap) fn gshadow_line(e: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    let p = b
+    let l = (b + length(b) + 8) & 0xfffffffffffffff8
+    if l + 16 > b + n { return ERANGE }
+    while Raw.ld8(p) == 0x20 || Raw.ld8(p) == 9 { p += 1 }
+    let c = Raw.ld8(p)
+    if c == 0 || c == 0x23 { return ENOENT }
+    let colon = find_or_end(p, 0x3a)
+    let alone = (c == 0x2b || c == 0x2d) && (Raw.ld8(colon) == 0 || Raw.ld8(colon + 1) == 0)
+    for i in 0..4 {
+        let q = if i == 3 { p + length(p) } else { find_or_end(p, 0x3a) }
+        let more = Raw.ld8(q) != 0
+        Raw.st8(q, 0)
+        if i < 2 { Raw.st64(e + i * 8, p) } else {
+            Raw.st64(e + i * 8, l)
+            let s = p
+            loop {
+                if l + 8 > b + n { return ERANGE }
+                while Raw.ld8(s) == 0x2c || Raw.ld8(s) == 0x20 || Raw.ld8(s) == 9 { s += 1 }
+                if Raw.ld8(s) == 0 { break }
+                Raw.st64(l, s)
+                l += 8
+                s = find_or_end(s, 0x2c)
+                if Raw.ld8(s) != 0 { Raw.st8(s, 0); s += 1 }
+            }
+            Raw.st64(l, 0)
+            l += 8
+        }
+        p = if more { q + 1 } else { q }
+    }
+    if alone { Raw.st64(e + 8, 0); Raw.st64(e + 16, 0) }
+    0
+}
+@export("blc_sgetsgent_r") @overflow(wrap) pub fn c_sgetsgent_r(s: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    let k = length(s) + 1
+    if k + 32 > n { return ERANGE }
+    let _ = copy(b, s, k)
+    let r = gshadow_line(e, b, n)
+    if r == 0 { Raw.st64(out, e) }
+    r
+}
+@export("blc_fgetsgent_r") @overflow(wrap) pub fn c_fgetsgent_r(f: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    loop {
+        let at = c_ftello(f)
+        let k = text_line(f, b, n)
+        if k == 0 { return ENOENT }
+        let r = if k < 0 { ERANGE } else { gshadow_line(e, b, n) }
+        if r == ERANGE && at >= 0 { let _ = c_fseeko(f, at, 0) }
+        if r != ENOENT { if r == 0 { Raw.st64(out, e) }; return r }
+    }
+}
+@export("blc_getsgnam_r") @overflow(wrap) pub fn c_getsgnam_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    let f = c_fopen(Raw.at("/etc/gshadow\0"), Raw.at("re\0"))
+    if f == 0 { return errno() }
+    let r: i32 = 0
+    loop { r = c_fgetsgent_r(f, e, b, n, out); if r != 0 { break }; if c_strcmp(Raw.ld64(e), name) == 0 { break }; Raw.st64(out, 0) }
+    let _ = c_fclose(f)
+    if r == ENOENT { 0 } else { r }
+}
+@export("blc_sgetsgent") @overflow(wrap) pub fn c_sgetsgent(s: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; kept_answer(c_sgetsgent_r(s, m + 8, m + 40, 2700, Raw.at_u64(mut o)), m + 8) }
+@export("blc_fgetsgent") @overflow(wrap) pub fn c_fgetsgent(f: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; kept_answer(c_fgetsgent_r(f, m + 8, m + 40, 2700, Raw.at_u64(mut o)), m + 8) }
+@export("blc_getsgnam") @overflow(wrap) pub fn c_getsgnam(name: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; let p = Raw.at_u64(mut o); let r = c_getsgnam_r(name, m + 8, m + 40, 2700, p); if r != 0 { set_errno(r); return 0 }; Raw.ld64(p) }
+@export("blc_getsgent_r") pub fn c_getsgent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let f = kept_file(kept() + K_GROUPS, Raw.at("/etc/gshadow\0")); Raw.st64(out, 0); if f == 0 { return errno() }; c_fgetsgent_r(f, e, b, n, out) }
+@export("blc_getsgent") pub fn c_getsgent() -> u64 needs { Raw } { let f = kept_file(kept() + K_GROUPS, Raw.at("/etc/gshadow\0")); if f == 0 { 0 } else { c_fgetsgent(f) } }
+@export("blc_setsgent") pub fn c_setsgent() needs { Raw } { kept_close(kept() + K_GROUPS) }
+@export("blc_endsgent") pub fn c_endsgent() needs { Raw } { kept_close(kept() + K_GROUPS) }
+@export("blc_putsgent") @overflow(wrap) pub fn c_putsgent(e: u64, f: u64) -> i32 needs { Raw } {
+    if Raw.ld64(e) == 0 || !field_fits(Raw.ld64(e)) || !field_fits(Raw.ld64(e + 8)) || !names_fit(Raw.ld64(e + 16)) || !names_fit(Raw.ld64(e + 24)) { set_errno(EINVAL); return -1 }
+    hold(f)
+    let ok = put_text(f, Raw.ld64(e)) && c_fputc(0x3a, f) >= 0 && put_text(f, Raw.ld64(e + 8)) && c_fputc(0x3a, f) >= 0 && put_names(f, Raw.ld64(e + 16)) && c_fputc(0x3a, f) >= 0 && put_names(f, Raw.ld64(e + 24)) && c_fputc(10, f) >= 0
+    release(f)
+    if ok { 0 } else { -1 }
+}
+
+// --- the lock, the terminal, the user
+
+/// Waits up to 15 seconds for the lock on the account files. It goes with the process.
+@export("blc_lckpwdf") @overflow(wrap) pub fn c_lckpwdf() -> i32 needs { Raw } {
+    let at = Raw.g() + G_ACCOUNT_LOCK
+    if Raw.ld32(at) != 0 { return -1 }
+    let fd = ret32(Raw.sys3(2, Raw.at("/etc/.pwd.lock\0"), 0x80041, 0x180))
+    if fd < 0 { return -1 }
+    // struct flock: a write lock on all of it
+    let l: [u64; 4] = [1, 0, 0, 0]
+    let p = Raw.at_u64(mut l)
+    let nap: [u64; 2] = [0, 50000000]
+    for turn in 0..300 {
+        let r = Raw.sys3(72, fd.to_u64(), 6, p)
+        if r == 0 { Raw.st32(at, fd.to_u32() + 1); return 0 }
+        if r != -11 && r != -13 && r != -4 { break }
+        let _ = Raw.sys2(35, Raw.at_u64(mut nap), 0)
+    }
+    let _ = Raw.sys1(3, fd.to_u64())
+    -1
+}
+@export("blc_ulckpwdf") @overflow(wrap) pub fn c_ulckpwdf() -> i32 needs { Raw } {
+    let at = Raw.g() + G_ACCOUNT_LOCK
+    let fd = Raw.ld32(at)
+    if fd == 0 { return -1 }
+    Raw.st32(at, 0)
+    ret32(Raw.sys1(3, fd.to_u64() - 1))
+}
+/// Asks on the terminal, or on the standard streams without one, and doesn't show what is typed.
+@export("blc_getpass") @overflow(wrap) pub fn c_getpass(prompt: u64) -> u64 needs { Raw } {
+    let b = kept() + K_PASSWORD
+    let tty = Raw.sys3(2, Raw.at("/dev/tty\0"), 0x80102, 0)
+    let from: u64 = if tty >= 0 { tty.to_u64() } else { 0 }
+    let to: u64 = if tty >= 0 { tty.to_u64() } else { 2 }
+    // struct termios of the kernel: echo and signals off
+    let t: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut t)
+    let quiet = Raw.sys3(16, from, 0x5401, p) == 0
+    let old = Raw.ld32(p + 12)
+    if quiet { Raw.st32(p + 12, old & 0xfffffff6); let _ = Raw.sys3(16, from, 0x5404, p) }
+    let _ = Raw.sys3(1, to, prompt, length(prompt))
+    let n: u64 = 0
+    let r: i64 = 0
+    loop {
+        let c: [u8; 1] = [0]
+        r = Raw.sys3(0, from, Raw.addr(mut c), 1)
+        if r != 1 || c[0] == 10 { break }
+        if n < 4095 { Raw.st8(b + n, c[0]); n += 1 }
+    }
+    Raw.st8(b + n, 0)
+    if quiet { Raw.st32(p + 12, old); let _ = Raw.sys3(16, from, 0x5404, p); let _ = Raw.sys3(1, to, Raw.at("\n\0"), 1) }
+    if tty >= 0 { let _ = Raw.sys1(3, from) }
+    if r <= 0 && n == 0 { return 0 }
+    b
+}
+@export("blc_cuserid") @overflow(wrap) pub fn c_cuserid(out: u64) -> u64 needs { Raw } {
+    let e = c_getpwuid(Raw.sys0(107).to_u32())
+    if e == 0 { if out != 0 { Raw.st8(out, 0) }; return out }
+    let to = if out == 0 { kept() + K_USER } else { out }
+    let _ = c_strlcpy(to, Raw.ld64(e), 9)
+    to
+}
+@export("blc_group_member") @overflow(wrap) pub fn c_group_member(id: u32) -> i32 needs { Raw } {
+    if Raw.sys0(108).to_u32() == id { return 1 }
+    let n = Raw.sys2(115, 0, 0)
+    if n <= 0 { return 0 }
+    let l = c_malloc(n.to_u64() * 4)
+    if l == 0 { return 0 }
+    let k = Raw.sys2(115, n.to_u64(), l)
+    let hit: i32 = 0
+    for i in 0..(if k > 0 { k.to_u64() } else { 0 }) { if Raw.ld32(l + i * 4) == id { hit = 1 } }
+    c_free(l)
+    hit
+}
+// --- groups of machines and users come from NIS alone, and there is none: nobody is in one
+@export("blc_innetgr") pub fn c_innetgr(group: u64, host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }
+@export("blc_setnetgrent") pub fn c_setnetgrent(group: u64) -> i32 needs { Raw } { 0 }
+@export("blc_getnetgrent") pub fn c_getnetgrent(host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }
+@export("blc_getnetgrent_r") pub fn c_getnetgrent_r(host: u64, user: u64, domain: u64, b: u64, n: u64) -> i32 needs { Raw } { 0 }
+@export("blc_endnetgrent") pub fn c_endnetgrent() needs { Raw } { }
+// --- .rhosts lets a machine in by its name alone. Nobody gets in that way here
+@export("blc_ruserok_af") pub fn c_ruserok_af(host: u64, root: i32, there: u64, here: u64, family: i32) -> i32 needs { Raw } { -1 }
+@export("blc_ruserok") pub fn c_ruserok(host: u64, root: i32, there: u64, here: u64) -> i32 needs { Raw } { -1 }
