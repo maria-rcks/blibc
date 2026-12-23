@@ -35,7 +35,7 @@ priv const S_MAP: u64 = 80         // a big block: where its mapping starts, and
 priv const S_MAP_SIZE: u64 = 88
 priv const S_REGION: u64 = 96     // the region it was cut from, or 0
 
-priv const CLASSES: u64 = 36
+priv const CLASSES: u64 = 52
 priv const SMALL_MAX: u64 = 16384
 pub const M_LOCK: u64 = 4096      // in the library's block: the shared part
 priv const M_DIRTY: u64 = 4104     // free granules that were used before, in all regions
@@ -46,13 +46,13 @@ priv const M_BIG_TIME: u64 = 4152  // u32: when a mapping was last kept, in quar
 priv const M_HINT: u64 = 4136
 priv const M_BIG: u64 = 4144       // bytes kept in the 32 entries below
 priv const M_ORPHANS: u64 = 4160   // for each class, slabs whose thread has ended
-priv const M_KEPT: u64 = 4480      // 32 freed mappings
-priv const M_FIRST: u64 = 4736     // the first region
-priv const M_HARD: u64 = 4744      // u32: the checking mode: 0 nobody has asked, 1 off, 2 on
-priv const M_JAIL: u64 = 4752      // its ring of freed blocks: 8192 entries of an address, a size and a region
-priv const M_JAIL_IN: u64 = 4760
-priv const M_JAIL_OUT: u64 = 4768
-priv const M_JAIL_BYTES: u64 = 4776
+priv const M_KEPT: u64 = 4576      // 32 freed mappings
+priv const M_FIRST: u64 = 4832     // the first region
+priv const M_HARD: u64 = 4840      // u32: the checking mode: 0 nobody has asked, 1 off, 2 on
+priv const M_JAIL: u64 = 4848      // its ring of freed blocks: 8192 entries of an address, a size and a region
+priv const M_JAIL_IN: u64 = 4856
+priv const M_JAIL_OUT: u64 = 4864
+priv const M_JAIL_BYTES: u64 = 4872
 // The library calls these only through here, once there is a heap, a second thread or an object with a
 // destructor. A direct call would put all of malloc and the threads into every program, however small.
 // These words are on the block's first page, so that asking for them touches no other
@@ -61,23 +61,25 @@ pub const M_END: u64 = 1928        // blc_heap_end
 pub const M_QUIET: u64 = 1936      // blc_call_quietly
 pub const M_STOP: u64 = 1944       // blc_cancel_now
 pub const M_DTORS: u64 = 1952      // blc_run_dtors
-pub const M_JAIL_LOCK: u64 = 4784
+pub const M_JAIL_LOCK: u64 = 4880
 priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
 priv const BIG_CLASSES: u64 = 24
 priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 
+/// Steps of 16 bytes up to 128, then four for each doubling, and above 1 KiB eight: there, a step is memory
+/// that programs feel.
 @inline(always) @overflow(wrap) fn class_of(n: u64) -> u64 {
     if n <= 128 { return if n == 0 { 0 } else { (n - 1) / 16 } }
-    // four classes for each doubling
     let x = n - 1
     let top = 63 - std.u64.leading_zeros(x)
-    8 + (top - 7) * 4 + ((x >> (top - 2)) & 3)
+    if n <= 1024 { 8 + (top - 7) * 4 + ((x >> (top - 2)) & 3) } else { 20 + (top - 10) * 8 + ((x >> (top - 3)) & 7) }
 }
 @inline(always) @overflow(wrap) fn class_size(c: u64) -> u64 {
     if c < 8 { return c * 16 + 16 }
-    let top = (c - 8) / 4 + 7;
-    (((c - 8) & 3) + 5) << (top - 2)
+    if c < 20 { let top = (c - 8) / 4 + 7; return (((c - 8) & 3) + 5) << (top - 2) }
+    let top = (c - 20) / 8 + 10;
+    (((c - 20) & 7) + 9) << (top - 3)
 }
 
 @inline(always) @overflow(wrap) fn secret() -> u64 needs { Raw } { Raw.ld64(Raw.g() + G_RANDOM) }
@@ -367,7 +369,7 @@ priv const REGION_MAX: u64 = 1024
 
 /// Where the stack of a class starts, and how many blocks it may hold.
 @inline(always) @overflow(wrap) fn stack_of(c: u64) -> (u64, u64) {
-    if c < 16 { (c * 512, 63) } else if c < 24 { (8192 + (c - 16) * 256, 31) } else { (10240 + (c - 24) * 64, 7) }
+    if c < 16 { (c * 512, 63) } else if c < 28 { (8192 + (c - 16) * 256, 31) } else { (11264 + (c - 28) * 64, 7) }
 }
 @inline(always) @overflow(wrap) fn pop(c: u64) -> u64 needs { Raw } {
     let tp = Raw.tp()
@@ -602,6 +604,9 @@ priv const REGION_MAX: u64 = 1024
     let (a, r, zero) = region_take(1)
     unlock(g + M_LOCK)
     if a == 0 { return 0 }
+    // this size has filled a slab before, so it will fill this one too: all its pages in one call, not in
+    // sixteen faults. Kernels before 5.14 don't know the call, and then the faults come
+    if zero && Raw.ld64(b) != 0 { let _ = Raw.sys3(28, a, SLAB, 23) }
     let n = words(a)
     Raw.st64(n + S_REGION, r)
     let size = class_size(c)

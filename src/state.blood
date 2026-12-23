@@ -100,18 +100,18 @@ pub const T_ROBUST: u64 = 0x108    // what the kernel reads when it ends: list, 
 pub const T_ROBUST_ON: u64 = 0x120 // u32
 pub const T_MORE_KEYS: u64 = 0x128
 pub const T_KEYS: u64 = 0x130      // the first 32 values, each with the turn of the key it was stored for
-pub const T_BINS: u64 = 0x330      // malloc: the slab in use for each of 36 sizes
-pub const T_BIG: u64 = 0x450       // malloc: big blocks kept, for each of 24 sizes
-pub const T_BIG_BYTES: u64 = 0x510
-pub const T_LOCALE: u64 = 0x518    // this thread's own locale, or 0
-pub const T_H_ERRNO: u64 = 0x520   // u32
-pub const T_DLERROR: u64 = 0x528   // dlerror's next text, and its last
-// malloc: free blocks at hand, for each of the 36 sizes a stack of addresses. Its first word is 0 and says that
+pub const T_BINS: u64 = 0x330      // malloc: the slab in use for each of 52 sizes
+pub const T_BIG: u64 = 0x4d0       // malloc: big blocks kept, for each of 24 sizes
+pub const T_BIG_BYTES: u64 = 0x590
+pub const T_LOCALE: u64 = 0x598    // this thread's own locale, or 0
+pub const T_H_ERRNO: u64 = 0x5a0   // u32
+pub const T_DLERROR: u64 = 0x5a8   // dlerror's next text, and its last
+// malloc: free blocks at hand, for each of the 52 sizes a stack of addresses. Its first word is 0 and says that
 // it is empty. T_TOP and T_LIMIT are where its last entry is and may be, counted from T_STACKS (u16 each)
-pub const T_TOP: u64 = 0x540
-pub const T_LIMIT: u64 = 0x588
-pub const T_STACKS: u64 = 0x600
-pub const T_SIZE: u64 = 0x3100
+pub const T_TOP: u64 = 0x5b8
+pub const T_LIMIT: u64 = 0x620
+pub const T_STACKS: u64 = 0x690
+pub const T_SIZE: u64 = 0x38c0
 
 /// Whether the processor is known to have AVX-512 in a form that is fast for bytes.
 @inline(always) pub fn v4() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V4) != 0 }

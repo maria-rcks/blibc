@@ -13,7 +13,7 @@ target triple = "x86_64-unknown-linux-gnu"
 @blc_stderr = internal global [256 x i8] zeroinitializer, align 16
 @blc_g = internal global [8192 x i8] zeroinitializer, align 1024
 ; the first thread's block, when the program's thread-local variables are few
-@blc_first = internal global [14592 x i8] zeroinitializer, align 4096
+@blc_first = internal global [16576 x i8] zeroinitializer, align 4096
 define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64) }
 
 define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }

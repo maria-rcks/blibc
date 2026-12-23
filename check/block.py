@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check/block.py: no two parts of the library's one block of variables may overlap. Their places are numbers in many
+"""check/block.py: no two parts of the library's one block of variables may overlap, nor of a thread's block. Their places are numbers in many
 files of src/, so a new one can land on an old one without a word from the compiler. Each line below is a part:
 the constant with its start, and where it ends."""
 import pathlib, re, sys
@@ -18,6 +18,12 @@ spans = sorted((at(n), end, n) for n, end in parts)
 for (a, e, n), (b, _, m) in zip(spans, spans[1:]):
     if e > b: print(f'{n} ({a} to {e}) runs into {m} ({b})'); bad = 1
 heap = (pathlib.Path(__file__).parent.parent / 'src/malloc.blood').read_text()
+# the thread's block: each part's size
+thread = dict(T_BINS=52 * 8, T_BIG=24 * 8, T_BIG_BYTES=8, T_LOCALE=8, T_H_ERRNO=8, T_DLERROR=16, T_TOP=104, T_LIMIT=104, T_STACKS=16 * 512 + 12 * 256 + 24 * 64, T_KEYS=512, T_MORE_KEYS=8, T_ROBUST=24)
+place = {n: int(v, 0) for n, v in re.findall(r'const (T_[A-Z_]+): u64 = (0x[0-9a-f]+)', text)}
+order = sorted((v, n) for n, v in place.items())
+for (a, n), (b, m) in zip(order, order[1:]):
+    if a + thread.get(n, 1) > b: print(f"{n} ({a:#x}, {thread.get(n, 1)} bytes) runs into {m} ({b:#x}) in the thread's block"); bad = 1
 # every word of malloc lies in the part its name says
 for n, v in re.findall(r'const (M_[A-Z_]+): u64 = (\d+)', heap):
     if not (4096 <= int(v) < at('Q_LOCK') or 1920 <= int(v) < 1960): print(f'{n} ({v}) is outside its part'); bad = 1

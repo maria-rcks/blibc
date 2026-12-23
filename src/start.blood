@@ -82,7 +82,7 @@ priv const PT_RELRO: u32 = 0x6474e552
     if (hwcap2 & 2) != 0 { Raw.set_fs(tp) } else { let _ = Raw.sys2(158, 0x1002, tp) }
 }
 /// The block's busy part, and small variables before it, share one page.
-pub const FIRST_ROOM: u64 = 14592
+pub const FIRST_ROOM: u64 = 16576
 
 /// How far a program was moved, if `ph` is the part of its file that holds the headers: they follow the 64
 /// bytes at the file's start.
