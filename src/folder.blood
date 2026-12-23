@@ -65,8 +65,3 @@ priv const DIR_SIZE: u64 = 32816
 @export("blc_rewinddir") pub fn c_rewinddir(d: u64) needs { Raw } { c_seekdir(d, 0) }
 @export("blc_alphasort") @overflow(wrap) pub fn c_alphasort(a: u64, b: u64) -> i32 needs { Raw } { c_strcmp(Raw.ld64(a) + 19, Raw.ld64(b) + 19) }
 
-// a static program has no libraries to look in
-@export("blc_dlsym") pub fn c_dlsym(h: u64, name: u64) -> u64 needs { Raw } { 0 }
-@export("blc_dlopen") pub fn c_dlopen(name: u64, how: i32) -> u64 needs { Raw } { 0 }
-@export("blc_dlclose") pub fn c_dlclose(h: u64) -> i32 needs { Raw } { -1 }
-@export("blc_dlerror") pub fn c_dlerror() -> u64 needs { Raw } { Raw.at("this static program can't load libraries\0") }

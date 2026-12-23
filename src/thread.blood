@@ -27,12 +27,12 @@ pub const TS_GONE: u32 = 3         // joined, and its stack waits for another th
     Raw.sys6(202, p, wait_op(shared, id), v.to_u64(), when, 0, 0xffffffff)
 }
 @inline(never) @overflow(wrap) fn wait_quietly(p: u64, v: u32, shared: u32, id: i32) -> i64 needs { Raw } {
-    rest_now(0)
+    heap_rest(false)
     let half: [u64; 2] = [0; 2]
     let hp = half_from_now(Raw.addr_words(mut half), if id == 0 { 0 } else { 1 })
     let r = Raw.sys6(202, p, wait_op(shared, id), v.to_u64(), hp, 0, 0xffffffff)
     if r != -110 { return r }
-    rest_now(1)
+    heap_rest(true)
     Raw.sys6(202, p, wait_op(shared, id), v.to_u64(), 0, 0, 0xffffffff)
 }
 /// The moment half a second from now by the clock `id`, written to `p`.
@@ -55,20 +55,18 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
 /// A system call in which the thread can be cancelled.
 @overflow(wrap) pub fn cancellable(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
     let r = try_cancel(n, a, b, c, d, e, f)
-    if r == STOPPED { let _ = Raw.call0(Raw.ld64(Raw.g() + M_STOP)) }
+    if r == STOPPED { cancel_now() }
     r
 }
 /// The same, but the caller has something to put right first when the answer is `STOPPED`.
 @inline(always) @overflow(wrap) fn try_cancel(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
-    if heap_is_large() { let list = [n.to_u64(), a, b, c, d, e, f]; Raw.call1(Raw.ld64(Raw.g() + M_QUIET), Raw.addr_words(mut list)).to_i64() } else { call_cancellable(n, a, b, c, d, e, f) }
+    if heap_is_large() { call_quietly(n, a, b, c, d, e, f) } else { call_cancellable(n, a, b, c, d, e, f) }
 }
-@inline(always) @overflow(wrap) fn rest_now(idle: u64) needs { Raw } { let f = Raw.ld64(Raw.g() + M_REST); if f != 0 { let _ = Raw.call1(f, idle) } }
 /// A program that waits doesn't need what it has freed. There is no thread to notice that it waits, so
 /// the one that is about to does: it waits for half a second, and if nothing came, gives the memory back
 /// and goes on waiting. Only when much is free, and only for calls that can be cut in two.
-@export("blc_call_quietly") @overflow(wrap) pub fn c_call_quietly(list: u64) -> i64 needs { Raw } { call_quietly(Raw.ld64(list).to_i64(), Raw.ld64(list + 8), Raw.ld64(list + 16), Raw.ld64(list + 24), Raw.ld64(list + 32), Raw.ld64(list + 40), Raw.ld64(list + 48)) }
-@overflow(wrap) fn call_quietly(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
-    rest_now(0)
+@inline(never) @overflow(wrap) fn call_quietly(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
+    heap_rest(false)
     let half: [u64; 4] = [0, 500000000, 0, 0]
     let hp = Raw.addr_words(mut half)
     if n == 7 || n == 232 || n == 281 {
@@ -77,14 +75,14 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
         if ms >= 0 && ms <= 500 { return call_cancellable(n, a, b, c, d, e, f) }
         let r = if n == 7 { call_cancellable(n, a, b, 500, d, e, f) } else { call_cancellable(n, a, b, c, 500, e, f) }
         if r != 0 { return r }
-        rest_now(1)
+        heap_rest(true)
         let rest = (if ms < 0 { -1i32 } else { ms - 500 }).to_i64().to_u64()
         return if n == 7 { call_cancellable(n, a, b, rest, d, e, f) } else { call_cancellable(n, a, b, c, rest, e, f) }
     }
     if n == 271 && c == 0 {
         let r = call_cancellable(n, a, b, hp, d, e, f)
         if r != 0 { return r }
-        rest_now(1)
+        heap_rest(true)
     } else if n == 35 && (Raw.ld64(a) != 0 || Raw.ld64(a + 8) > 500000000) && Raw.ld64(a) < 0x100000000 && Raw.ld64(a + 8) < 1000000000 {
         // nanosleep: half a second, and then up to the time it was to end
         let end: [u64; 2] = [0; 2]
@@ -94,7 +92,7 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
         Raw.st64(ep, Raw.ld64(ep) + Raw.ld64(a) + ns / 1000000000)
         Raw.st64(ep + 8, ns % 1000000000)
         let r = call_cancellable(35, hp, 0, 0, 0, 0, 0)
-        if r == 0 { rest_now(1); r = call_cancellable(230, 1, 1, ep, 0, 0, 0) }
+        if r == 0 { heap_rest(true); r = call_cancellable(230, 1, 1, ep, 0, 0, 0) }
         if r == -4 && b != 0 {
             let _ = clock(1, hp)
             let left = (Raw.ld64(ep) - Raw.ld64(hp)).to_i64() * 1000000000 + Raw.ld64(ep + 8).to_i64() - Raw.ld64(hp + 8).to_i64()
@@ -107,7 +105,7 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
         // a futex: its time is a moment, not a length
         let r = call_cancellable(n, a, b, c, half_from_now(hp, if (b & 256) != 0 { 0 } else { 1 }), e, f)
         if r != -110 { return r }
-        rest_now(1)
+        heap_rest(true)
     } else if n == 0 || n == 19 || n == 43 || n == 288 || (n == 45 && (d & 0x40) == 0) || (n == 47 && (c & 0x40) == 0) {
         // read, readv, accept, recvfrom, recvmsg: if the descriptor may block
         let how = Raw.sys3(72, a, 3, 0)
@@ -115,7 +113,7 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
             Raw.st64(hp + 16, (a & 0xffffffff) | 0x100000000)
             let r = call_cancellable(7, hp + 16, 1, 500, 0, 0, 0)
             if r == STOPPED { return r }
-            if r == 0 { rest_now(1) }
+            if r == 0 { heap_rest(true) }
         }
     }
     call_cancellable(n, a, b, c, d, e, f)
@@ -128,7 +126,6 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     // calls such as `pause` don't go on after a signal, not even after the one that cancels
     if r == -4 && Raw.ald32(tp + T_CANCEL) != 0 { STOPPED } else { r }
 }
-@export("blc_cancel_now") pub fn c_cancel_now() needs { Raw } { cancel_now() }
 @inline(never) @overflow(wrap) fn cancel_now() needs { Raw } {
     let tp = Raw.tp()
     Raw.st32(tp + T_CANCEL_OFF, 1)
@@ -250,7 +247,6 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
 @export("blc___cxa_thread_atexit_impl") @overflow(wrap) pub fn c_thread_atexit(f: u64, obj: u64, lib: u64) -> i32 needs { Raw } {
     let e = Raw.pub_malloc(24)
     if e == 0 { return -1 }
-    Raw.st64(Raw.g() + M_DTORS, Raw.run_dtors_at())
     let tp = Raw.tp()
     Raw.st64(e, hide(f))
     Raw.st64(e + 8, obj)
@@ -259,8 +255,7 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     0
 }
 /// Destroys the C++ `thread_local` objects of this thread. `exit` does it for its caller.
-@export("blc_run_dtors") pub fn c_run_dtors() needs { Raw } { run_dtors() }
-@overflow(wrap) fn run_dtors() needs { Raw } {
+@overflow(wrap) pub fn run_dtors() needs { Raw } {
     let p = Raw.tp() + T_DTORS
     loop {
         let e = Raw.ld64(p)
@@ -326,7 +321,6 @@ priv const STACK_MIN: u64 = 16384
 @overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) != 0 { return }
-    Raw.st64(g + M_STOP, Raw.cancel_now_at())
     let tp = Raw.tp()
     let _ = tid()
     Raw.st32(tp + T_ALIVE, 1)

@@ -26,6 +26,6 @@ int main(void) { pipe(fd); struct pollfd p = {fd[0], POLLIN}; struct timespec ts
   T("cond", 0.8, ({ pthread_mutex_lock(&m); pthread_create(&t, 0, late, (void *)1); while (!go) pthread_cond_wait(&c, &m); 0; })); pthread_mutex_unlock(&m); pthread_join(t, 0);
   T("nanosleep signal", 0.7, ({ ualarm(700000, 0); nanosleep(&ts, &rem); })); printf("rest %s\n", rem.tv_sec == 0 && rem.tv_nsec > 400000000 && rem.tv_nsec < 600000000 ? "right" : "WRONG");
   T("poll signal", 0.3, ({ ualarm(300000, 0); poll(&p, 1, -1); })); void *v;
-  for (long k = 0; k < 2; k++) { pthread_create(&t, 0, wait_for, (void *)k); usleep(k ? 200000 : 900000); double t0 = now(); pthread_cancel(t); pthread_join(t, &v); printf("cancel %d %s\n", v == PTHREAD_CANCELED, now() - t0 < 0.4 ? "at once" : "LATE"); }
+  for (long k = 0; k < 2; k++) { pthread_create(&t, 0, wait_for, (void *)k); usleep(k ? 200000 : 900000); double t0 = now(); pthread_cancel(t); pthread_join(t, &v); printf("cancel %d %s\n", v == PTHREAD_CANCELED, now() - t0 < 0.1 ? "at once" : "LATE"); }
   T("join", 0.8, ({ pthread_create(&t, 0, late, (void *)2); pthread_join(t, 0); }));
 }

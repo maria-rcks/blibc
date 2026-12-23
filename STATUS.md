@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library yet, so programs that load glibc at start can't use it: `DESIGN.md` has the plan. A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is a first shared library, `out/lib/libc.so.6`, which is its own loader. Debian 13's `git` and `python3` run on it unchanged; its coreutils and `bash` don't start yet, because names are missing, and `dlopen` doesn't exist. Its protections are written and not yet checked. Use it only in a container. A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
 
 ## What works
 
@@ -18,7 +18,8 @@ A static C library for Linux x86-64: 1,335 functions and 624 more names for them
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
-| **Missing** | the shared library and the loader, complex and `_Float128` mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `ld.so.cache`, preloading, copies, thread-local variables, constructors. Tried with two programs, no checks of its own yet |
+| **Missing** | `dlopen` and its relatives, lazy binding, message catalogs behind `gettext`, encodings with tables in `iconv`, complex and `_Float128` mathematics, what `libstdc++` needs, wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
@@ -40,7 +41,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian's own programs, Python, Node | not possible without the shared library |
+| Debian 13's own programs on the shared library, in a container | `git` makes, logs and checks a repository; `python3` runs with threads and its built-in modules. Tried by hand, not a suite yet |
 
 Where we differ from glibc on purpose:
 

@@ -26,6 +26,10 @@ cp "$lib/crt1.o" "$lib/Scrt1.o"
 "$bin/clang" -c -O2 -fPIC -Wno-override-module crt/backtrace.ll -o "$w/backtrace.o"
 "$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o" "$w/backtrace.o"
 for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"; done
+# the shared library, which is its own loader. Two more names lead to it: src/loader.blood has the rest
+"$bin/clang" -c crt/loader.s -o "$w/loader.o"
+nm --defined-only "$w/libc.o" "$w/arch.o" | awk 'NF==3{print $3}' | sort -u >"$w/names"; python3 build/share.py versions.txt "$w/names" >"$w/versions.map"
+"$bin/ld.lld" -shared -soname libc.so.6 -e __blibc_loader -z now -z relro -z separate-code --hash-style=gnu --pack-dyn-relocs=relr --version-script="$w/versions.map" --undefined-version -o "$lib/libc.so.6" "$w/loader.o" "$w/libc.o" "$w/arch.o"
 # nothing may be missing but what the linker or the program supplies
 nm -u "$w/libc.o" "$w/arch.o" | awk '$1=="U"{print $2}' | sort -u >"$w/u"; nm --defined-only "$w/libc.o" "$w/arch.o" | awk 'NF==3{print $3}' | sort -u >"$w/d"
 missing=$(comm -23 "$w/u" "$w/d" | grep -vxE '__(preinit|init|fini)_array_(start|end)|__rela_iplt_(start|end)|_init|_fini|_GLOBAL_OFFSET_TABLE_' || true)

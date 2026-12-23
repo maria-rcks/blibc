@@ -78,7 +78,9 @@ def structs(name, ret, params, call, by_ref, names, file):
 
 
 # these run before the thread has its canary, or return after it changed; no check fits there
-EARLY = {'c_start_main', 'cpu_look', 'first_thread', 'tls_place', 'tls_start', 'tls_room'}
+EARLY = {'c_start_main', 'cpu_look', 'first_thread', 'tls_place', 'tls_start', 'tls_room',
+         # the loader, up to there
+         'loader_start', 'bind_self', 'loader_thread', 'loader_words'}
 renames = [l.split() for f in aliases.split(',') for l in open(f) if l.strip() and not l.startswith('#')]
 families = [n for l in renames if l[0] == '@types' for n in l[1:]]
 renames = [l for l in renames if l[0] != '@types']

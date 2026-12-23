@@ -55,16 +55,6 @@ define i64 @blp_spawn_child() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc
 
 declare void @blc_thread_entry(i64)
 declare void @blc_on_cancel(i32, i64, i64)
-declare void @blc_heap_rest(i64)
-declare void @blc_heap_end()
-declare void @blc_run_dtors()
-define i64 @blp_run_dtors_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_run_dtors to i64) }
-declare void @blc_cancel_now()
-define i64 @blp_cancel_now_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_cancel_now to i64) }
-declare i64 @blc_call_quietly(i64)
-define i64 @blp_call_quietly_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_call_quietly to i64) }
-define i64 @blp_heap_rest_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_heap_rest to i64) }
-define i64 @blp_heap_end_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_heap_end to i64) }
 declare void @blc_on_ids(i32)
 define i64 @blp_thread_entry() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_thread_entry to i64) }
 define i64 @blp_on_cancel() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_cancel to i64) }

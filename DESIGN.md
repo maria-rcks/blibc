@@ -97,7 +97,7 @@ A pattern becomes a small program. Its threads all run at once, and a table says
 
 ## The shared library and the loader
 
-Not built yet: this is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
+Step 1 below is built, and most of step 2: `src/loader.blood`. The rest is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
 
 ### What Debian's programs ask for
 
@@ -129,7 +129,7 @@ Every protection below exists in glibc's loader and has a check before the loade
 | Protection | Rule |
 |---|---|
 | Read-only relocations | `PT_GNU_RELRO` of every file becomes read-only after its relocations, the loader's own first |
-| Immediate binding | `DF_BIND_NOW`, `DF_1_NOW` and `LD_BIND_NOW` are obeyed. The first version always binds at once, so no table of functions stays writable |
+| Immediate binding | the first version always binds at once, also where a file doesn't ask for it. A function that nobody has stops a file that asks for immediate binding (`DF_BIND_NOW`, `DF_1_NOW`) at the start, and any other when it is called, as with glibc |
 | Writable or executable | segments get their own rights and no more. A library that wants an executable stack is refused, and so is one with relocations in its code |
 | Random addresses | every library goes where the kernel puts it |
 | Programs with borrowed rights (`AT_SECURE`) | `LD_LIBRARY_PATH`, `LD_AUDIT`, `LD_DEBUG` and the others are ignored and removed, with the list glibc removes. `LD_PRELOAD` counts only for names without a slash, found in the system's folders, whose file is set-user-ID itself. `$ORIGIN` counts only when it leads to one of the system's folders |

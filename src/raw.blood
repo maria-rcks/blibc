@@ -138,11 +138,6 @@ extern service Raw {
     fn cancel_window(which: u32) -> u64 = "blp_cancel_window"
     fn thread_entry() -> u64 = "blp_thread_entry"
     fn on_cancel() -> u64 = "blp_on_cancel"
-    fn heap_rest_at() -> u64 = "blp_heap_rest_at"
-    fn call_quietly_at() -> u64 = "blp_call_quietly_at"
-    fn cancel_now_at() -> u64 = "blp_cancel_now_at"
-    fn run_dtors_at() -> u64 = "blp_run_dtors_at"
-    fn heap_end_at() -> u64 = "blp_heap_end_at"
     fn on_ids() -> u64 = "blp_on_ids"
     fn u_kinds() -> u64 = "blp_u_kinds"
     fn u_kinds_n() -> u64 = "blp_u_kinds_n"
@@ -196,6 +191,14 @@ extern service Raw {
     fn keys() -> u64 = "blp_keys"
     fn jump(buf: u64, v: i32) = "longjmp"
 
+    // the loader: prim/loader.ll and crt/loader.s
+    fn tls_reserve() -> u64 = "blp_tls_reserve"
+    fn r_debug() -> u64 = "blp_r_debug"
+    fn stack_end() -> u64 = "blp_stack_end"
+    fn single_threaded() -> u64 = "blp_single_threaded"
+    fn tls_fixed() -> u64 = "blp_tls_fixed"
+    fn late() -> u64 = "blp_late"
+    fn obstack_failed() -> u64 = "blp_obstack_failed"
     // floating point: prim/longdouble.ll
     fn at_f64(mut b: [f64]) -> u64 = "blp_addr"
     fn at_u64(mut b: [u64]) -> u64 = "blp_addr"

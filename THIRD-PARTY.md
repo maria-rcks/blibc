@@ -31,6 +31,8 @@ The MIT license:
 
 `prim/unicode.ll` holds what glibc's functions answered about each character. `src/texts.blood` holds the messages they returned.
 
+The loader, `src/loader.blood`, is our own, from the ELF gABI, the x86-64 psABI and U. Drepper's "ELF Handling For Thread-Local Storage". That loader and library are one file is an idea of musl's. `versions.txt` holds the version of each public name of glibc, read from the symbol tables of Debian's `libc6`.
+
 Algorithms, written here in our own words:
 
 - Dates to days and back, in `src/time.blood`: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (https://howardhinnant.github.io/date_algorithms.html), public domain.
