@@ -65,6 +65,10 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
     - Not kept: a look after every 64 calls instead of by the clock. A program that uses many sizes at random lost its stock too early: `big/16` 4.5 → 63 ns. Fetching a slab's pages by quarters, or not ahead at all, saved 2 MB at most.
 19. **A free mutex and a semaphore that isn't empty are taken in the first function.** ns alone: mutex 5.6 → 3.6 (glibc 3.3), semaphore 4.7 → 4.1 (4.3).
     - Not kept: `strncmp` without a branch on whether the difference lies before `n`. No difference.
+20. **`free` needs no stack of its own.** Its two error paths were calls, so each `free` saved a register for them. Now they jump to the slow way, which finds the same fault again and names it. 1,000 blocks in use, one thread: 7.1 → 6.7 ns (mimalloc 6.7, glibc 8.5).
+    - Not kept: long copies from the start of a cache line instead of a multiple of 32 bytes. `memcpy` of 4 KB to 1 MB didn't move more than the noise.
+
+From here on `bench/table.py --lost` decides the order: it shows how often real programs call each lost row, and puts first what costs them most. A row that nobody was seen to call comes last.
 
 ## The table after step 11
 
