@@ -22,7 +22,7 @@ def read(path):
     # a call's best time is the one without disturbance; rows with several threads or processes have no such floor
     for (part, _, _), libs in rows.items():
         for lib, v in libs.items():
-            libs[lib] = min(v) if part in ('strings', 'numbers', 'size') else statistics.median(v)
+            libs[lib] = min(v) if part in ('strings', 'recorded', 'numbers', 'size') else statistics.median(v)
     return head, rows
 def best(libs):
     others = {l: v for l, v in libs.items() if l != 'blibc'}
