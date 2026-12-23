@@ -15,3 +15,7 @@ clang -static -nostdlib -fuse-ld=lld -Wl,--gc-sections out/lib/crt1.o hello.o ou
 It needs Blood 0.0.19, and clang, lld and LLVM 18 or newer. `DESIGN.md` explains how it works, `STATUS.md` what works.
 
 Never put it in place of a system's own C library. Try it in a container or a virtual machine.
+
+## License
+
+[MIT](LICENSE). [THIRD-PARTY.md](THIRD-PARTY.md) names what comes from others.
