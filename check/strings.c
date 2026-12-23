@@ -25,7 +25,7 @@ static char *page(void) { char *p = mmap(0, N + 8192, 3, 34, -1, 0); mprotect(p,
 int main(int c, char **v) {
   long rounds = c > 1 ? atol(v[1]) : 200000; if (c > 2) s ^= strtoull(v[2], 0, 0) * 0x9e3779b97f4a7c15ull;
   char *A = page(), *B = page(), *C = page(), *D = page();
-  for (int mode = 0; mode < 3; mode++) {
+  for (int mode = 0; mode < 4; mode++) {
     if (!my___blibc_test_cpu(mode)) { printf("mode %d: not on this processor\n", mode); continue; }
     for (long i = 0; i < rounds; i++) {
       unsigned max = rnd(20) == 0 ? 9000 : rnd(4) == 0 ? 600 : 70, n = rnd(max), alpha = 1 + rnd(rnd(3) ? 3 : 200);

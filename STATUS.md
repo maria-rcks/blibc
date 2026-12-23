@@ -7,7 +7,7 @@ A static C library for Linux x86-64: 1,034 functions and 197 more names for them
 | Part | State |
 |---|---|
 | Start and end of a program | constructors, thread-local variables, IFUNCs a program brings, `atexit`, `abort`, programs that can move (`-static-pie`) |
-| Strings and memory | all common functions, AVX2 or plain by processor; no AVX-512 forms |
+| Strings and memory | all common functions, plain, AVX2 or AVX-512 by processor |
 | Allocator | a store for each thread, blocks freed by other threads, memory given back. It has no settings: `mallopt` returns 0 |
 | Threads | start, join, cancellation, keys, all kinds of mutex except priority ceilings, conditions, semaphores, read-write locks, barriers, C11 threads |
 | Streams | every kind of buffer, `popen`, `open_memstream`, `fmemopen`, `fopencookie`, wide characters |
@@ -27,7 +27,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Check | Result |
 |---|---|
 | One object file, linked with both libraries, same random seeds: numbers, streams, heap, dates, processes, texts and patterns by format, letters, threads | equal, except for the differences listed below |
-| String functions against glibc, blocks at the edge of a page | 6.4 million rounds in each of three modes (plain, AVX2, AVX2 with `rep movsb`), equal |
+| String functions against glibc, blocks at the edge of a page | 3.2 million rounds in each of four modes (plain, AVX2, AVX2 with `rep movsb`, AVX-512), equal |
 | Regular expressions against glibc, 24,000 patterns, with every group | 29 lines differ, listed with their causes in `check/known/patterns`: 7 in the verdict or the match, 22 only in a group |
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
 | Mathematics against glibc, 1.6 million values each | never more than one unit in the last place apart, `log10` two; rounding and remainders equal |

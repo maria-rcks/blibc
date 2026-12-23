@@ -23,6 +23,8 @@ priv const PT_RELRO: u32 = 0x6474e552
     let b7 = Raw.cpuid_ab(7, 0) >> 32
     if (b7 & 0x200) != 0 { bits = bits | CPU_ERMS }
     if (c1 & 0x28401000) == 0x28401000 && (Raw.xgetbv() & 6) == 6 && (b7 & 0x128) == 0x128 { bits = bits | CPU_V3 }
+    // F, DQ, BW and VL, and VBMI2, which the processors lack that slow down for 64-byte registers
+    if (bits & CPU_V3) != 0 && (Raw.xgetbv() & 0xe6) == 0xe6 && (b7 & 0xc0030000) == 0xc0030000 && (Raw.cpuid_cd(7, 0) & 0x40) != 0 { bits = bits | CPU_V4 }
     bits
 }
 

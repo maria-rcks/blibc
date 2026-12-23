@@ -28,7 +28,7 @@ What the compiler can't do, and what stands in for it:
 | Functions with `...` | `prim/varargs.ll` takes the arguments and passes a `va_list`, which Blood reads by its ABI layout |
 | `long double` | its 80 bits as two integers; one function in `prim/varargs.ll` loads a result |
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
-| Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py` |
+| Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py`, `*_v4` AVX-512 |
 | Jumps out of a call, new threads, signal return, the first instructions of a program | `crt/`, 281 lines of assembly |
 
 `Vec`, `Map`, a growing `str` and text with `$name` need Blood's heap, so the library doesn't use them. `Option`, tuples, `match` and generics work.
@@ -48,7 +48,7 @@ The small C program of `print` in `bench/build.sh` makes 6 system calls in its l
 
 ## Choosing code by processor
 
-Each hot function has a form for any x86-64 and one for AVX2. It chooses with one branch on a word that is filled in once. glibc uses IFUNC, where the loader patches a table at each start. A branch the processor predicts costs less than that table, and needs no relocation. Programs that bring IFUNCs of their own are served.
+Each hot function has a form for any x86-64 and one for AVX2, and most string functions one for AVX-512. It chooses with one branch on a word that is filled in once. glibc uses IFUNC, where the loader patches a table at each start. A branch the processor predicts costs less than that table, and needs no relocation. Programs that bring IFUNCs of their own are served.
 
 ## Memory
 

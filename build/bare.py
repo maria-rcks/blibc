@@ -8,7 +8,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
 - `x` is published as a weak alias of `blc_x`, and so is each `new old` line of ALIASES. Weak, so a
   program's own `x` wins and the library's inside calls still reach ours.
 - Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
-- Functions named *_v3 may use AVX2. Everything else runs on any x86-64.
+- Functions named *_v3 may use AVX2, and *_v4 AVX-512 too. Everything else runs on any x86-64.
 - No function may be turned into a call to the C library, since this is it.
 - Every `blp_` function must have the types Blood calls it with: the linker would not say a word.
 - The runtime's own file is left out. Whatever still needs it fails to link.
@@ -17,6 +17,7 @@ import os, re, sys
 
 src, out, aliases, prims = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 V3 = '"target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt"'
+V4 = V3[:-1] + ',+avx512f,+avx512bw,+avx512dq,+avx512vl"'
 define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 names = {}
@@ -37,6 +38,8 @@ for f in sorted(os.listdir(src)):
             l = ''
         elif re.match(r'^define .*_v3\$', l):
             l = l[:-1] + V3 + ' {' if l.endswith('{') else l
+        elif re.match(r'^define .*_v4\$', l):
+            l = l[:-1] + V4 + ' {' if l.endswith('{') else l
         d = re.match(r'^define .*@"?blood\$[^"(]*libc\.(\w+)\$', l)
         if d and l.endswith('{') and d[1] not in EARLY:
             l = l[:-1] + 'sspstrong {'

@@ -1,10 +1,11 @@
 /// Bytes and strings. Each hot function has a form for any x86-64 (16 bytes at a time) and one for
-/// AVX2 (32 at a time, `_v3`), and chooses with one well-predicted branch. What fits in 32 bytes is done
-/// before that. A read may go past the end of a string, but never onto a page the string isn't on.
+/// AVX2 (32 at a time, `_v3`), most have one for AVX-512 (64, `_v4`), and they choose with one or two
+/// well-predicted branches. What fits in 32 bytes is done before that. A read may go past the end of a string, but never onto a page the string isn't on.
 namespace libc;
 
 /// Whether `size` bytes from `p` stay on its page.
 @inline(always) @overflow(wrap) fn on_page(p: u64, size: u64) -> bool { (p & 4095) <= 4096 - size }
+@inline(always) fn first64(m: u64) -> u64 { std.u64.trailing_zeros(m) }
 @inline(always) fn first32(m: u32) -> u64 { std.u32.trailing_zeros(m).to_u64() }
 
 // --- length and search
@@ -32,7 +33,7 @@ namespace libc;
         p += 32
     }
 }
-@overflow(wrap) fn length_v1(s: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn length_v1(s: u64) -> u64 needs { Raw } {
     let p = s & 0xfffffffffffffff0
     if on_page(s, 16) {
         let m = Raw.eq16(s, 0)
@@ -55,7 +56,29 @@ namespace libc;
         p += 16
     }
 }
-@export("blc_strlen") pub fn c_strlen(s: u64) -> u64 needs { Raw } { if v3() { length_v3(s) } else { length_v1(s) } }
+@overflow(wrap) fn length_v4(s: u64) -> u64 needs { Raw } {
+    let p = s & 0xffffffffffffffc0
+    if on_page(s, 64) {
+        let m = Raw.eq64_v4(s, 0)
+        if m != 0 { return first64(m) }
+    } else {
+        let m = Raw.eq64_v4(p, 0) >> (s & 63)
+        if m != 0 { return first64(m) }
+    }
+    for _ in 0..4 {
+        p += 64
+        let m = Raw.eq64_v4(p, 0)
+        if m != 0 { return p - s + first64(m) }
+    }
+    p = (p + 64) & 0xffffffffffffff00
+    while Raw.any256_v4(p, 0) == 0 { p += 256 }
+    loop {
+        let m = Raw.eq64_v4(p, 0)
+        if m != 0 { return p - s + first64(m) }
+        p += 64
+    }
+}
+@export("blc_strlen") pub fn c_strlen(s: u64) -> u64 needs { Raw } { if v4() { length_v4(s) } else if v3() { length_v3(s) } else { length_v1(s) } }
 @inline(always) pub fn length(s: u64) -> u64 needs { Raw } { c_strlen(s) }
 
 /// The first `c` in `n` bytes, or 0. A read past `n` is safe up to the byte that is found.
@@ -90,7 +113,7 @@ namespace libc;
         p += 32
     }
 }
-@overflow(wrap) fn find_v1(s: u64, c: u8, n: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn find_v1(s: u64, c: u8, n: u64) -> u64 needs { Raw } {
     if n == 0 { return 0 }
     let p = s & 0xfffffffffffffff0
     if on_page(s, 16) {
@@ -123,7 +146,38 @@ namespace libc;
         p += 16
     }
 }
-@export("blc_memchr") pub fn c_memchr(s: u64, c: i32, n: u64) -> u64 needs { Raw } { if v3() { find_v3(s, c.to_u8(), n) } else { find_v1(s, c.to_u8(), n) } }
+@overflow(wrap) fn find_v4(s: u64, c: u8, n: u64) -> u64 needs { Raw } {
+    if n == 0 { return 0 }
+    let p = s & 0xffffffffffffffc0
+    if on_page(s, 64) {
+        let m = Raw.eq64_v4(s, c.to_u32())
+        if m != 0 { let k = first64(m); return if k < n { s + k } else { 0 } }
+        if n <= 64 { return 0 }
+    } else {
+        let m = Raw.eq64_v4(p, c.to_u32()) >> (s & 63)
+        if m != 0 { let k = first64(m); return if k < n { s + k } else { 0 } }
+        if n <= 64 - (s & 63) { return 0 }
+    }
+    let end = if s + n < s { std.u64.MAX } else { s + n }
+    for _ in 0..4 {
+        p += 64
+        if p >= end { return 0 }
+        let m = Raw.eq64_v4(p, c.to_u32())
+        if m != 0 { let at = p + first64(m); return if at < end { at } else { 0 } }
+    }
+    p = (p + 64) & 0xffffffffffffff00
+    loop {
+        if p >= end { return 0 }
+        if Raw.any256_v4(p, c.to_u32()) != 0 { break }
+        p += 256
+    }
+    loop {
+        let m = Raw.eq64_v4(p, c.to_u32())
+        if m != 0 { let at = p + first64(m); return if at < end { at } else { 0 } }
+        p += 64
+    }
+}
+@export("blc_memchr") pub fn c_memchr(s: u64, c: i32, n: u64) -> u64 needs { Raw } { if v4() { find_v4(s, c.to_u8(), n) } else if v3() { find_v3(s, c.to_u8(), n) } else { find_v1(s, c.to_u8(), n) } }
 @inline(always) pub fn find(s: u64, c: u8, n: u64) -> u64 needs { Raw } { c_memchr(s, c.to_i32(), n) }
 
 /// The first `c` in a string, or the string's end; or, if `only`, 0 in place of the end.
@@ -173,12 +227,36 @@ namespace libc;
         p += 16
     }
 }
+@inline(always) @overflow(wrap) fn seek_v4(s: u64, c: u8, only: bool) -> u64 needs { Raw } {
+    let p = s & 0xffffffffffffffc0
+    if on_page(s, 64) {
+        let m = Raw.eqz64_v4(s, c.to_u32())
+        if m != 0 { return found(s + first64(m), c, only) }
+    } else {
+        let m = Raw.eqz64_v4(p, c.to_u32()) >> (s & 63)
+        if m != 0 { return found(s + first64(m), c, only) }
+    }
+    for _ in 0..4 {
+        p += 64
+        let m = Raw.eqz64_v4(p, c.to_u32())
+        if m != 0 { return found(p + first64(m), c, only) }
+    }
+    p = (p + 64) & 0xffffffffffffff00
+    while Raw.anyz256_v4(p, c.to_u32()) == 0 { p += 256 }
+    loop {
+        let m = Raw.eqz64_v4(p, c.to_u32())
+        if m != 0 { return found(p + first64(m), c, only) }
+        p += 64
+    }
+}
+fn find_or_end_v4(s: u64, c: u8) -> u64 needs { Raw } { seek_v4(s, c, false) }
+fn find_only_v4(s: u64, c: u8) -> u64 needs { Raw } { seek_v4(s, c, true) }
 fn find_or_end_v3(s: u64, c: u8) -> u64 needs { Raw } { seek_v3(s, c, false) }
-fn find_or_end_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, false) }
+@inline(never) fn find_or_end_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, false) }
 fn find_only_v3(s: u64, c: u8) -> u64 needs { Raw } { seek_v3(s, c, true) }
-fn find_only_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, true) }
-@export("blc_strchr") pub fn c_strchr(s: u64, c: i32) -> u64 needs { Raw } { if v3() { find_only_v3(s, c.to_u8()) } else { find_only_v1(s, c.to_u8()) } }
-@export("blc_strchrnul") pub fn c_strchrnul(s: u64, c: i32) -> u64 needs { Raw } { if v3() { find_or_end_v3(s, c.to_u8()) } else { find_or_end_v1(s, c.to_u8()) } }
+@inline(never) fn find_only_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, true) }
+@export("blc_strchr") pub fn c_strchr(s: u64, c: i32) -> u64 needs { Raw } { if v4() { find_only_v4(s, c.to_u8()) } else if v3() { find_only_v3(s, c.to_u8()) } else { find_only_v1(s, c.to_u8()) } }
+@export("blc_strchrnul") pub fn c_strchrnul(s: u64, c: i32) -> u64 needs { Raw } { if v4() { find_or_end_v4(s, c.to_u8()) } else if v3() { find_or_end_v3(s, c.to_u8()) } else { find_or_end_v1(s, c.to_u8()) } }
 @inline(always) pub fn find_or_end(s: u64, c: u8) -> u64 needs { Raw } { c_strchrnul(s, c.to_i32()) }
 
 /// The last `c` in `n` bytes, or 0.
@@ -246,12 +324,23 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     if n <= 16 { copy_small(d, s, n); return d }
     if n <= 32 { Raw.cpe16(d, s, n); return d }
     if n <= 64 { copy_64(d, s, n); return d }
-    if v3() { copy_v3(d, s, n) } else { copy_v1(d, s, n) }
+    if v4() { copy_v4(d, s, n) } else if v3() { copy_v3(d, s, n) } else { copy_v1(d, s, n) }
 }
 @inline(always) pub fn copy(d: u64, s: u64, n: u64) -> u64 needs { Raw } { c_memcpy(d, s, n) }
 
+// The forms below answer with `d` as a value of its own. If the optimizer saw that it is `d`, the entry
+// would keep it across a call instead of ending in a jump.
+
+/// More than 64 bytes. The long ones are the same as with AVX2: clearing registers is little to them.
+fn copy_v4(to: u64, s: u64, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
+    if n <= 128 { Raw.cpe64_v4(d, s, n); return d }
+    if n <= 256 { Raw.cpe128_v4(d, s, n); return d }
+    copy_long_v3(d, s, n)
+}
 /// More than 64 bytes.
-@overflow(wrap) fn copy_v3(d: u64, s: u64, n: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn copy_v3(to: u64, s: u64, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
     if n <= 128 {
         let a = Raw.ldv32_v3(s)
         let b = Raw.ldv32_v3(s + 32)
@@ -284,7 +373,8 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     }
     copy_long_v3(d, s, n)
 }
-@overflow(wrap) fn copy_long_v3(d: u64, s: u64, n: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn copy_long_v3(to: u64, s: u64, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
     if d - s >= n {
         // from the start; the last 128 bytes are read first, and written last
         let t0 = Raw.ldv32_v3(s + n - 128)
@@ -345,7 +435,8 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     d
 }
 /// More than 32 bytes, 16 at a time.
-@overflow(wrap) fn copy_v1(d: u64, s: u64, n: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn copy_v1(to: u64, s: u64, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
     let a = Raw.ldv16(s)
     let b = Raw.ldv16(s + 16)
     let y = Raw.ldv16(s + n - 32)
@@ -379,6 +470,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 
 @export("blc_memset") @overflow(wrap) pub fn c_memset(d: u64, v: i32, n: u64) -> u64 needs { Raw } {
     let c = v.to_u8()
+    if v4() { return fill_v4(d, c, n) }
     if n <= 32 {
         if n >= 16 { Raw.set16(d, c); Raw.set16(d + n - 16, c); return d }
         let w = c.to_u64() * 0x0101010101010101
@@ -391,8 +483,16 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     if v3() { fill_v3(d, c, n) } else { fill_v1(d, c, n) }
 }
 @inline(always) pub fn fill(d: u64, c: u8, n: u64) -> u64 needs { Raw } { c_memset(d, c.to_i32(), n) }
+fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
+    if n <= 64 { Raw.setm64_v4(d, c.to_u32(), n); return d }
+    if n <= 128 { Raw.sete64_v4(d, c.to_u32(), n); return d }
+    if n <= 256 { Raw.sete128_v4(d, c.to_u32(), n); return d }
+    fill_v3(d, c, n)
+}
 /// More than 64 bytes.
-@overflow(wrap) fn fill_v3(d: u64, c: u8, n: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
     Raw.set32_v3(d, c)
     Raw.set32_v3(d + n - 32, c)
     Raw.set32_v3(d + 32, c)
@@ -419,7 +519,8 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     }
     d
 }
-@overflow(wrap) fn fill_v1(d: u64, c: u8, n: u64) -> u64 needs { Raw } {
+@inline(never) @overflow(wrap) fn fill_v1(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
+    let d = Raw.same(to)
     Raw.set16(d, c)
     Raw.set16(d + 16, c)
     Raw.set16(d + n - 32, c)
@@ -480,10 +581,39 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     if to_end { d + n } else { d }
 }
 @inline(always) fn copy_long_text_v3(d: u64, s: u64, n: u64) -> u64 needs { Raw } { if n > 64 { copy_v3(d, s, n) } else { c_memcpy(d, s, n) } }
+@inline(always) @overflow(wrap) fn copy_text_v4(d: u64, s: u64, to_end: bool) -> u64 needs { Raw } {
+    let from = s
+    if on_page(s, 64) {
+        let m = Raw.cpz64_v4(d, s)
+        if m != 0 { return if to_end { d + first64(m) } else { d } }
+        // from here on at multiples of 64, a few bytes of which are there already
+        from = (s + 64) & 0xffffffffffffffc0
+    } else {
+        // byte by byte up to the page's end
+        let stop = (s + 64) & 0xffffffffffffffc0
+        while from < stop {
+            let c = Raw.ld8(from)
+            Raw.st8(d + (from - s), c)
+            if c == 0 { return if to_end { d + (from - s) } else { d } }
+            from += 1
+        }
+    }
+    let to = d + (from - s)
+    loop {
+        let m = Raw.cpz64_v4(to, from)
+        if m != 0 { return if to_end { to + first64(m) } else { d } }
+        from += 64
+        to += 64
+    }
+}
+fn strcpy_v4(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v4(d, s, false) }
+fn stpcpy_v4(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v4(d, s, true) }
+@inline(never) @overflow(wrap) fn strcpy_v1(d: u64, s: u64) -> u64 needs { Raw } { c_memcpy(d, s, length_v1(s) + 1) }
+@inline(never) @overflow(wrap) fn stpcpy_v1(d: u64, s: u64) -> u64 needs { Raw } { let n = length_v1(s); c_memcpy(d, s, n + 1) + n }
 fn strcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, false) }
 fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
-@export("blc_strcpy") pub fn c_strcpy(d: u64, s: u64) -> u64 needs { Raw } { if v3() { strcpy_v3(d, s) } else { c_memcpy(d, s, length_v1(s) + 1) } }
-@export("blc_stpcpy") @overflow(wrap) pub fn c_stpcpy(d: u64, s: u64) -> u64 needs { Raw } { if v3() { stpcpy_v3(d, s) } else { let n = length_v1(s); c_memcpy(d, s, n + 1) + n } }
+@export("blc_strcpy") pub fn c_strcpy(d: u64, s: u64) -> u64 needs { Raw } { if v4() { strcpy_v4(d, s) } else if v3() { strcpy_v3(d, s) } else { strcpy_v1(d, s) } }
+@export("blc_stpcpy") @overflow(wrap) pub fn c_stpcpy(d: u64, s: u64) -> u64 needs { Raw } { if v4() { stpcpy_v4(d, s) } else if v3() { stpcpy_v3(d, s) } else { stpcpy_v1(d, s) } }
 @export("blc_stpncpy") @overflow(wrap) pub fn c_stpncpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } {
     let k = c_strnlen(s, n)
     let _ = copy(d, s, k)
@@ -522,6 +652,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
 @inline(always) @overflow(wrap) fn differ_at(a: u64, b: u64, i: u64, m: u32) -> i32 needs { Raw } { let k = i + first32(m); byte_diff(a + k, b + k) }
 
 @export("blc_memcmp") @overflow(wrap) pub fn c_memcmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if v4() { return compare_v4(a, b, n) }
     if n <= 16 {
         if n >= 8 {
             let x = std.u64.swap_bytes(Raw.ld64(a))
@@ -548,6 +679,33 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     if v3() { compare_v3(a, b, n) } else { compare_v1(a, b, n) }
 }
 @inline(always) pub fn compare(a: u64, b: u64, n: u64) -> i32 needs { Raw } { c_memcmp(a, b, n) }
+@inline(always) @overflow(wrap) fn differ_64(a: u64, b: u64, i: u64, m: u64) -> i32 needs { Raw } { let k = i + first64(m); byte_diff(a + k, b + k) }
+@overflow(wrap) fn compare_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if n <= 64 {
+        let m = Raw.nem64_v4(a, b, n)
+        return if m == 0 { 0 } else { differ_64(a, b, 0, m) }
+    }
+    if n <= 128 {
+        let m = Raw.ne64_v4(a, b)
+        let z = Raw.ne64_v4(a + n - 64, b + n - 64)
+        if (m | z) == 0 { return 0 }
+        return if m != 0 { differ_64(a, b, 0, m) } else { differ_64(a, b, n - 64, z) }
+    }
+    let i: u64 = 0
+    let m = Raw.ne64_v4(a, b)
+    if m != 0 { return differ_64(a, b, 0, m) }
+    if n > 512 {
+        i = 64 - (a & 63)
+        while i + 256 < n && Raw.diff256_v4(a + i, b + i) == 0 { i += 256 }
+    } else { i = 64 }
+    while i + 64 < n {
+        m = Raw.ne64_v4(a + i, b + i)
+        if m != 0 { return differ_64(a, b, i, m) }
+        i += 64
+    }
+    m = Raw.ne64_v4(a + n - 64, b + n - 64)
+    if m == 0 { 0 } else { differ_64(a, b, n - 64, m) }
+}
 /// More than 32 bytes.
 @overflow(wrap) fn compare_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     // equal ones are the common case: look at all of it first, and for the place only if it differs
@@ -568,7 +726,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     let m = Raw.ne32_v3(a + n - 32, b + n - 32)
     if m == 0 { 0 } else { differ_at(a, b, n - 32, m) }
 }
-@overflow(wrap) fn compare_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+@inline(never) @overflow(wrap) fn compare_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n >= 256 && v3_after_all() { return compare_v3(a, b, n) }
     let i: u64 = 0
     while i + 64 <= n && Raw.diff64(a + i, b + i) == 0 { i += 64 }
@@ -583,14 +741,9 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
 
 /// Compares two strings, at most `n` bytes. The first bytes decide most of the time. Long ones go on
 /// with `a` at a multiple of the step, so that only `b` can come to a page's end inside one.
-@inline(always) @overflow(wrap) fn text_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+@inline(always) @overflow(wrap) fn text_long_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     let i: u64 = 0
-    if ((a | b) & 4095) <= 4064 {
-        let m = Raw.nez32_v3(a, b)
-        if m != 0 { let k = first32(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
-        if n <= 32 { return 0 }
-        i = 32 - (a & 31)
-    } else {
+    if ((a | b) & 4095) <= 4064 { i = 32 - (a & 31) } else {
         // the same, a byte at a time, up to where `a` is at a multiple of 32
         let stop = 32 - (a & 31)
         while i < stop {
@@ -634,6 +787,79 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
         i += 32
     }
 }
+@inline(always) @overflow(wrap) fn text_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if ((a | b) & 4095) <= 4064 {
+        let m = Raw.nez32_v3(a, b)
+        if m != 0 { let k = first32(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+        if n <= 32 { return 0 }
+    }
+    if n == std.u64.MAX { strcmp_long_v3(a, b) } else { strncmp_long_v3(a, b, n) }
+}
+@inline(never) fn strcmp_long_v3(a: u64, b: u64) -> i32 needs { Raw } { text_long_v3(a, b, std.u64.MAX) }
+@inline(never) fn strncmp_long_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_long_v3(a, b, n) }
+@inline(always) @overflow(wrap) fn text_long_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    let i: u64 = 0
+    if ((a | b) & 4095) <= 4032 { i = 64 - (a & 63) } else {
+        // the same, a byte at a time, up to where `a` is at a multiple of 64
+        let stop = 64 - (a & 63)
+        while i < stop {
+            if i >= n { return 0 }
+            let c = Raw.ld8(a + i)
+            if c == 0 || c != Raw.ld8(b + i) { return byte_diff(a + i, b + i) }
+            i += 1
+        }
+    }
+    loop {
+        let room = 4096 - ((b + i) & 4095)
+        let turns: u64 = 0
+        while room >= 64 && turns < 4 {
+            if i >= n { return 0 }
+            let m = Raw.nez64_v4(a + i, b + i)
+            if m != 0 { let k = i + first64(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+            i += 64
+            room -= 64
+            turns += 1
+        }
+        while room >= 256 && ((a + i) & 4095) <= 3840 {
+            if i >= n { return 0 }
+            if Raw.diffz256_v4(a + i, b + i) != 0 { break }
+            i += 256
+            room -= 256
+        }
+        if room >= 64 { continue }
+        // up to the end of b's page by bytes; then the next page is known to be needed
+        let stop = i + room
+        while i < stop {
+            if i >= n { return 0 }
+            let c = Raw.ld8(a + i)
+            if c == 0 || c != Raw.ld8(b + i) { return byte_diff(a + i, b + i) }
+            i += 1
+        }
+        // back to where `a` is at a multiple of 64: those bytes were equal
+        i -= (a + i) & 63
+        if i >= n { return 0 }
+        let m = Raw.nez64_v4(a + i, b + i)
+        if m != 0 { let k = i + first64(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+        i += 64
+    }
+}
+@inline(always) @overflow(wrap) fn text_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if ((a | b) & 4095) <= 4032 {
+        let m = Raw.nez64_v4(a, b)
+        if m != 0 { let k = first64(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+        if n <= 64 { return 0 }
+        if ((a | b) & 4095) <= 3840 {
+            for i in 1u64..4 {
+                m = Raw.nez64_v4(a + i * 64, b + i * 64)
+                if m != 0 { let k = i * 64 + first64(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+                if n <= i * 64 + 64 { return 0 }
+            }
+        }
+    }
+    if n == std.u64.MAX { strcmp_long_v4(a, b) } else { strncmp_long_v4(a, b, n) }
+}
+@inline(never) fn strcmp_long_v4(a: u64, b: u64) -> i32 needs { Raw } { text_long_v4(a, b, std.u64.MAX) }
+@inline(never) fn strncmp_long_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_long_v4(a, b, n) }
 @inline(always) @overflow(wrap) fn text_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     let i: u64 = 0
     while i < n {
@@ -651,12 +877,14 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     }
     0
 }
+fn strcmp_v4(a: u64, b: u64) -> i32 needs { Raw } { text_v4(a, b, std.u64.MAX) }
+fn strncmp_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } else { text_v4(a, b, n) } }
 fn strcmp_v3(a: u64, b: u64) -> i32 needs { Raw } { text_v3(a, b, std.u64.MAX) }
-fn strcmp_v1(a: u64, b: u64) -> i32 needs { Raw } { text_v1(a, b, std.u64.MAX) }
+@inline(never) fn strcmp_v1(a: u64, b: u64) -> i32 needs { Raw } { text_v1(a, b, std.u64.MAX) }
 fn strncmp_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } else { text_v3(a, b, n) } }
-fn strncmp_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_v1(a, b, n) }
-@export("blc_strcmp") pub fn c_strcmp(a: u64, b: u64) -> i32 needs { Raw } { if v3() { strcmp_v3(a, b) } else { strcmp_v1(a, b) } }
-@export("blc_strncmp") pub fn c_strncmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if v3() { strncmp_v3(a, b, n) } else { strncmp_v1(a, b, n) } }
+@inline(never) fn strncmp_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_v1(a, b, n) }
+@export("blc_strcmp") pub fn c_strcmp(a: u64, b: u64) -> i32 needs { Raw } { if v4() { strcmp_v4(a, b) } else if v3() { strcmp_v3(a, b) } else { strcmp_v1(a, b) } }
+@export("blc_strncmp") pub fn c_strncmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if v4() { strncmp_v4(a, b, n) } else if v3() { strncmp_v3(a, b, n) } else { strncmp_v1(a, b, n) } }
 @inline(always) pub fn compare_text(a: u64, b: u64, n: u64) -> i32 needs { Raw } { c_strncmp(a, b, n) }
 @inline(always) @overflow(wrap) pub fn lower(c: u8) -> u8 { if c.wrapping_sub(0x41) < 26 { c + 32 } else { c } }
 @inline(always) @overflow(wrap) pub fn upper(c: u8) -> u8 { if c.wrapping_sub(0x61) < 26 { c - 32 } else { c } }
