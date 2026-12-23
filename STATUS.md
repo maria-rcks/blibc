@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,761 functions and 831 more names for them, in 922 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,779 functions and 837 more names for them, in 960 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -41,7 +41,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian 13's own programs on the shared library, in a container (`check/debian.sh`) | 33 of 33 lines give the same output and exit code as on glibc |
+| Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 33 of 33 and 36 of 36 lines give the same output and exit code as on glibc |
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
 | T3 Code 0.1.17 in a container (`check/t3code.sh`): its server, pairing, search, git, terminals and database; its native modules (ONNX, koffi, ffi-rs, node-pty, tree-sitter, speech); Claude Code, Codex and OpenCode start; one whole turn of Claude in a thread, against a stand-in for its API | the same as on glibc |
 | Debian's lines once more, each program with a `malloc` of its own (`FOREIGN=1 check/debian.sh`) | the library never mixes up whose memory is whose |
@@ -71,7 +71,7 @@ What a program frees goes back to the kernel after about a second of rest. There
 
 ## Debian programs that start
 
-Unchanged, from Debian 13, in a container where only glibc's files were replaced. `check/debian.sh` runs what is listed here and in `check/debian.list` on glibc too and compares. That they pass says that these uses work, not that all do.
+Unchanged, from Debian 13, in a container where only glibc's files were replaced. `check/debian.sh` and `check/debian.sh blibc-many` run what is listed here, in `check/debian.list` and in `check/many.list`, on glibc too and compare. That they pass says that these uses work, not that all do.
 
 | Package | Version | What was tried |
 |---|---|---|
@@ -95,6 +95,22 @@ Unchanged, from Debian 13, in a container where only glibc's files were replaced
 | xz-utils | 5.8.1-1+deb13u2 | `xz` and `zstd`, there and back |
 | binutils | 2.44-3 | `readelf`, `strings`, `objdump` |
 | nodejs | 20.19.2+dfsg-1+deb13u3 | HTTP server and `fetch`, 24 starts of it, workers, child processes, files, `crypto`, `zlib`, `Intl`, WebAssembly |
+| python3-numpy | 1:2.2.4+ds-1 | complex numbers in `double` and `long double`, eigenvalues |
+| octave | 9.4.0-1 | roots, a Fourier transform, complex arcs |
+| r-base-core | 4.5.0-3 | a linear model, roots, complex numbers |
+| gnuplot-nox | 6.0.2+dfsg1-1 | complex powers |
+| postgresql-17 | 17.12-0+deb13u1 | `initdb`, a query in single-user mode |
+| redis-server | 5:8.0.2-3+deb13u3 | server and client, a script |
+| gcc-14, clang-19 | 14.2.0-19, 1:19.1.7-3+b1 | C and C++ programs with exceptions, compiled, linked and run |
+| golang-1.24-go, rustc, cmake | 1.24.4-1, 1.85.1+dfsg1-1+deb13u1, 3.31.6-2 | a program built and run, a project with Ninja |
+| ruby3.3, php8.4-cli, lua5.4 | 3.3.14-0+deb13u1, 8.4.29-1~deb13u1, 5.4.7-1+b2 | threads, complex numbers, JSON, dates |
+| ffmpeg, imagemagick, ghostscript, sox | 7:7.1.6-0+deb13u1, 8:7.1.1.43+dfsg1-1+deb13u15, 10.05.1~dfsg-1+deb13u3, 14.4.2+git20190427-5+b3 | test pictures and tones, blur, PostScript, FLAC |
+| e2fsprogs, btrfs-progs, parted, qemu-utils | 1.47.2-3+b12, 6.14-1, 3.6-5+deb13u1, 1:10.0.13+ds-0+deb13u1 | file systems and partitions in a file, checked again |
+| passwd, sudo | 1:4.17.5-0+deb13u1, 1.9.16p2-3+deb13u8 | adds, changes and removes a user and a group; `sudo`, `su` |
+| elfutils, gdb | 0.192-4, 16.3-1 | help, headers, a breakpoint and a variable |
+| tmux, rsync, 7zip, vim-tiny, iproute2, man-db | 3.5a-3, 3.5.0+ds1-0+deb13u2, 25.01+dfsg-1~deb13u2, 2:9.1.1230-2+deb13u2, 6.15.0-1, 2.13.1-1 | a session, a copy, an archive, a sorted file, links, a page |
+
+glibc's own tools `getent`, `iconv` and `gencat` don't start: they use private parts of glibc and belong to it. `locale`, `getconf` and `zdump` do.
 
 ## Speed
 
