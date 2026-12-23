@@ -400,13 +400,16 @@ priv const STACK_MIN: u64 = 16384
     let whole = ((room + 4095) & 0xfffffffffffff000) + (if given == 0 { ((size + 4095) & 0xfffffffffffff000) + ((guard + 4095) & 0xfffffffffffff000) } else { 0 })
     let m = if given == 0 && guard == 4096 && whole <= 0x1000000 { stack_again(whole) } else { 0 }
     // the stacks of malloc need no clearing
-    if m > 1 { let _ = fill(m + whole - room, 0, room - T_SIZE + T_STACKS + 8) } else {
+    let again = m > 1
+    if again { let _ = fill(m + whole - room, 0, room - T_SIZE + T_STACKS + 8) } else {
         let r = Raw.sys6(9, 0, whole, 3, if given == 0 { 0x20022 } else { 0x22 }, std.u64.MAX, 0)
         if r < 0 { return EAGAIN }
         m = r.to_u64()
         if given == 0 && guard != 0 && Raw.sys3(10, m, guard, 0) < 0 { let _ = Raw.sys2(11, m, whole); return EAGAIN }
     }
     let tp = tls_place(m + whole - room, m + whole)
+    // and what lies after the stacks
+    if again { let _ = fill(tp + T_BIG_SEEN, 0, T_SIZE - T_BIG_SEEN) }
     // the stack is as large as was asked for, so that the page after it is the guard
     let low = if given == 0 { m + ((guard + 4095) & 0xfffffffffffff000) } else { given }
     let sp = (low + (if given == 0 { (size + 4095) & 0xfffffffffffff000 } else { size })) & 0xfffffffffffffff0

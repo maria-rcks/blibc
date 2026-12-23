@@ -220,7 +220,7 @@ priv const L_ROOM: u64 = 2048
 }
 @export("blc_wcsftime_l") pub fn c_wcsftime_l(p: u64, room: u64, form: u64, tm: u64, l: u64) -> u64 needs { Raw } { c_wcsftime(p, room, form, tm) }
 /// C11's 32-bit characters are this library's wide ones.
-@export("blc_mbrtoc32") @overflow(wrap) pub fn c_mbrtoc32(out: u64, s: u64, n: u64, state: u64) -> i64 needs { Raw } { if s == 0 { return c_mbrtowc(0, Raw.at("\0"), 1, if state == 0 { Raw.g() + G_MBSTATE + 16 } else { state }) }; c_mbrtowc(out, s, n, if state == 0 { Raw.g() + G_MBSTATE + 16 } else { state }) }
+@export("blc_mbrtoc32") @overflow(wrap) pub fn c_mbrtoc32(out: u64, s: u64, n: u64, state: u64) -> i64 needs { Raw } { if s == 0 { return c_mbrtowc(0, Raw.at("\0"), 1, if state == 0 { Raw.g() + G_MBSTATE + 24 } else { state }) }; c_mbrtowc(out, s, n, if state == 0 { Raw.g() + G_MBSTATE + 24 } else { state }) }
 /// The processors that are running.
 @export("blc_get_nprocs") pub fn c_get_nprocs() -> i32 needs { Raw } { c_sysconf(84).to_i32() }
 

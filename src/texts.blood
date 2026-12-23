@@ -31,8 +31,8 @@ priv const SIGNALS: str = "\0Hangup\0Interrupt\0Quit\0Illegal instruction\0Trace
 @export("blc_strsignal") @overflow(wrap) pub fn c_strsignal(n: i32) -> u64 needs { Raw } {
     let t = nth(SIGNALS, n, 32)
     if t != 0 { return t }
-    if n >= 34 && n <= 64 { return unknown("Real-time signal \0", n - 34, Raw.g() + G_SCRATCH + 64) }
-    unknown("Unknown signal \0", n, Raw.g() + G_SCRATCH + 64)
+    if n >= 34 && n <= 64 { return unknown("Real-time signal \0", n - 34, Raw.g() + G_SCRATCH + 32) }
+    unknown("Unknown signal \0", n, Raw.g() + G_SCRATCH + 32)
 }
 @export("blc_strerror_r") @overflow(wrap) pub fn c_strerror_r(e: i32, p: u64, n: u64) -> u64 needs { Raw } {
     let t = nth(ERRORS, e, 134)

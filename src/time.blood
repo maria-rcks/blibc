@@ -416,8 +416,8 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     unlock(g + Z_LOCK)
     r
 }
-@export("blc_gmtime") @overflow(wrap) pub fn c_gmtime(t: u64) -> u64 needs { Raw } { c_gmtime_r(t, Raw.g() + G_SCRATCH + 128) }
-@export("blc_localtime") @overflow(wrap) pub fn c_localtime(t: u64) -> u64 needs { Raw } { c_tzset(); c_localtime_r(t, Raw.g() + G_SCRATCH + 128) }
+@export("blc_gmtime") @overflow(wrap) pub fn c_gmtime(t: u64) -> u64 needs { Raw } { c_gmtime_r(t, Raw.g() + G_SCRATCH + 64) }
+@export("blc_localtime") @overflow(wrap) pub fn c_localtime(t: u64) -> u64 needs { Raw } { c_tzset(); c_localtime_r(t, Raw.g() + G_SCRATCH + 64) }
 @export("blc_timegm") @overflow(wrap) pub fn c_timegm(tm: u64) -> i64 needs { Raw } {
     let t = join(tm)
     if !split(t, 0, tm) { return -1 }
@@ -650,13 +650,38 @@ struct Text { p: u64, end: u64 }
     Raw.st8(o.p, 0)
     o.p - p
 }
-@export("blc_asctime_r") @overflow(wrap) pub fn c_asctime_r(tm: u64, p: u64) -> u64 needs { Raw } {
-    let o = Text { p: p, end: p + 64 }
-    write_time(mut o, Raw.at("%a %b %e %H:%M:%S %Y\n\0"), tm)
-    Raw.st8(o.p, 0)
-    p
+/// The C standard gives the text and says that it has 26 bytes. A date that needs more has no answer, as in glibc.
+@overflow(wrap) fn date_text(tm: u64, p: u64, room: u64) -> u64 needs { Raw } {
+    if tm == 0 { set_errno(EINVAL); return 0 }
+    let year = part(tm, 5) + 1900
+    if year > 0x7fffffff { set_errno(EOVERFLOW); return 0 }
+    // the longest has 67 letters: each number may have 11
+    let b: [u8; 80] = [0u8; 80]
+    let at = Raw.addr(mut b)
+    let o = Text { p: at, end: at + 80 }
+    let w = part(tm, 6)
+    let m = part(tm, 4)
+    add_text(mut o, if w >= 0 && w < 7 { nth(DAYS, w.to_i32(), 7) } else { Raw.at("???\0") }, 3)
+    add_text(mut o, Raw.at(" \0"), 1)
+    add_text(mut o, if m >= 0 && m < 12 { nth(MONTHS, m.to_i32(), 12) } else { Raw.at("???\0") }, 3)
+    let day = part(tm, 3)
+    let before = o.p
+    add_number(mut o, day, 0, 0)
+    let n = o.p - before
+    if n < 3 { o.p = before; add_text(mut o, Raw.at("   \0"), 3 - n); add_number(mut o, day, 0, 0) }
+    for i in 0u64..3 {
+        add_text(mut o, if i == 0 { Raw.at(" \0") } else { Raw.at(":\0") }, 1)
+        add_number(mut o, part(tm, 2 - i), 2, 0x30)
+    }
+    add_text(mut o, Raw.at(" \0"), 1)
+    add_number(mut o, year, 0, 0)
+    add_text(mut o, Raw.at("\n\0"), 2)
+    let k = o.p - at
+    if k > room { set_errno(EOVERFLOW); return 0 }
+    copy(p, at, k)
 }
-@export("blc_asctime") @overflow(wrap) pub fn c_asctime(tm: u64) -> u64 needs { Raw } { c_asctime_r(tm, Raw.g() + G_SCRATCH + 192) }
+@export("blc_asctime_r") pub fn c_asctime_r(tm: u64, p: u64) -> u64 needs { Raw } { date_text(tm, p, 26) }
+@export("blc_asctime") @overflow(wrap) pub fn c_asctime(tm: u64) -> u64 needs { Raw } { date_text(tm, Raw.g() + G_SCRATCH + 128, 80) }
 @export("blc_ctime") pub fn c_ctime(t: u64) -> u64 needs { Raw } { c_asctime(c_localtime(t)) }
 @export("blc_ctime_r") @overflow(wrap) pub fn c_ctime_r(t: u64, p: u64) -> u64 needs { Raw } {
     let b: [u8; 56] = [0u8; 56]

@@ -490,7 +490,7 @@ const LOCALE_SIZE: u64 = 232
 }
 /// struct lconv: ten strings, then fourteen numbers that all say "not available".
 @export("blc_localeconv") @overflow(wrap) pub fn c_localeconv() -> u64 needs { Raw } {
-    let p = Raw.locale_text() + 900
+    let p = Raw.locale_text() + 904
     for i in 0..10 { Raw.st64(p + i * 8, Raw.at("\0")) }
     Raw.st64(p, Raw.at(".\0"))
     let _ = fill(p + 80, 127, 14)

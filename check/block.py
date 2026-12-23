@@ -26,6 +26,22 @@ for a, (e, n) in sorted(records.items()):
     last = e
 for n in re.findall(r'Raw\.records\(\) \+ (\d+)', text) + re.findall(r'\(if users \{ (\d+) \} else \{ (?:\d+) \}\)', text) + [str(at(c)) for c in ('LOG', 'R48', 'RT')]:
     if int(n) not in records and int(n) != 360: print(f'Raw.records() + {n} is no part that check/block.py knows'); bad = 1
+# the other rooms, by what each function may write at most: (start, end, who). check/keep.c calls them all and looks
+rooms = {
+    'G_SCRATCH, 256 bytes': (256, [(0, 26, 'strerror'), (32, 61, 'strsignal'), (64, 120, 'gmtime and localtime'), (128, 208, 'asctime')]),
+    'G_NAMES, 512 bytes': (512, [(0, 64, 'ttyname and ptsname'), (64, 80, 'tmpnam'), (128, 384, 'getlogin')]),
+    'G_MBSTATE': (at('G_MBSTATE') and 8192 - at('G_MBSTATE'), [(0, 8, 'mbrtowc'), (8, 16, 'mbrlen'), (16, 24, 'mbsrtowcs'), (24, 32, 'mbrtoc32')]),
+    'Raw.locale_text()': (1024, [(0, 12 * (17 + 1 + 11 + 1), 'setlocale'), (768, 844, 'short names'), (904, 1000, 'localeconv')]),
+    'Raw.net_room()': (4096, [(0, 32 + 1000, 'getservbyname'), (1056, 1088, 'getprotobyname'), (1104, 1104 + 48 + 2800, 'gethostbyname')]),
+    'kept()': (16384, [(at('K_SHADOW'), at('K_SHADOW') + 80 + 1100, 'fgetspent'), (at('K_GROUPS'), at('K_GROUPS') + 40 + 2700, 'fgetsgent'), (at('K_PASSWORD'), at('K_PASSWORD') + 4096, 'getpass'),
+                       (at('K_USER'), at('K_USER') + 9, 'cuserid'), (at('K_RESOLVER'), at('K_RESOLVER') + 568, '__res_state'), (at('K_RPC'), at('K_RPC') + at('L_ROOM'), 'getrpcent'),
+                       (at('K_NET'), at('K_NET') + 32 + 1500, 'getnetbyname'), (at('K_NET') + 1600, at('K_NET') + 1600 + 32 + 1500, 'getrpcbyname')]),
+}
+for room, (size, parts_) in rooms.items():
+    last = 0
+    for a, e, n in sorted(parts_):
+        if a < last or e > size: print(f'{room}: {n} ({a} to {e}) runs into its neighbour or past the end'); bad = 1
+        last = e
 heap = (pathlib.Path(__file__).parent.parent / 'src/malloc.blood').read_text()
 # the thread's block: each part's size
 thread = dict(T_BINS=52 * 8, T_BIG=24 * 8, T_BIG_BYTES=8, T_BIG_SEEN=96, T_LOCALE=8, T_H_ERRNO=8, T_DLERROR=16, T_TOP=104, T_LIMIT=104, T_STACKS=16 * 512 + 12 * 256 + 24 * 64, T_KEYS=512, T_MORE_KEYS=8, T_ROBUST=24)
