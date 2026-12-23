@@ -42,6 +42,7 @@ priv const PT_RELRO: u32 = 0x6474e552
     }
     Raw.st64(tp, tp)
     Raw.st64(tp + 16, tp)
+    if Raw.ld64(g + G_MODULES) != 0 { place_images(tp) }
     tp
 }
 @overflow(wrap) fn tls_start(tp: u64) -> u64 needs { Raw } {
@@ -132,9 +133,7 @@ pub const FIRST_ROOM: u64 = 14592
         let n = names
         while !bad && Raw.ld8(n) != 0 {
             let k = length(n)
-            let i: u64 = 0
-            while i < k && Raw.ld8(e + i) == Raw.ld8(n + i) { i += 1 }
-            bad = i == k && Raw.ld8(e + k) == 0x3d
+            bad = compare_text(e, n, k) == 0 && Raw.ld8(e + k) == 0x3d
             n += k + 1
         }
         if !bad { Raw.st64(to, e); to += 8 }
@@ -158,6 +157,7 @@ pub const FIRST_ROOM: u64 = 14592
 @export("blc___libc_start_main") @overflow(wrap)
 pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_fini: u64, stack_end: u64) -> i32 needs { Raw } {
     let g = Raw.g()
+    if Raw.ld64(g + G_MODULES) != 0 { return start_loaded(main, argc & 0xffffffff, argv, init, rtld_fini) }
     let n = argc & 0xffffffff
     let envp = argv + n * 8 + 8
     Raw.st64(Raw.g_environ(), envp)
@@ -253,13 +253,10 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     if n >= 32 {
         let cap = Raw.ld64(g + G_ATEXIT_CAP)
         if n - 32 >= cap {
-            // straight from the kernel, so that a program that never calls malloc doesn't contain it
-            let old = Raw.ld64(g + G_ATEXIT_MORE)
-            let size = cap * 24
-            let r = if old == 0 { Raw.sys6(9, 0, 12288, 3, 0x22, std.u64.MAX, 0) } else { Raw.sys5(25, old, size, size * 2, 1, 0) }
-            if r < 0 && r > -4096 { unlock(g + G_ATEXIT_LOCK); return -1 }
-            Raw.st64(g + G_ATEXIT_MORE, r.to_u64())
-            Raw.st64(g + G_ATEXIT_CAP, if old == 0 { 512 } else { cap * 2 })
+            let more = Raw.pub_realloc(Raw.ld64(g + G_ATEXIT_MORE), (cap * 2 + 32) * 24)
+            if more == 0 { unlock(g + G_ATEXIT_LOCK); return -1 }
+            Raw.st64(g + G_ATEXIT_MORE, more)
+            Raw.st64(g + G_ATEXIT_CAP, cap * 2 + 32)
         }
         at = Raw.ld64(g + G_ATEXIT_MORE) + (n - 32) * 24
     }
@@ -301,10 +298,8 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     unlock(g + G_ATEXIT_LOCK)
 }
 
-@inline(always) @overflow(wrap) fn g_end() -> u64 needs { Raw } { Raw.g() + M_END }
 @export("blc_exit") @overflow(wrap) pub fn c_exit(code: i32) needs { Raw } {
-    let f = Raw.ld64(Raw.g() + M_DTORS)
-    if f != 0 { let _ = Raw.call0(f) }
+    run_dtors()
     run_exits(0, code.to_i64().to_u64())
     let from = Raw.array(4)
     let p = Raw.array(5)
@@ -316,7 +311,7 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     let f = Raw.array(9)
     if f != 0 { let _ = Raw.call0(f) }
     flush_all()
-    if Raw.ld64(g_end()) != 0 { let _ = Raw.call0(Raw.ld64(g_end())) }
+    heap_end()
     c__exit(code)
 }
 
