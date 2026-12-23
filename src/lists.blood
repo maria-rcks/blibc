@@ -144,7 +144,7 @@ priv const L_ROOM: u64 = 2048
 
 // --- with a locale
 
-@export("blc_nl_langinfo_l") pub fn c_nl_langinfo_l(what: i32, l: u64) -> u64 needs { Raw } { c_nl_langinfo(what) }
+@export("blc_nl_langinfo_l") pub fn c_nl_langinfo_l(what: i32, l: u64) -> u64 needs { Raw } { let old = c_uselocale(l); let r = c_nl_langinfo(what); let _ = c_uselocale(old); r }
 @export("blc_strerror_l") pub fn c_strerror_l(e: i32, l: u64) -> u64 needs { Raw } { c_strerror(e) }
 @export("blc_strcoll_l") pub fn c_strcoll_l(a: u64, b: u64, l: u64) -> i32 needs { Raw } { c_strcoll(a, b) }
 @export("blc_strxfrm_l") pub fn c_strxfrm_l(d: u64, s: u64, n: u64, l: u64) -> u64 needs { Raw } { c_strxfrm(d, s, n) }
@@ -155,9 +155,9 @@ priv const L_ROOM: u64 = 2048
 @export("blc_strtof_l") pub fn c_strtof_l(s: u64, end: u64, l: u64) -> f32 needs { Raw } { c_strtof(s, end) }
 @export("blc_strtold_l") pub fn wide_strtold_l(s: u64, end: u64, l: u64) -> Wide needs { Raw } { let r: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut r); c_strtold_to(s, end, p); ld_wide(p) }
 @export("blc_wctype_l") pub fn c_wctype_l(name: u64, l: u64) -> u64 needs { Raw } { c_wctype(name) }
-@export("blc_iswctype_l") pub fn c_iswctype_l(c: u32, kind: u64, l: u64) -> i32 needs { Raw } { c_iswctype(c, kind) }
-@export("blc_towupper_l") pub fn c_towupper_l(c: u32, l: u64) -> u32 needs { Raw } { c_towupper(c) }
-@export("blc_towlower_l") pub fn c_towlower_l(c: u32, l: u64) -> u32 needs { Raw } { c_towlower(c) }
+@export("blc_iswctype_l") pub fn c_iswctype_l(c: u32, kind: u64, l: u64) -> i32 needs { Raw } { let old = c_uselocale(l); let r = c_iswctype(c, kind); let _ = c_uselocale(old); r }
+@export("blc_towupper_l") pub fn c_towupper_l(c: u32, l: u64) -> u32 needs { Raw } { let old = c_uselocale(l); let r = c_towupper(c); let _ = c_uselocale(old); r }
+@export("blc_towlower_l") pub fn c_towlower_l(c: u32, l: u64) -> u32 needs { Raw } { let old = c_uselocale(l); let r = c_towlower(c); let _ = c_uselocale(old); r }
 /// A wide form of strftime: the format and the answer have the same letters outside the conversions.
 @export("blc_wcsftime") @overflow(wrap) pub fn c_wcsftime(p: u64, room: u64, form: u64, tm: u64) -> u64 needs { Raw } {
     let k = c_wcstombs(0, form, 0)

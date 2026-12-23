@@ -430,20 +430,32 @@ pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = clas
     }
     out
 }
-// a locale_t is 32 bytes: whether it is UTF-8, and its name
+// a locale_t begins with whether it is UTF-8. The rest lies where glibc's header <bits/types/__locale_t.h> shows it to
+// programs, and libstdc++'s std::ctype reads it there: the tables of kinds, small and capital letters after 13 words, then 13 names
+const LOCALE_SIZE: u64 = 232
+@overflow(wrap) fn new_locale() -> u64 needs { Raw } {
+    let l = Raw.pub_calloc(1, LOCALE_SIZE)
+    if l == 0 { return 0 }
+    for i in 0..3 { Raw.st64(l + 104 + i * 8, Raw.letters(i)) }
+    for i in 0..13 { Raw.st64(l + 128 + i * 8, Raw.at("C\0")) }
+    l
+}
 @export("blc_newlocale") @overflow(wrap) pub fn c_newlocale(mask: i32, name: u64, base: u64) -> u64 needs { Raw } {
     if name == 0 { set_errno(EINVAL); return 0 }
     let want = if Raw.ld8(name) == 0 { locale_wanted(0) } else { name }
     let n = locale_number(want)
     if n < 0 { set_errno(ENOENT); return 0 }
-    let l = if base != 0 { base } else { Raw.pub_calloc(1, 32) }
+    let l = if base != 0 { base } else { new_locale() }
     if l == 0 { return 0 }
     if (mask & 1) != 0 { Raw.st32(l, if n > 0 { 1 } else { 0 }) }
+    let kept = locale_keep(want)
+    for i in 0..13 { if ((mask >> i.to_i32()) & 1) != 0 { Raw.st64(l + 128 + i * 8, kept) } }
     l
 }
 @export("blc_duplocale") pub fn c_duplocale(l: u64) -> u64 needs { Raw } {
-    let p = Raw.pub_calloc(1, 32)
+    let p = new_locale()
     if p == 0 { return 0 }
+    for i in 0..13 { Raw.st64(p + 128 + i * 8, if l == std.u64.MAX { locale_name(i) } else { Raw.ld64(l + 128 + i * 8) }) }
     Raw.st32(p, if l == std.u64.MAX { Raw.ld32(Raw.g() + G_UTF8) } else { Raw.ld32(l) })
     p
 }

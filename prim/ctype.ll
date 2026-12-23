@@ -10,3 +10,12 @@ target triple = "x86_64-unknown-linux-gnu"
 define weak ptr @__ctype_b_loc() nounwind { ret ptr @kinds_p }
 define weak ptr @__ctype_tolower_loc() nounwind { ret ptr @lower_p }
 define weak ptr @__ctype_toupper_loc() nounwind { ret ptr @upper_p }
+; the same three addresses, for a locale_t
+define i64 @blp_letters(i64 %n) alwaysinline nounwind {
+  %a = icmp eq i64 %n, 0
+  %b = icmp eq i64 %n, 1
+  %c = select i1 %b, ptr getelementptr ([384 x i32], ptr @lower_t, i64 0, i64 128), ptr getelementptr ([384 x i32], ptr @upper_t, i64 0, i64 128)
+  %d = select i1 %a, ptr getelementptr ([384 x i16], ptr @kinds_t, i64 0, i64 128), ptr %c
+  %e = ptrtoint ptr %d to i64
+  ret i64 %e
+}
