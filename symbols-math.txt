@@ -69,3 +69,7 @@ lgammaf32_r lgammaf_r
 lgammaf64_r lgamma_r
 lgammaf32x_r lgamma_r
 nexttowardl nextafterl
+strfromf32 strfromf
+strfromf64 strfromd
+strfromf32x strfromd
+strfromf64x strfroml

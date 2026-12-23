@@ -339,3 +339,13 @@ define weak void @mallinfo(ptr sret([10 x i32]) %o) nounwind {
   store [10 x i32] zeroinitializer, ptr %o, align 4
   ret void
 }
+; _Float128 comes in one register of the vector unit
+declare i32 @blc_strfrom128(i64, i64, i64, i64, i64)
+define weak i32 @strfromf128(i64 %to, i64 %size, i64 %form, fp128 %x) nounwind {
+  %b = bitcast fp128 %x to i128
+  %lo = trunc i128 %b to i64
+  %h = lshr i128 %b, 64
+  %hi = trunc i128 %h to i64
+  %r = call i32 @blc_strfrom128(i64 %to, i64 %size, i64 %form, i64 %lo, i64 %hi)
+  ret i32 %r
+}

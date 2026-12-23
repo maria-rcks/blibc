@@ -6,6 +6,7 @@ namespace libc;
 priv const W_CYCLE: u64 = 0
 priv const W_PARENT: u64 = 8
 priv const W_LINK: u64 = 16
+priv const W_NUMBER: u64 = 24     // the program's own, and here a mark for a folder to leave out
 priv const W_ACCESS: u64 = 40
 priv const W_PATH: u64 = 48
 priv const W_ERRNO: u64 = 56
@@ -214,3 +215,110 @@ priv const Y_FRESH: u64 = 88
     c_free(y)
     0
 }
+
+// --- ftw and nftw, on the same walk
+
+/// A set of folders already seen, by device and number: links may lead to one twice. `s` is where it is, its room, its count.
+@overflow(wrap) fn seen_before(s: u64, dev: u64, ino: u64) -> bool needs { Raw } {
+    let room = Raw.ld64(s + 8)
+    if Raw.ld64(s + 16) * 2 >= room {
+        let more = if room == 0 { 64 } else { room * 2 }
+        let t = c_calloc(more, 16)
+        if t != 0 {
+            let old = Raw.ld64(s)
+            for i in 0..room { let k = old + i * 16; if (Raw.ld64(k) | Raw.ld64(k + 8)) != 0 { let _ = seen_put(t, more, Raw.ld64(k), Raw.ld64(k + 8)) } }
+            c_free(old)
+            Raw.st64(s, t)
+            Raw.st64(s + 8, more)
+            room = more
+        } else if Raw.ld64(s + 16) + 1 >= room { return false }
+    }
+    if seen_put(Raw.ld64(s), room, dev, ino) { return true }
+    Raw.st64(s + 16, Raw.ld64(s + 16) + 1)
+    false
+}
+@overflow(wrap) fn seen_put(t: u64, room: u64, dev: u64, ino: u64) -> bool needs { Raw } {
+    let i = ((ino ^ (dev << 7)) * 0x9e3779b97f4a7c15) >> 20
+    loop {
+        let k = t + (i & (room - 1)) * 16
+        if (Raw.ld64(k) | Raw.ld64(k + 8)) == 0 { Raw.st64(k, dev); Raw.st64(k + 8, ino); return false }
+        if Raw.ld64(k) == dev && Raw.ld64(k + 8) == ino { return true }
+        i += 1
+    }
+}
+/// `old` says that it is ftw, whose function has three arguments and knows no links.
+@overflow(wrap) fn ftw_walk(root: u64, f: u64, flags: u32, old: bool) -> i32 needs { Raw } {
+    if Raw.ld8(root) == 0 { set_errno(ENOENT); return -1 }
+    let path = own_copy(root)
+    if path == 0 { return -1 }
+    let n = length(path)
+    while n > 1 && Raw.ld8(path + n - 1) == 0x2f { n -= 1; Raw.st8(path + n, 0) }
+    let paths: [u64; 2] = [path, 0]
+    // physical or logical, and never change the folder
+    let y = c_fts_open(Raw.at_u64(mut paths), (if (flags & 1) != 0 { 0x10 } else { 2 }) | 4, 0)
+    if y == 0 { c_free(path); return -1 }
+    let home: i32 = if (flags & 4) != 0 { ret32(Raw.sys3(2, Raw.at(".\0"), 0x90000, 0)) } else { -1 }
+    let seen: [u64; 3] = [0; 3]
+    let sp = Raw.at_u64(mut seen)
+    let where: [u64; 1] = [0; 1]
+    let w = Raw.at_u64(mut where)
+    let dev: u64 = 0
+    let r: i32 = if (flags & 4) != 0 && home < 0 { -1 } else { 0 }
+    while r == 0 {
+        let e = c_fts_read(y)
+        if e == 0 { if errno() != 0 { r = -1 }; break }
+        let info = Raw.ld16(e + W_INFO)
+        let st = Raw.ld64(e + W_STAT)
+        let level = walk_level(e)
+        if level == 0 && info != 6 {
+            if info == 10 { set_errno(Raw.ld32(e + W_ERRNO).to_i32()); r = -1; break }
+            dev = Raw.ld64(e + W_DEV)
+        }
+        if (flags & 2) != 0 && info != 10 && Raw.ld64(e + W_DEV) != dev { if info == 1 { let _ = c_fts_set(y, e, 4) }; continue }
+        let kind: u64 = match info {
+            1 => {
+                if (flags & 1) == 0 && seen_before(sp, Raw.ld64(e + W_DEV), Raw.ld64(e + W_INO)) { let _ = c_fts_set(y, e, 4); Raw.st16(e + W_NUMBER, 1); continue }
+                if (flags & 8) != 0 { continue }
+                // a folder that can't be read has a kind of its own, and is told once
+                let d = Raw.sys3(2, Raw.ld64(e + W_PATH), 0x90000, 0)
+                if d < 0 { let _ = c_fts_set(y, e, 4); 2 } else { let _ = Raw.sys1(3, d.to_u64()); 1 }
+            }
+            6 => { if (flags & 8) == 0 || Raw.ld16(e + W_NUMBER) != 0 { continue }; 5 }
+            4 => { if (flags & 8) == 0 { continue }; 2 }
+            2 | 5 => { continue }
+            10 => 3
+            12 => { if old { 0 } else { 4 } }
+            13 => { if old { 3 } else { 6 } }
+            _ => 0
+        }
+        let p = Raw.ld64(e + W_PATH)
+        let base = length(p)
+        while base > 0 && Raw.ld8(p + base - 1) != 0x2f { base -= 1 }
+        // a folder that is done is told from inside it, as glibc does
+        if (flags & 4) != 0 && info == 6 { if c_chdir(p) < 0 { r = -1; break } } else if (flags & 4) != 0 && base > 0 {
+            let c = Raw.ld8(p + base)
+            Raw.st8(p + base, 0)
+            let bad = c_chdir(p) < 0
+            Raw.st8(p + base, c)
+            if bad { r = -1; break }
+        }
+        Raw.st32(w, base.to_u32())
+        Raw.st32(w + 4, level.to_u32())
+        r = (if old { Raw.call3(f, p, st, kind) } else { Raw.call4(f, p, st, kind, w) } & 0xffffffff).to_u32().to_i32()
+        if (flags & 4) != 0 && (base > 0 || info == 6) && c_fchdir(home.to_u64()) < 0 { r = -1; break }
+        if (flags & 16) != 0 && (r == 2 || r == 3) {
+            if info == 1 { let _ = c_fts_set(y, e, 4) }
+            if r == 3 { let s = Raw.ld64(e + W_LINK); while s != 0 { let _ = c_fts_set(y, s, 4); s = Raw.ld64(s + W_LINK) } }
+            r = 0
+        }
+    }
+    let why = errno()
+    if home >= 0 { let _ = c_fchdir(home.to_u64()); let _ = Raw.sys1(3, home.to_u64()) }
+    c_free(Raw.ld64(sp))
+    let _ = c_fts_close(y)
+    c_free(path)
+    set_errno(why)
+    r
+}
+@export("blc_nftw64") pub fn c_nftw(root: u64, f: u64, most: i32, flags: u32) -> i32 needs { Raw } { if (flags & 0xffffffe0) != 0 { set_errno(EINVAL); return -1 }; ftw_walk(root, f, flags, false) }
+@export("blc_ftw64") pub fn c_ftw(root: u64, f: u64, most: i32) -> i32 needs { Raw } { ftw_walk(root, f, 0, true) }

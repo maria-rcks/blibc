@@ -221,3 +221,82 @@ fn c_dprintf_text(fd: u64, s: str) -> i64 needs { Raw } { Raw.say(s); 0 }
         n += 1
     }
 }
+
+// --- what quick_exit runs: a list of its own, hidden like atexit's
+
+@export("blc___cxa_at_quick_exit") @overflow(wrap) pub fn c_cxa_at_quick_exit(f: u64, lib: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    lock(g + G_ATEXIT_LOCK)
+    let n = Raw.ld64(g + G_QUICK_COUNT)
+    let list = Raw.ld64(g + G_QUICK)
+    if n % 32 == 0 {
+        list = c_realloc(list, (n + 32) * 8)
+        if list == 0 { unlock(g + G_ATEXIT_LOCK); return -1 }
+        Raw.st64(g + G_QUICK, list)
+    }
+    Raw.st64(list + n * 8, hide(f))
+    Raw.st64(g + G_QUICK_COUNT, n + 1)
+    unlock(g + G_ATEXIT_LOCK)
+    0
+}
+@export("blc_at_quick_exit") pub fn c_at_quick_exit(f: u64) -> i32 needs { Raw } { c_cxa_at_quick_exit(f, 0) }
+@export("blc_quick_exit") @overflow(wrap) pub fn c_quick_exit(code: i32) needs { Raw } {
+    let g = Raw.g()
+    loop {
+        lock(g + G_ATEXIT_LOCK)
+        let n = Raw.ld64(g + G_QUICK_COUNT)
+        if n == 0 { break }
+        let f = unhide(Raw.ld64(Raw.ld64(g + G_QUICK) + n * 8 - 8))
+        Raw.st64(g + G_QUICK_COUNT, n - 1)
+        unlock(g + G_ATEXIT_LOCK)
+        let _ = Raw.call0(f)
+    }
+    c__exit(code)
+}
+
+// --- the list of open streams, for programs that fork by themselves
+
+@export("blc__IO_list_lock") @overflow(wrap) pub fn c_io_list_lock() needs { Raw } { lock(Raw.g() + G_FILES_LOCK) }
+@export("blc__IO_list_unlock") @overflow(wrap) pub fn c_io_list_unlock() needs { Raw } { unlock(Raw.g() + G_FILES_LOCK) }
+@export("blc__IO_list_resetlock") @overflow(wrap) pub fn c_io_list_resetlock() needs { Raw } { Raw.st32(Raw.g() + G_FILES_LOCK, 0) }
+
+// --- memory of another process, and keys for memory
+
+@export("blc_process_vm_readv") pub fn c_process_vm_readv(pid: u64, to: u64, n: u64, from: u64, k: u64, flags: u64) -> i64 needs { Raw } { ret(Raw.sys6(310, pid, to, n, from, k, flags)) }
+@export("blc_process_vm_writev") pub fn c_process_vm_writev(pid: u64, from: u64, n: u64, to: u64, k: u64, flags: u64) -> i64 needs { Raw } { ret(Raw.sys6(311, pid, from, n, to, k, flags)) }
+@export("blc_pkey_alloc") pub fn c_pkey_alloc(flags: u64, rights: u64) -> i32 needs { Raw } { ret32(Raw.sys2(330, flags & 0xffffffff, rights & 0xffffffff)) }
+@export("blc_pkey_free") pub fn c_pkey_free(key: u64) -> i32 needs { Raw } { ret32(Raw.sys1(331, key & 0xffffffff)) }
+/// Key -1 is mprotect.
+@export("blc_pkey_mprotect") pub fn c_pkey_mprotect(p: u64, n: u64, how: u64, key: i32) -> i32 needs { Raw } { if key == -1 { return ret32(Raw.sys3(10, p, n, how)) }; ret32(Raw.sys4(329, p, n, how, key.to_u32().to_u64())) }
+@export("blc_pkey_get") @overflow(wrap) pub fn c_pkey_get(key: i32) -> i32 needs { Raw } {
+    if key < 0 || key > 15 { set_errno(EINVAL); return -1 }
+    ((Raw.pkru() >> (key.to_u32() * 2)) & 3).to_i32()
+}
+@export("blc_pkey_set") @overflow(wrap) pub fn c_pkey_set(key: i32, rights: u32) -> i32 needs { Raw } {
+    if key < 0 || key > 15 || rights > 3 { set_errno(EINVAL); return -1 }
+    let at = key.to_u32() * 2
+    Raw.set_pkru((Raw.pkru() & ((3u32 << at) ^ 0xffffffff)) | (rights << at))
+    0
+}
+@export("blc_isascii") pub fn c_isascii(c: u32) -> i32 needs { Raw } { if c < 128 { 1 } else { 0 } }
+@export("blc_toascii") pub fn c_toascii(c: u32) -> i32 needs { Raw } { (c & 127).to_i32() }
+
+// --- the resolver with a state of its own. Ours reads /etc/resolv.conf at each question, so the state only says what
+// <resolv.h> shows: waiting time, attempts, options, servers
+
+@export("blc___res_ninit") @overflow(wrap) pub fn c_res_ninit(s: u64) -> i32 needs { Raw } {
+    let work: [u8; 640] = [0u8; 640]
+    let w = Raw.addr(mut work)
+    let d = Dns { servers: w, n: 0, ndots: 1, wait: 5, tries: 2, search: w + 96, tcp: false }
+    dns_setup(mut d)
+    let _ = fill(s, 0, 568)
+    Raw.st32(s, d.wait.to_u32())
+    Raw.st32(s + 4, d.tries.to_u32())
+    Raw.st64(s + 8, 0x2c1)
+    let n: u64 = 0
+    for i in 0..d.n { if Raw.ld16(w + i * 32) == 2 { let _ = copy(s + 20 + n * 16, w + i * 32, 16); n += 1 } }
+    Raw.st32(s + 16, n.to_u32())
+    0
+}
+@export("blc___res_nclose") pub fn c_res_nclose(s: u64) needs { Raw } { }
+@export("blc___res_nquery") pub fn c_res_nquery(s: u64, name: u64, class: i32, kind: i32, ans: u64, n: i32) -> i32 needs { Raw } { c_res_query(name, class, kind, ans, n) }

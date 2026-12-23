@@ -154,6 +154,8 @@ extern service Raw {
     fn u_low_n() -> u64 = "blp_u_low_n"
     fn locale_text() -> u64 = "blp_locale_text"
     fn letters(n: u64) -> u64 = "blp_letters"
+    fn pkru() -> u32 = "blp_pkru"
+    fn set_pkru(v: u32) = "blp_set_pkru"
     fn glob_order() -> u64 = "blp_glob_order"
     fn records() -> u64 = "blp_records"
     fn v_error_count() -> u64 = "blp_error_count"

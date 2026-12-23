@@ -787,3 +787,14 @@ define i64 @blp_toint(double %x) alwaysinline nounwind {
   ret i64 %r
 }
 attributes #3 = { alwaysinline nounwind "target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt,+avx512f,+avx512bw,+avx512dq,+avx512vl" }
+
+; the rights of this thread's 16 memory keys
+define i32 @blp_pkru() alwaysinline nounwind {
+  %r = call { i32, i32 } asm sideeffect ".byte 0x0f, 0x01, 0xee", "={eax},={edx},{ecx}"(i32 0)
+  %v = extractvalue { i32, i32 } %r, 0
+  ret i32 %v
+}
+define void @blp_set_pkru(i32 %v) alwaysinline nounwind {
+  call void asm sideeffect ".byte 0x0f, 0x01, 0xef", "{eax},{ecx},{edx},~{memory}"(i32 %v, i32 0, i32 0)
+  ret void
+}
