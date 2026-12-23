@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds out/lib/{libc.a,crt1.o,crti.o,crtn.o} and the empty archives programs also ask for.
-# Needs blood 0.0.19, and clang, lld, llvm-link and opt of one version, 18 or newer.
+# Needs blood 0.0.20, and clang, lld, llvm-link and opt of one version, 18 or newer.
 #   KEEP=1 leaves the intermediate files in out/w
 set -euo pipefail
 cd "$(dirname "$0")/.."
