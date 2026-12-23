@@ -258,3 +258,4 @@ __argz_stringify argz_stringify
 __argz_count argz_count
 getutmp getutmpx
 ntp_gettime ntp_gettimex
+register_printf_function register_printf_specifier
