@@ -1,0 +1,603 @@
+/// Clocks, calendars and time zones.
+namespace libc;
+
+/// Finds the kernel's own clock function, which answers without a system call.
+@inline(never) @overflow(wrap) fn clock_look() needs { Raw } {
+    let g = Raw.g()
+    let base = c_getauxval(33)
+    let at: u64 = 0
+    if base != 0 {
+        let ph = base + Raw.ld64(base + 32)
+        let bias: u64 = 0
+        let dyn: u64 = 0
+        for i in 0..Raw.ld16(base + 56).to_u64() {
+            let p = ph + i * 56
+            if Raw.ld32(p) == 1 && Raw.ld64(p + 8) == 0 { bias = base - Raw.ld64(p + 16) }
+            if Raw.ld32(p) == 2 { dyn = Raw.ld64(p + 16) }
+        }
+        dyn += bias
+        let names: u64 = 0
+        let syms: u64 = 0
+        while dyn != bias && Raw.ld64(dyn) != 0 {
+            if Raw.ld64(dyn) == 5 { names = Raw.ld64(dyn + 8) + bias }
+            if Raw.ld64(dyn) == 6 { syms = Raw.ld64(dyn + 8) + bias }
+            dyn += 16
+        }
+        // the names follow the symbols in every kernel so far; if they don't, the system call serves
+        if syms != 0 && names > syms && names - syms < 4096 {
+            for i in 0..(names - syms) / 24 {
+                let s = syms + i * 24
+                if Raw.ld16(s + 6) != 0 && compare_text(names + Raw.ld32(s).to_u64(), Raw.at("__vdso_clock_gettime\0"), 64) == 0 { at = Raw.ld64(s + 8) + bias }
+            }
+        }
+    }
+    Raw.st64(g + G_VDSO_CLOCK, at)
+    Raw.ast64(g + G_CLOCK_READY, 1)
+}
+@overflow(wrap) pub fn clock(id: u64, ts: u64) -> i64 needs { Raw } {
+    let g = Raw.g()
+    if Raw.ald64(g + G_CLOCK_READY) == 0 { let e = errno(); clock_look(); set_errno(e) }
+    let f = Raw.ld64(g + G_VDSO_CLOCK)
+    if f != 0 { let r = Raw.call2(f, id, ts).to_i32(); if r != -38 { return r.to_i64() } }
+    Raw.sys2(228, id, ts)
+}
+@export("blc_clock_gettime") pub fn c_clock_gettime(id: i32, ts: u64) -> i32 needs { Raw } { ret32(clock(id.to_i64().to_u64(), ts)) }
+@export("blc_clock_getres") pub fn c_clock_getres(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(229, id, ts)) }
+@export("blc_clock_settime") pub fn c_clock_settime(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(227, id, ts)) }
+@export("blc_clock_nanosleep") @overflow(wrap) pub fn c_clock_nanosleep(id: u64, flags: u64, req: u64, rem: u64) -> i32 needs { Raw } { (0 - Raw.sys4(230, id, flags, req, rem)).to_i32() }
+@export("blc_nanosleep") pub fn c_nanosleep(req: u64, rem: u64) -> i32 needs { Raw } { ret32(Raw.sys2(35, req, rem)) }
+@export("blc_gettimeofday") @overflow(wrap) pub fn c_gettimeofday(tv: u64, zone: u64) -> i32 needs { Raw } {
+    if zone != 0 { Raw.st64(zone, 0) }
+    if tv != 0 { let _ = clock(0, tv); Raw.st64(tv + 8, Raw.ld64(tv + 8) / 1000) }
+    0
+}
+@overflow(wrap) fn now() -> i64 needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    let _ = clock(0, p)
+    Raw.ld64(p).to_i64()
+}
+@export("blc_time") pub fn c_time(out: u64) -> i64 needs { Raw } { let t = now(); if out != 0 { Raw.st64(out, t.to_u64()) }; t }
+@export("blc_clock") @overflow(wrap) pub fn c_clock() -> i64 needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    if clock(2, p) < 0 { return -1 }
+    (Raw.ld64(p) * 1000000 + Raw.ld64(p + 8) / 1000).to_i64()
+}
+@export("blc_sleep") @overflow(wrap) pub fn c_sleep(n: u32) -> u32 needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    Raw.st64(p, n.to_u64())
+    if ret(Raw.sys2(35, p, p)) < 0 { Raw.ld64(p).to_u32() + (if Raw.ld64(p + 8) >= 500000000 { 1 } else { 0 }) } else { 0 }
+}
+@export("blc_usleep") @overflow(wrap) pub fn c_usleep(n: u32) -> i32 needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    Raw.st64(p, (n / 1000000).to_u64())
+    Raw.st64(p + 8, (n % 1000000).to_u64() * 1000)
+    ret32(Raw.sys2(35, p, 0))
+}
+@export("blc_difftime") @overflow(wrap) pub fn c_difftime(a: i64, b: i64) -> f64 needs { Raw } { (a - b).to_f64() }
+
+// --- the calendar
+
+@inline(always) @overflow(wrap) fn floor_div(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
+/// Days from 1970-01-01 to a date, with months from 1: counted in 400-year turns from March.
+@overflow(wrap) fn days_from(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+@overflow(wrap) fn leap(y: i64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+/// Fills a struct tm for `t` seconds and an offset. False when the year doesn't fit.
+@overflow(wrap) fn split(t: i64, off: i64, tm: u64) -> bool needs { Raw } {
+    let day0 = floor_div(t, 86400)
+    let sec = t - day0 * 86400 + off
+    let day = day0 + floor_div(sec, 86400)
+    sec = sec - floor_div(sec, 86400) * 86400
+    let z = day + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    if y - 1900 > 0x7fffffff || y - 1900 < -0x80000000 { set_errno(EOVERFLOW); return false }
+    Raw.st32(tm, (sec % 60).to_u32())
+    Raw.st32(tm + 4, (sec / 60 % 60).to_u32())
+    Raw.st32(tm + 8, (sec / 3600).to_u32())
+    Raw.st32(tm + 12, d.to_u32())
+    Raw.st32(tm + 16, (m - 1).to_u32())
+    Raw.st32(tm + 20, (y - 1900).to_u32())
+    let w = (day + 4) % 7
+    Raw.st32(tm + 24, (if w < 0 { w + 7 } else { w }).to_u32())
+    Raw.st32(tm + 28, (day - days_from(y, 1, 1)).to_u32())
+    true
+}
+@inline(always) @overflow(wrap) fn part(tm: u64, i: u64) -> i64 needs { Raw } { Raw.ld32(tm + i * 4).to_i32().to_i64() }
+/// The seconds a struct tm names, read as UTC, with every field free to be out of its range.
+@overflow(wrap) fn join(tm: u64) -> i64 needs { Raw } {
+    let mon = part(tm, 4)
+    let y = part(tm, 5) + 1900 + floor_div(mon, 12)
+    let m = mon - floor_div(mon, 12) * 12 + 1
+    (days_from(y, m, 1) + part(tm, 3) - 1) * 86400 + part(tm, 2) * 3600 + part(tm, 1) * 60 + part(tm, 0)
+}
+
+// --- zones: Z_* are offsets in the library's block
+
+priv const Z_LOCK: u64 = 256
+priv const Z_READY: u64 = 264
+priv const Z_FILE: u64 = 272       // the mapped file, or 0
+priv const Z_SIZE: u64 = 280
+priv const Z_TIMES: u64 = 288      // its second part: 8-byte change times, their kinds, the kinds, the names
+priv const Z_COUNT: u64 = 296
+priv const Z_KINDS: u64 = 304
+priv const Z_NAMES: u64 = 312
+priv const Z_KIND_COUNT: u64 = 320
+priv const Z_RULE: u64 = 328       // 1 when there is a rule for the times after the last change
+priv const Z_STD: u64 = 336
+priv const Z_DST: u64 = 344
+priv const Z_HAS_DST: u64 = 352
+priv const Z_FROM: u64 = 360       // when summer time starts and ends: kind, month, week, day, seconds
+priv const Z_TO: u64 = 400
+priv const Z_STD_NAME: u64 = 440
+priv const Z_DST_NAME: u64 = 480
+priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
+
+@overflow(wrap) fn be32(p: u64) -> i64 needs { Raw } { std.u32.swap_bytes(Raw.ld32(p)).to_i32().to_i64() }
+@overflow(wrap) fn be64(p: u64) -> i64 needs { Raw } { std.u64.swap_bytes(Raw.ld64(p)).to_i64() }
+
+/// Copies a zone's short name, "EST" or "<-03>". Answers where the text goes on, or 0.
+@overflow(wrap) fn zone_name(s: u64, to: u64) -> u64 needs { Raw } {
+    let p = s
+    let n: u64 = 0
+    if Raw.ld8(p) == 0x3c {
+        p += 1
+        while Raw.ld8(p) != 0x3e { if Raw.ld8(p) == 0 { return 0 }; if n < 38 { Raw.st8(to + n, Raw.ld8(p)); n += 1 }; p += 1 }
+        p += 1
+    } else {
+        while (Raw.ld8(p) | 32).wrapping_sub(0x61) < 26 { if n < 38 { Raw.st8(to + n, Raw.ld8(p)); n += 1 }; p += 1 }
+    }
+    Raw.st8(to + n, 0)
+    if n < 3 { 0 } else { p }
+}
+/// [+-]hh[:mm[:ss]] as seconds.
+@overflow(wrap) fn zone_time(mut p: u64) -> i64 needs { Raw } {
+    let neg = Raw.ld8(p) == 0x2d
+    if neg || Raw.ld8(p) == 0x2b { p += 1 }
+    let v: i64 = 0
+    let unit: i64 = 3600
+    while unit > 0 {
+        let n: i64 = 0
+        while is_digit(Raw.ld8(p)) { if n < 1000 { n = n * 10 + (Raw.ld8(p) - 0x30).to_i64() }; p += 1 }
+        v += n * unit
+        if Raw.ld8(p) != 0x3a { break }
+        p += 1
+        unit = if unit == 3600 { 60 } else if unit == 60 { 1 } else { 0 }
+    }
+    if neg { 0 - v } else { v }
+}
+@overflow(wrap) fn zone_number(mut p: u64) -> i64 needs { Raw } {
+    let n: i64 = 0
+    while is_digit(Raw.ld8(p)) { if n < 1000 { n = n * 10 + (Raw.ld8(p) - 0x30).to_i64() }; p += 1 }
+    n
+}
+@overflow(wrap) fn zone_date(mut p: u64, to: u64) -> bool needs { Raw } {
+    if Raw.ld8(p) != 0x2c { return false }
+    p += 1
+    let c = Raw.ld8(p)
+    if c == 0x4d {
+        p += 1
+        Raw.st64(to, 0)
+        for i in 1..4 {
+            Raw.st64(to + i * 8, zone_number(mut p).to_u64())
+            if i < 3 { if Raw.ld8(p) != 0x2e { return false }; p += 1 }
+        }
+        let m = Raw.ld64(to + 8)
+        let w = Raw.ld64(to + 16)
+        if m < 1 || m > 12 || w < 1 || w > 5 || Raw.ld64(to + 24) > 6 { return false }
+    } else {
+        if c == 0x4a { p += 1 } else if !is_digit(c) { return false }
+        Raw.st64(to, if c == 0x4a { 1 } else { 2 })
+        Raw.st64(to + 24, zone_number(mut p).to_u64())
+    }
+    Raw.st64(to + 32, 7200)
+    if Raw.ld8(p) == 0x2f { p += 1; Raw.st64(to + 32, zone_time(mut p).to_u64()) }
+    true
+}
+/// Reads a rule such as "CET-1CEST,M3.5.0,M10.5.0/3".
+@overflow(wrap) fn zone_rule(s: u64) -> bool needs { Raw } {
+    let g = Raw.g()
+    let p = zone_name(s, g + Z_STD_NAME)
+    if p == 0 { return false }
+    let c = Raw.ld8(p)
+    if !is_digit(c) && c != 0x2d && c != 0x2b { return false }
+    let off = 0 - zone_time(mut p)
+    Raw.st64(g + Z_STD, off.to_u64())
+    Raw.st64(g + Z_HAS_DST, 0)
+    Raw.st64(g + Z_RULE, 1)
+    if Raw.ld8(p) == 0 || Raw.ld8(p) == 10 { return true }
+    p = zone_name(p, g + Z_DST_NAME)
+    if p == 0 { return true }
+    let summer = off + 3600
+    if Raw.ld8(p) != 0x2c && Raw.ld8(p) != 0 && Raw.ld8(p) != 10 { summer = 0 - zone_time(mut p) }
+    Raw.st64(g + Z_DST, summer.to_u64())
+    Raw.st64(g + Z_HAS_DST, 1)
+    if Raw.ld8(p) != 0x2c { p = Raw.at(",M3.2.0,M11.1.0\0") }
+    if !zone_date(mut p, g + Z_FROM) || !zone_date(mut p, g + Z_TO) { Raw.st64(g + Z_HAS_DST, 0) }
+    true
+}
+/// When a rule's date falls in year `y`, in seconds of local time.
+@overflow(wrap) fn rule_time(r: u64, y: i64) -> i64 needs { Raw } {
+    let kind = Raw.ld64(r)
+    let day = Raw.ld64(r + 24).to_i64()
+    let d: i64 = 0
+    if kind == 0 {
+        let m = Raw.ld64(r + 8).to_i64()
+        let first = days_from(y, m, 1)
+        let w = (first + 4) % 7
+        if w < 0 { w += 7 }
+        d = first + (day - w + 7) % 7 + (Raw.ld64(r + 16).to_i64() - 1) * 7
+        let next = if m == 12 { days_from(y + 1, 1, 1) } else { days_from(y, m + 1, 1) }
+        while d >= next { d -= 7 }
+    } else {
+        d = days_from(y, 1, 1) + day
+        // Jn counts from 1 and never counts February 29
+        if kind == 1 { if !(leap(y) && day >= 60) { d -= 1 } }
+    }
+    d * 86400 + Raw.ld64(r + 32).to_i64()
+}
+
+/// Reads a compiled zone file (RFC 9636). Anything that doesn't add up makes it no zone at all.
+@overflow(wrap) fn zone_file(path: u64) -> bool needs { Raw } {
+    let g = Raw.g()
+    let fd = Raw.sys4(257, 0xffffffffffffff9c, path, 0x80000, 0)
+    if fd < 0 { return false }
+    let st: [u8; 144] = [0u8; 144]
+    let sp = Raw.addr(mut st)
+    let r = Raw.sys2(5, fd.to_u64(), sp)
+    let size = Raw.ld64(sp + 48)
+    let ok = r == 0 && (Raw.ld32(sp + 24) & 0xf000) == 0x8000 && size > 44 && size < 0x1000000
+    let m: i64 = if ok { Raw.sys6(9, 0, size, 1, 2, fd.to_u64(), 0) } else { -1 }
+    let _ = Raw.sys1(3, fd.to_u64())
+    if m < 0 && m > -4096 { return false }
+    let f = m.to_u64()
+    let h = f
+    let wide = Raw.ld8(f + 4) >= 0x32
+    let good = Raw.ld32(f) == 0x66695a54
+    let unit: u64 = 4
+    if good && wide {
+        // the first part is for programs with 32-bit time; skip it
+        let skip = 44 + be32(f + 32).to_u64() * 5 + be32(f + 36).to_u64() * 6 + be32(f + 40).to_u64() + be32(f + 28).to_u64() * 8 + be32(f + 24).to_u64() + be32(f + 20).to_u64()
+        if skip + 44 > size { good = false } else { h = f + skip }
+        unit = 8
+    }
+    // files that only have 32-bit times are read as having none: no system has made them since 2005
+    if !good || !wide { let _ = Raw.sys2(11, f, size); return false }
+    let times = be32(h + 32).to_u64()
+    let kinds = be32(h + 36).to_u64()
+    let chars = be32(h + 40).to_u64()
+    let end = h + 44 + times * (unit + 1) + kinds * 6 + chars + be32(h + 28).to_u64() * (unit + 4) + be32(h + 24).to_u64() + be32(h + 20).to_u64()
+    if times > 100000 || kinds == 0 || kinds > 256 || chars > 10000 || end > f + size { let _ = Raw.sys2(11, f, size); return false }
+    Raw.st64(g + Z_FILE, f)
+    Raw.st64(g + Z_SIZE, size)
+    Raw.st64(g + Z_TIMES, h + 44)
+    Raw.st64(g + Z_COUNT, times)
+    Raw.st64(g + Z_KINDS, h + 44 + times * 9)
+    Raw.st64(g + Z_KIND_COUNT, kinds)
+    Raw.st64(g + Z_NAMES, h + 44 + times * 9 + kinds * 6)
+    Raw.st64(g + Z_RULE, 0)
+    // the rule for later years stands between two line ends
+    if end + 2 < f + size && Raw.ld8(end) == 10 && find(end + 1, 10, f + size - end - 1) != 0 { let _ = zone_rule(end + 1) }
+    true
+}
+
+/// Reads the zone again when TZ has changed. The lock is held.
+@overflow(wrap) fn zone_load() needs { Raw } {
+    let g = Raw.g()
+    let tz = c_getenv(Raw.at("TZ\0"))
+    let text = if tz == 0 { Raw.at("\x01\0") } else { tz }
+    if Raw.ld32(g + Z_READY) != 0 && compare_text(text, g + Z_TEXT, 500) == 0 { return }
+    Raw.st32(g + Z_READY, 1)
+    let _ = c_strlcpy(g + Z_TEXT, text, 500)
+    if Raw.ld64(g + Z_FILE) != 0 { let _ = Raw.sys2(11, Raw.ld64(g + Z_FILE), Raw.ld64(g + Z_SIZE)); Raw.st64(g + Z_FILE, 0) }
+    Raw.st64(g + Z_RULE, 0)
+    let ok = false
+    if tz == 0 { ok = zone_file(Raw.at("/etc/localtime\0")) } else {
+        let s = if Raw.ld8(tz) == 0x3a { tz + 1 } else { tz }
+        let secure = Raw.ld32(g + G_SECURE) != 0
+        let n = length(s)
+        if n != 0 && n < 400 && !(secure && (Raw.ld8(s) == 0x2f || c_strstr(s, Raw.at("..\0")) != 0)) {
+            if Raw.ld8(s) == 0x2f { ok = zone_file(s) } else {
+                let b: [u8; 448] = [0u8; 448]
+                let p = Raw.addr(mut b)
+                let _ = copy(p, Raw.at("/usr/share/zoneinfo/"), 20)
+                let _ = copy(p + 20, s, n + 1)
+                ok = zone_file(p)
+            }
+            if !ok { ok = zone_rule(s) }
+        }
+    }
+    if !ok {
+        let _ = zone_rule(Raw.at("UTC0\0"))
+        // a zone nobody knows is UTC without a name
+        // and an empty TZ is the zone "Universal", by name if there is no such file
+        if tz != 0 { let _ = c_strcpy(g + Z_STD_NAME, if Raw.ld8(tz) == 0 { Raw.at("Universal\0") } else { Raw.at("\0") }) }
+    }
+}
+
+/// What a clock on the wall adds to UTC at `t`: the seconds, whether it is summer time, the name.
+@overflow(wrap) fn zone_at(t: i64) -> (i64, i32, u64) needs { Raw } {
+    let g = Raw.g()
+    let n = if Raw.ld64(g + Z_FILE) == 0 { 0 } else { Raw.ld64(g + Z_COUNT) }
+    let times = Raw.ld64(g + Z_TIMES)
+    if Raw.ld64(g + Z_FILE) != 0 && (Raw.ld64(g + Z_RULE) == 0 || (n != 0 && t < be64(times + (n - 1) * 8))) {
+        let kind: u64 = 0
+        if n != 0 && t >= be64(times) {
+            let lo: u64 = 0
+            let hi = n
+            while hi - lo > 1 { let m = (lo + hi) / 2; if be64(times + m * 8) <= t { lo = m } else { hi = m } }
+            kind = Raw.ld8(times + n * 8 + lo).to_u64()
+        }
+        if kind >= Raw.ld64(g + Z_KIND_COUNT) { kind = 0 }
+        let k = Raw.ld64(g + Z_KINDS) + kind * 6
+        return (be32(k), Raw.ld8(k + 4).to_i32(), Raw.ld64(g + Z_NAMES) + Raw.ld8(k + 5).to_u64())
+    }
+    let std = Raw.ld64(g + Z_STD).to_i64()
+    if Raw.ld64(g + Z_HAS_DST) == 0 { return (std, 0, g + Z_STD_NAME) }
+    let dst = Raw.ld64(g + Z_DST).to_i64()
+    let b: [u8; 56] = [0u8; 56]
+    let tm = Raw.addr(mut b)
+    let _ = split(t, std, tm)
+    let y = part(tm, 5) + 1900
+    let from = rule_time(g + Z_FROM, y) - std
+    let to = rule_time(g + Z_TO, y) - dst
+    let summer = if from < to { t >= from && t < to } else { t >= from || t < to }
+    if summer { (dst, 1, g + Z_DST_NAME) } else { (std, 0, g + Z_STD_NAME) }
+}
+@overflow(wrap) fn local(t: i64, tm: u64) -> u64 needs { Raw } {
+    let (off, summer, name) = zone_at(t)
+    if !split(t, off, tm) { return 0 }
+    Raw.st32(tm + 32, summer.to_u32())
+    Raw.st64(tm + 40, off.to_u64())
+    Raw.st64(tm + 48, name)
+    tm
+}
+@export("blc_gmtime_r") @overflow(wrap) pub fn c_gmtime_r(t: u64, tm: u64) -> u64 needs { Raw } {
+    if !split(Raw.ld64(t).to_i64(), 0, tm) { return 0 }
+    Raw.st32(tm + 32, 0)
+    Raw.st64(tm + 40, 0)
+    Raw.st64(tm + 48, Raw.at("GMT\0"))
+    tm
+}
+@export("blc_localtime_r") @overflow(wrap) pub fn c_localtime_r(t: u64, tm: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    lock(g + Z_LOCK)
+    zone_load()
+    let r = local(Raw.ld64(t).to_i64(), tm)
+    unlock(g + Z_LOCK)
+    r
+}
+@export("blc_gmtime") @overflow(wrap) pub fn c_gmtime(t: u64) -> u64 needs { Raw } { c_gmtime_r(t, Raw.g() + G_SCRATCH + 128) }
+@export("blc_localtime") @overflow(wrap) pub fn c_localtime(t: u64) -> u64 needs { Raw } { c_tzset(); c_localtime_r(t, Raw.g() + G_SCRATCH + 128) }
+@export("blc_timegm") @overflow(wrap) pub fn c_timegm(tm: u64) -> i64 needs { Raw } {
+    let t = join(tm)
+    if !split(t, 0, tm) { return -1 }
+    Raw.st32(tm + 32, 0)
+    Raw.st64(tm + 40, 0)
+    Raw.st64(tm + 48, Raw.at("GMT\0"))
+    t
+}
+@export("blc_mktime") @overflow(wrap) pub fn c_mktime(tm: u64) -> i64 needs { Raw } {
+    let g = Raw.g()
+    c_tzset()
+    lock(g + Z_LOCK)
+    let wall = join(tm)
+    let want = part(tm, 8)
+    // try the offsets in force around that time, and prefer the one the program says it means
+    let (before, bs, _) = zone_at(wall - 86400)
+    let (after, as2, _) = zone_at(wall + 86400)
+    let t = wall - before
+    let (o1, s1, _) = zone_at(wall - before)
+    let (o2, s2, _) = zone_at(wall - after)
+    let ok1 = o1 == before
+    let ok2 = o2 == after
+    if ok1 && ok2 && before != after {
+        // the hour that happens twice
+        t = if want >= 0 && (s1 != 0) != (want > 0) && (s2 != 0) == (want > 0) { wall - after } else { wall - before }
+    } else if !ok1 && ok2 { t = wall - after }
+    else if !ok1 && !ok2 { t = if want > 0 && as2 != 0 { wall - after } else { wall - before } }
+    else if ok1 && want >= 0 && (s1 != 0) != (want > 0) {
+        // the program insists on the other kind of time: its clock is that much ahead or behind
+        for step in 1i64..5i64 {
+            let (o, s, _) = zone_at(t - step * 7776000)
+            if (s != 0) == (want > 0) { t = wall - o; break }
+        }
+    }
+    let r = local(t, tm)
+    unlock(g + Z_LOCK)
+    let _ = bs
+    if r == 0 { -1 } else { t }
+}
+@export("blc_tzset") @overflow(wrap) pub fn c_tzset() needs { Raw } {
+    let g = Raw.g()
+    lock(g + Z_LOCK)
+    zone_load()
+    // the names and offset of the two most recent kinds of time
+    let v = Raw.zone_vars()
+    let t = now()
+    let (o1, s1, n1) = zone_at(t)
+    let (o2, s2, n2) = zone_at(t + 15552000)
+    Raw.st64(v, if s1 == 0 { n1 } else { n2 })
+    Raw.st64(v + 8, if s1 != 0 { n1 } else if s2 != 0 { n2 } else { n1 })
+    Raw.st64(v + 16, (0 - (if s1 == 0 { o1 } else { o2 })).to_u64())
+    Raw.st32(v + 24, if s1 != 0 || s2 != 0 { 1 } else { 0 })
+    unlock(g + Z_LOCK)
+}
+
+// --- text
+
+priv const DAYS: str = "Sunday\0Monday\0Tuesday\0Wednesday\0Thursday\0Friday\0Saturday\0"
+priv const MONTHS: str = "January\0February\0March\0April\0May\0June\0July\0August\0September\0October\0November\0December\0"
+
+struct Text { p: u64, end: u64 }
+@overflow(wrap) fn add_text(mut o: Text, s: u64, n: u64) needs { Raw } { if o.p != 0 && n < o.end - o.p { let _ = copy(o.p, s, n); o.p += n } else { o.p = 0 } }
+/// A number with at least `width` digits, filled with `with` (0 for nothing).
+@overflow(wrap) fn add_number(mut o: Text, v: i64, width: u64, with: u8) needs { Raw } {
+    let b: [u8; 48] = [0u8; 48]
+    let end = Raw.addr(mut b) + 48
+    let q = put_digits(end, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false)
+    if v == 0 { q -= 1; Raw.st8(q, 0x30) }
+    if with != 0 { while end - q < width && end - q < 40 { q -= 1; Raw.st8(q, with) } }
+    if v < 0 { q -= 1; Raw.st8(q, 0x2d) }
+    add_text(mut o, q, end - q)
+}
+/// The ISO week and its year.
+@overflow(wrap) fn iso_week(tm: u64) -> (i64, i64) needs { Raw } {
+    let y = part(tm, 5) + 1900
+    let yday = part(tm, 7)
+    let wday = (part(tm, 6) + 6) % 7
+    let w = (yday - wday + 10) / 7
+    if w < 1 {
+        y -= 1
+        let days: i64 = if leap(y) { 366 } else { 365 }
+        return (y, (yday + days - wday + 10) / 7)
+    }
+    if w == 53 { let days: i64 = if leap(y) { 366 } else { 365 }; if yday - wday + 3 >= days { return (y + 1, 1) } }
+    (y, w)
+}
+@overflow(wrap) fn write_time(mut o: Text, fmt: u64, tm: u64) needs { Raw } {
+    let p = fmt
+    loop {
+        let q = find_or_end(p, 0x25)
+        add_text(mut o, p, q - p)
+        if Raw.ld8(q) == 0 || o.p == 0 { return }
+        p = q + 1
+        // GNU's additions: _ pads with spaces, - not at all, 0 with zeros, ^ is upper case, # swaps case
+        let fill_with: u8 = 1
+        let caps = false
+        let other = false
+        loop {
+            let c = Raw.ld8(p)
+            if c == 0x5f { fill_with = 32 } else if c == 0x2d { fill_with = 0 } else if c == 0x30 { fill_with = 0x30 } else if c == 0x5e { caps = true } else if c == 0x23 { other = true } else { break }
+            p += 1
+        }
+        let width: u64 = 0
+        let sized = is_digit(Raw.ld8(p))
+        while is_digit(Raw.ld8(p)) { if width < 100000 { width = width * 10 + (Raw.ld8(p) - 0x30).to_u64() }; p += 1 }
+        if Raw.ld8(p) == 0x45 || Raw.ld8(p) == 0x4f { p += 1 }
+        let c = Raw.ld8(p)
+        if c == 0 { add_text(mut o, q, p - q); return }
+        p += 1
+        let zero: u8 = if fill_with == 1 { 0x30 } else { fill_with }
+        let blank: u8 = if fill_with == 1 { 32 } else { fill_with }
+        let start = o.p
+        let year = part(tm, 5) + 1900
+        let h12 = part(tm, 2) % 12
+        if h12 == 0 { h12 = 12 }
+        let text: u64 = 0
+        let sub: u64 = 0
+        let w2: u64 = if sized { width } else { 2 }
+        let numeric = true
+        match c {
+            0x25 => { add_text(mut o, Raw.at("%"), 1); numeric = false },
+            0x6e => { add_text(mut o, Raw.at("\n"), 1); numeric = false },
+            0x74 => { add_text(mut o, Raw.at("\t"), 1); numeric = false },
+            0x61 | 0x41 => { let w = part(tm, 6); text = if w >= 0 && w < 7 { nth(DAYS, w.to_i32(), 7) } else { Raw.at("?\0") }; if other { caps = true } },
+            0x62 | 0x42 | 0x68 => { let m = part(tm, 4); text = if m >= 0 && m < 12 { nth(MONTHS, m.to_i32(), 12) } else { Raw.at("?\0") }; if other { caps = true } },
+            0x70 | 0x50 => { text = if part(tm, 2) > 11 { if c == 0x50 || other { Raw.at("pm\0") } else { Raw.at("PM\0") } } else if c == 0x50 || other { Raw.at("am\0") } else { Raw.at("AM\0") } },
+            0x5a => { text = Raw.ld64(tm + 48); if text == 0 { text = Raw.at("\0") } },
+            0x63 => { sub = Raw.at("%a %b %e %H:%M:%S %Y\0") },
+            0x44 | 0x78 => { sub = Raw.at("%m/%d/%y\0") },
+            0x46 => { sub = Raw.at("%Y-%m-%d\0") },
+            0x52 => { sub = Raw.at("%H:%M\0") },
+            0x54 | 0x58 => { sub = Raw.at("%H:%M:%S\0") },
+            0x72 => { sub = Raw.at("%I:%M:%S %p\0") },
+            0x64 => add_number(mut o, part(tm, 3), w2, zero),
+            0x65 => add_number(mut o, part(tm, 3), w2, blank),
+            0x48 => add_number(mut o, part(tm, 2), w2, zero),
+            0x6b => add_number(mut o, part(tm, 2), w2, blank),
+            0x49 => add_number(mut o, h12, w2, zero),
+            0x6c => add_number(mut o, h12, w2, blank),
+            0x4d => add_number(mut o, part(tm, 1), w2, zero),
+            0x53 => add_number(mut o, part(tm, 0), w2, zero),
+            0x6d => add_number(mut o, part(tm, 4) + 1, w2, zero),
+            0x6a => add_number(mut o, part(tm, 7) + 1, if sized { width } else { 3 }, zero),
+            0x59 => add_number(mut o, year, width, zero),
+            0x43 => add_number(mut o, floor_div(year, 100), w2, zero),
+            0x79 => add_number(mut o, year - floor_div(year, 100) * 100, w2, zero),
+            0x47 => { let (y, _) = iso_week(tm); add_number(mut o, y, width, zero) },
+            0x67 => { let (y, _) = iso_week(tm); add_number(mut o, y - floor_div(y, 100) * 100, w2, zero) },
+            0x56 => { let (_, w) = iso_week(tm); add_number(mut o, w, w2, zero) },
+            0x55 => add_number(mut o, (part(tm, 7) + 7 - part(tm, 6)) / 7, w2, zero),
+            0x57 => add_number(mut o, (part(tm, 7) + 7 - (part(tm, 6) + 6) % 7) / 7, w2, zero),
+            0x75 => { let w = part(tm, 6); add_number(mut o, if w == 0 { 7 } else { w }, width, zero) },
+            0x77 => add_number(mut o, part(tm, 6), width, zero),
+            0x73 => {
+                let b: [u8; 56] = [0u8; 56]
+                let t = Raw.addr(mut b)
+                let _ = copy(t, tm, 56)
+                add_number(mut o, c_mktime(t), width, zero)
+            },
+            0x7a => {
+                let off = Raw.ld64(tm + 40).to_i64()
+                if part(tm, 8) >= 0 {
+                    add_text(mut o, if off < 0 { Raw.at("-") } else { Raw.at("+") }, 1)
+                    let a = (if off < 0 { 0 - off } else { off }) / 60
+                    add_number(mut o, a / 60 * 100 + a % 60, if width > 5 { width - 1 } else { 4 }, zero)
+                }
+            },
+            _ => { add_text(mut o, q, p - q); numeric = false },
+        }
+        if o.p == 0 { return }
+        if text != 0 {
+            let k = length(text)
+            let n = if c == 0x61 || c == 0x62 || c == 0x68 { if k > 3 { 3 } else { k } } else { k }
+            let gap = n
+            while gap < width { add_text(mut o, if fill_with == 0x30 { Raw.at("0") } else { Raw.at(" ") }, 1); gap += 1 }
+            let at = o.p
+            add_text(mut o, text, n)
+            if o.p == 0 { return }
+            if caps { for i in 0..n { Raw.st8(at + i, upper(Raw.ld8(at + i))) } }
+            else if other && c == 0x5a { for i in 0..n { Raw.st8(at + i, lower(Raw.ld8(at + i))) } }
+        }
+        if sub != 0 {
+            write_time(mut o, sub, tm)
+            if o.p == 0 { return }
+            let n = o.p - start
+            if n < width && width - n < o.end - o.p {
+                let gap = width - n
+                let _ = copy(start + gap, start, n)
+                let _ = fill(start, if fill_with == 0x30 { 0x30 } else { 32 }, gap)
+                o.p += gap
+            }
+            if caps { let i = start; while i < o.p { Raw.st8(i, upper(Raw.ld8(i))); i += 1 } }
+        }
+        let _ = numeric
+    }
+}
+@export("blc_strftime") @overflow(wrap) pub fn c_strftime(p: u64, size: u64, fmt: u64, tm: u64) -> u64 needs { Raw } {
+    c_tzset()
+    if size == 0 { return 0 }
+    let o = Text { p: p, end: p + size }
+    write_time(mut o, fmt, tm)
+    if o.p == 0 { return 0 }
+    Raw.st8(o.p, 0)
+    o.p - p
+}
+@export("blc_asctime_r") @overflow(wrap) pub fn c_asctime_r(tm: u64, p: u64) -> u64 needs { Raw } {
+    let o = Text { p: p, end: p + 64 }
+    write_time(mut o, Raw.at("%a %b %e %H:%M:%S %Y\n\0"), tm)
+    Raw.st8(o.p, 0)
+    p
+}
+@export("blc_asctime") @overflow(wrap) pub fn c_asctime(tm: u64) -> u64 needs { Raw } { c_asctime_r(tm, Raw.g() + G_SCRATCH + 192) }
+@export("blc_ctime") pub fn c_ctime(t: u64) -> u64 needs { Raw } { c_asctime(c_localtime(t)) }
+@export("blc_ctime_r") @overflow(wrap) pub fn c_ctime_r(t: u64, p: u64) -> u64 needs { Raw } {
+    let b: [u8; 56] = [0u8; 56]
+    c_asctime_r(c_localtime_r(t, Raw.addr(mut b)), p)
+}

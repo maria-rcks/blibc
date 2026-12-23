@@ -28,7 +28,7 @@ namespace libc;
         Raw.st64(old, Raw.ld64(a + 32))
         let _ = fill(old + 8, 0, 128)
         Raw.st64(old + 8, Raw.ld64(a + 56))
-        Raw.st32(old + 136, Raw.ld32(a + 40) & 0xfbffffff)
+        Raw.st32(old + 136, Raw.ld32(a + 40))
         Raw.st64(old + 144, 0)
     }
     ret32(r)

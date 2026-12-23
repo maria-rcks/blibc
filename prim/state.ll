@@ -54,6 +54,20 @@ define i64 @blp_std_buf(i32 %i) alwaysinline nounwind {
   ret i64 %r
 }
 
+declare void @blc_spawn_child(i64)
+define i64 @blp_spawn_child() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_spawn_child to i64) }
+
+; tzname, timezone, daylight, in one piece
+@blc_zone = internal global { ptr, ptr, i64, i32 } { ptr @blc_utc, ptr @blc_utc, i64 0, i32 0 }, align 8
+@blc_utc = internal constant [4 x i8] c"UTC\00"
+@tzname = weak alias ptr, ptr @blc_zone
+@__tzname = weak alias ptr, ptr @blc_zone
+@timezone = weak alias i64, getelementptr ({ ptr, ptr, i64, i32 }, ptr @blc_zone, i32 0, i32 2)
+@__timezone = weak alias i64, getelementptr ({ ptr, ptr, i64, i32 }, ptr @blc_zone, i32 0, i32 2)
+@daylight = weak alias i32, getelementptr ({ ptr, ptr, i64, i32 }, ptr @blc_zone, i32 0, i32 3)
+@__daylight = weak alias i32, getelementptr ({ ptr, ptr, i64, i32 }, ptr @blc_zone, i32 0, i32 3)
+define i64 @blp_zone_vars() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_zone to i64) }
+
 @optarg = weak global ptr null, align 8
 @optind = weak global i32 1, align 4
 @opterr = weak global i32 1, align 4

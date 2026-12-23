@@ -108,3 +108,10 @@ srandom srand
 __secure_getenv secure_getenv
 __strerror_r strerror_r
 __fork fork
+getdents getdents64
+readdir64 readdir
+readdir64_r readdir_r
+alphasort64 alphasort
+timelocal mktime
+__gmtime_r gmtime_r
+__localtime_r localtime_r

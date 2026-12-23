@@ -1,0 +1,72 @@
+/// Reading folders. A DIR is ours alone: descriptor, how much of the block is read, how much there is.
+namespace libc;
+
+priv const DIR_SIZE: u64 = 32816
+
+@overflow(wrap) fn dir_new(fd: u32) -> u64 needs { Raw } {
+    let d = Raw.pub_malloc(DIR_SIZE)
+    if d == 0 { return 0 }
+    Raw.st64(d, fd.to_u64())
+    let _ = fill(d + 8, 0, 40)
+    d
+}
+@export("blc_opendir") pub fn c_opendir(path: u64) -> u64 needs { Raw } {
+    let fd = do_open(0xffffffffffffff9c, path, 0x90800, 0)
+    if fd < 0 { return 0 }
+    let d = dir_new(fd.to_u32())
+    if d == 0 { let _ = Raw.sys1(3, fd.to_u64()) }
+    d
+}
+@export("blc_fdopendir") @overflow(wrap) pub fn c_fdopendir(fd: u32) -> u64 needs { Raw } {
+    let b: [u8; 144] = [0u8; 144]
+    let st = Raw.addr(mut b)
+    if c_fstat(fd.to_u64(), st) < 0 { return 0 }
+    if (Raw.ld32(st + 24) & 0xf000) != 0x4000 { set_errno(20); return 0 }
+    let fl = ret(Raw.sys3(72, fd.to_u64(), 3, 0))
+    if fl < 0 { return 0 }
+    if (fl & 3) == 1 { set_errno(EINVAL); return 0 }
+    dir_new(fd)
+}
+@export("blc_readdir") @overflow(wrap) pub fn c_readdir(d: u64) -> u64 needs { Raw } {
+    lock(d + 40)
+    let at = Raw.ld64(d + 8)
+    if at >= Raw.ld64(d + 16) {
+        let r = Raw.sys3(217, Raw.ld64(d), d + 48, DIR_SIZE - 48)
+        // a folder that was removed while it is read simply ends
+        if r <= 0 { if r < 0 && r != -2 { let _ = ret(r) }; unlock(d + 40); return 0 }
+        Raw.st64(d + 16, r.to_u64())
+        at = 0
+    }
+    let e = d + 48 + at
+    Raw.st64(d + 8, at + Raw.ld16(e + 16).to_u64())
+    Raw.st64(d + 24, Raw.ld64(e + 8))
+    unlock(d + 40)
+    e
+}
+@export("blc_readdir_r") @overflow(wrap) pub fn c_readdir_r(d: u64, to: u64, out: u64) -> i32 needs { Raw } {
+    let old = errno()
+    set_errno(0)
+    let e = c_readdir(d)
+    let r = errno()
+    set_errno(old)
+    if e != 0 { let _ = copy(to, e, Raw.ld16(e + 16).to_u64()) }
+    Raw.st64(out, if e == 0 { 0 } else { to })
+    r
+}
+@export("blc_closedir") pub fn c_closedir(d: u64) -> i32 needs { Raw } { let r = ret32(Raw.sys1(3, Raw.ld64(d))); Raw.pub_free(d); r }
+@export("blc_dirfd") pub fn c_dirfd(d: u64) -> i32 needs { Raw } { Raw.ld64(d).to_i32() }
+@export("blc_telldir") @overflow(wrap) pub fn c_telldir(d: u64) -> i64 needs { Raw } { Raw.ld64(d + 24).to_i64() }
+@export("blc_seekdir") @overflow(wrap) pub fn c_seekdir(d: u64, at: i64) needs { Raw } {
+    let _ = Raw.sys3(8, Raw.ld64(d), at.to_u64(), 0)
+    Raw.st64(d + 8, 0)
+    Raw.st64(d + 16, 0)
+    Raw.st64(d + 24, at.to_u64())
+}
+@export("blc_rewinddir") pub fn c_rewinddir(d: u64) needs { Raw } { c_seekdir(d, 0) }
+@export("blc_alphasort") @overflow(wrap) pub fn c_alphasort(a: u64, b: u64) -> i32 needs { Raw } { c_strcmp(Raw.ld64(a) + 19, Raw.ld64(b) + 19) }
+
+// a static program has no libraries to look in
+@export("blc_dlsym") pub fn c_dlsym(h: u64, name: u64) -> u64 needs { Raw } { 0 }
+@export("blc_dlopen") pub fn c_dlopen(name: u64, how: i32) -> u64 needs { Raw } { 0 }
+@export("blc_dlclose") pub fn c_dlclose(h: u64) -> i32 needs { Raw } { -1 }
+@export("blc_dlerror") pub fn c_dlerror() -> u64 needs { Raw } { Raw.at("this static program can't load libraries\0") }

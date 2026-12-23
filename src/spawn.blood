@@ -1,0 +1,200 @@
+/// Starting another program without copying this one: the child borrows the parent's memory until it
+/// runs the new program. And `system` and `popen`, which are built on that.
+namespace libc;
+
+// posix_spawnattr_t: flags (16 bits), group at 4, default signals at 8, mask at 136, priority at 264, policy at 268
+// posix_spawn_file_actions_t: the count at 4 and our list at 8, 32 bytes for each step
+
+@export("blc_posix_spawnattr_init") pub fn c_spawnattr_init(a: u64) -> i32 needs { Raw } { let _ = fill(a, 0, 336); 0 }
+@export("blc_posix_spawnattr_destroy") pub fn c_spawnattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
+@export("blc_posix_spawnattr_setflags") pub fn c_spawnattr_setflags(a: u64, v: u32) -> i32 needs { Raw } { if (v & 0xff00) != 0 { return EINVAL }; Raw.st16(a, v.to_u16()); 0 }
+@export("blc_posix_spawnattr_getflags") pub fn c_spawnattr_getflags(a: u64, o: u64) -> i32 needs { Raw } { Raw.st16(o, Raw.ld16(a)); 0 }
+@export("blc_posix_spawnattr_setpgroup") @overflow(wrap) pub fn c_spawnattr_setpgroup(a: u64, v: u32) -> i32 needs { Raw } { Raw.st32(a + 4, v); 0 }
+@export("blc_posix_spawnattr_getpgroup") @overflow(wrap) pub fn c_spawnattr_getpgroup(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + 4)); 0 }
+@export("blc_posix_spawnattr_setsigdefault") @overflow(wrap) pub fn c_spawnattr_setsigdefault(a: u64, m: u64) -> i32 needs { Raw } { let _ = copy(a + 8, m, 128); 0 }
+@export("blc_posix_spawnattr_getsigdefault") @overflow(wrap) pub fn c_spawnattr_getsigdefault(a: u64, m: u64) -> i32 needs { Raw } { let _ = copy(m, a + 8, 128); 0 }
+@export("blc_posix_spawnattr_setsigmask") @overflow(wrap) pub fn c_spawnattr_setsigmask(a: u64, m: u64) -> i32 needs { Raw } { let _ = copy(a + 136, m, 128); 0 }
+@export("blc_posix_spawnattr_getsigmask") @overflow(wrap) pub fn c_spawnattr_getsigmask(a: u64, m: u64) -> i32 needs { Raw } { let _ = copy(m, a + 136, 128); 0 }
+@export("blc_posix_spawnattr_setschedparam") @overflow(wrap) pub fn c_spawnattr_setschedparam(a: u64, p: u64) -> i32 needs { Raw } { Raw.st32(a + 264, Raw.ld32(p)); 0 }
+@export("blc_posix_spawnattr_setschedpolicy") @overflow(wrap) pub fn c_spawnattr_setschedpolicy(a: u64, v: u32) -> i32 needs { Raw } { Raw.st32(a + 268, v); 0 }
+
+@export("blc_posix_spawn_file_actions_init") pub fn c_actions_init(a: u64) -> i32 needs { Raw } { let _ = fill(a, 0, 80); 0 }
+@export("blc_posix_spawn_file_actions_destroy") @overflow(wrap) pub fn c_actions_destroy(a: u64) -> i32 needs { Raw } {
+    let l = Raw.ld64(a + 8)
+    for i in 0..Raw.ld32(a + 4).to_u64() { Raw.pub_free(Raw.ld64(l + i * 32 + 16)) }
+    Raw.pub_free(l)
+    0
+}
+/// kind 1 close, 2 dup2, 3 open, 4 chdir, 5 fchdir
+@overflow(wrap) fn action(a: u64, kind: u32, fd: u32, other: u32, path: u64, mode: u32) -> i32 needs { Raw } {
+    if fd.to_i32() < 0 && kind != 4 { return EBADF }
+    let n = Raw.ld32(a + 4)
+    let cap = Raw.ld32(a)
+    if n == cap {
+        let p = Raw.pub_realloc(Raw.ld64(a + 8), (cap.to_u64() * 2 + 8) * 32)
+        if p == 0 { return ENOMEM }
+        Raw.st64(a + 8, p)
+        Raw.st32(a, cap * 2 + 8)
+    }
+    let copy_of = if path == 0 { 0 } else { c_strdup(path) }
+    if path != 0 && copy_of == 0 { return ENOMEM }
+    let e = Raw.ld64(a + 8) + n.to_u64() * 32
+    Raw.st32(e, kind)
+    Raw.st32(e + 4, fd)
+    Raw.st32(e + 8, other)
+    Raw.st32(e + 12, mode)
+    Raw.st64(e + 16, copy_of)
+    Raw.st32(a + 4, n + 1)
+    0
+}
+@export("blc_posix_spawn_file_actions_addclose") pub fn c_actions_addclose(a: u64, fd: u32) -> i32 needs { Raw } { action(a, 1, fd, 0, 0, 0) }
+@export("blc_posix_spawn_file_actions_adddup2") pub fn c_actions_adddup2(a: u64, fd: u32, to: u32) -> i32 needs { Raw } { if to.to_i32() < 0 { EBADF } else { action(a, 2, fd, to, 0, 0) } }
+@export("blc_posix_spawn_file_actions_addopen") pub fn c_actions_addopen(a: u64, fd: u32, path: u64, flags: u32, mode: u32) -> i32 needs { Raw } { action(a, 3, fd, flags, path, mode) }
+@export("blc_posix_spawn_file_actions_addchdir_np") pub fn c_actions_addchdir(a: u64, path: u64) -> i32 needs { Raw } { action(a, 4, 0, 0, path, 0) }
+@export("blc_posix_spawn_file_actions_addfchdir_np") pub fn c_actions_addfchdir(a: u64, fd: u32) -> i32 needs { Raw } { action(a, 5, fd, 0, 0, 0) }
+
+/// The child's side: `w` is path, actions, attributes, argv, envp, whether to search PATH, the
+/// parent's mask, and a word for the error. It must change nothing else in memory.
+@export("blc_spawn_child") @overflow(wrap) pub fn c_spawn_child(w: u64) needs { Raw } {
+    let attr = Raw.ld64(w + 16)
+    let flags: u32 = if attr == 0 { 0 } else { Raw.ld16(attr).to_u32() }
+    let act: [u8; 64] = [0u8; 64]
+    let k = Raw.addr(mut act)
+    // a handler can't run in the new program, and mustn't run here
+    let sig: u64 = 1
+    let r: i64 = 0
+    while sig < 65 {
+        let bit = 1u64 << (sig - 1)
+        let force = (flags & 4) != 0 && (Raw.ld64(attr + 8) & bit) != 0
+        if Raw.sys4(13, sig, 0, k + 32, 8) == 0 && (Raw.ld64(k + 32) > 1 || (force && Raw.ld64(k + 32) != 0)) { let _ = Raw.sys4(13, sig, k, 0, 8) }
+        sig += 1
+    }
+    if (flags & 0x80) != 0 { r = Raw.sys0(112) }
+    if r >= 0 && (flags & 2) != 0 { r = Raw.sys2(109, 0, Raw.ld32(attr + 4).to_u64()) }
+    if r >= 0 && (flags & 0x20) != 0 { r = Raw.sys3(144, 0, Raw.ld32(attr + 268).to_u64(), attr + 264) }
+    else if r >= 0 && (flags & 0x10) != 0 { r = Raw.sys2(142, 0, attr + 264) }
+    if r >= 0 && (flags & 1) != 0 { r = Raw.sys3(119, std.u64.MAX, Raw.sys0(104).to_u64(), std.u64.MAX); if r >= 0 { r = Raw.sys3(117, std.u64.MAX, Raw.sys0(102).to_u64(), std.u64.MAX) } }
+    let a = Raw.ld64(w + 8)
+    if a != 0 && r >= 0 {
+        for i in 0..Raw.ld32(a + 4).to_u64() {
+            let e = Raw.ld64(a + 8) + i * 32
+            let kind = Raw.ld32(e)
+            let fd = Raw.ld32(e + 4).to_u64()
+            let other = Raw.ld32(e + 8).to_u64()
+            if kind == 1 { let _ = Raw.sys1(3, fd) }
+            else if kind == 2 { r = if fd == other { Raw.sys3(72, fd, 2, 0) } else { Raw.sys2(33, fd, other) } }
+            else if kind == 3 {
+                r = Raw.sys4(257, 0xffffffffffffff9c, Raw.ld64(e + 16), other, Raw.ld32(e + 12).to_u64())
+                if r >= 0 && r.to_u64() != fd { let t = r.to_u64(); r = Raw.sys2(33, t, fd); let _ = Raw.sys1(3, t) }
+            }
+            else if kind == 4 { r = Raw.sys1(80, Raw.ld64(e + 16)) }
+            else { r = Raw.sys1(81, fd) }
+            if r < 0 { break }
+        }
+    }
+    if r >= 0 {
+        let _ = Raw.sys4(14, 2, if (flags & 8) != 0 { attr + 136 } else { w + 48 }, 0, 8)
+        let e = errno()
+        if Raw.ld64(w + 40) != 0 { let _ = c_execvpe(Raw.ld64(w), Raw.ld64(w + 24), Raw.ld64(w + 32)); r = 0 - errno().to_i64() }
+        else { r = Raw.sys3(59, Raw.ld64(w), Raw.ld64(w + 24), Raw.ld64(w + 32)) }
+        set_errno(e)
+    }
+    Raw.st64(w + 56, (0 - r).to_u64())
+    let _ = Raw.sys1(60, 127)
+}
+@overflow(wrap) fn spawn(pid: u64, path: u64, acts: u64, attr: u64, argv: u64, envp: u64, search_path: u64) -> i32 needs { Raw } {
+    let b: [u8; 64] = [0u8; 64]
+    let w = Raw.addr(mut b)
+    Raw.st64(w, path)
+    Raw.st64(w + 8, acts)
+    Raw.st64(w + 16, attr)
+    Raw.st64(w + 24, argv)
+    Raw.st64(w + 32, envp)
+    Raw.st64(w + 40, search_path)
+    let size: u64 = 65536
+    let m = Raw.sys6(9, 0, size, 3, 0x20022, std.u64.MAX, 0)
+    if m < 0 { return (0 - m).to_i32() }
+    let all: [u8; 8] = [255u8; 8]
+    let _ = Raw.sys4(14, 0, Raw.addr(mut all), w + 48, 8)
+    // CLONE_VM | CLONE_VFORK | SIGCHLD: this thread sleeps until the child has let go of the memory
+    let r = Raw.clone(0x4111, m.to_u64() + size, 0, 0, 0, Raw.spawn_child(), w)
+    Raw.barrier()
+    let _ = Raw.sys4(14, 2, w + 48, 0, 8)
+    let _ = Raw.sys2(11, m.to_u64(), size)
+    if r < 0 { return (0 - r).to_i32() }
+    let e = Raw.ld64(w + 56)
+    if e != 0 { let _ = Raw.sys4(61, r.to_u64(), 0, 0, 0); return e.to_i32() }
+    if pid != 0 { Raw.st32(pid, r.to_u32()) }
+    0
+}
+@export("blc_posix_spawn") pub fn c_posix_spawn(pid: u64, path: u64, acts: u64, attr: u64, argv: u64, envp: u64) -> i32 needs { Raw } { spawn(pid, path, acts, attr, argv, envp, 0) }
+@export("blc_posix_spawnp") pub fn c_posix_spawnp(pid: u64, path: u64, acts: u64, attr: u64, argv: u64, envp: u64) -> i32 needs { Raw } { spawn(pid, path, acts, attr, argv, envp, 1) }
+
+@overflow(wrap) fn shell(cmd: u64, pid: u64, acts: u64, attr: u64) -> i32 needs { Raw } {
+    let a: [u8; 40] = [0u8; 40]
+    let v = Raw.addr(mut a)
+    Raw.st64(v, Raw.at("sh\0"))
+    Raw.st64(v + 8, Raw.at("-c\0"))
+    Raw.st64(v + 16, Raw.at("--\0"))
+    Raw.st64(v + 24, cmd)
+    spawn(pid, Raw.at("/bin/sh\0"), acts, attr, v, Raw.ld64(Raw.g_environ()), 0)
+}
+@export("blc_system") @overflow(wrap) pub fn c_system(cmd: u64) -> i32 needs { Raw } {
+    if cmd == 0 { return 1 }
+    // while the command runs, an interrupt is the command's
+    let s: [u8; 456] = [0u8; 456]
+    let act = Raw.addr(mut s)
+    Raw.st64(act, 1)
+    let _ = c_sigaction(2, act, act + 152)
+    let _ = c_sigaction(3, act, act + 304)
+    let at: [u8; 336] = [0u8; 336]
+    let attr = Raw.addr(mut at)
+    let bits: u64 = (if Raw.ld64(act + 152) != 1 { 2 } else { 0 }) | (if Raw.ld64(act + 304) != 1 { 4 } else { 0 })
+    Raw.st16(attr, 4)
+    Raw.st64(attr + 8, bits)
+    let m: [u8; 16] = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mask = Raw.addr(mut m)
+    let _ = Raw.sys4(14, 0, mask, mask + 8, 8)
+    Raw.st64(attr + 136, Raw.ld64(mask + 8))
+    Raw.st16(attr, 12)
+    let o: [u8; 8] = [0u8; 8]
+    let out = Raw.addr(mut o)
+    let e = shell(cmd, out, 0, attr)
+    let status: i32 = 127 << 8
+    if e == 0 {
+        let r = Raw.sys4(61, Raw.ld32(out).to_u64(), out + 4, 0, 0)
+        while r == -4 { r = Raw.sys4(61, Raw.ld32(out).to_u64(), out + 4, 0, 0) }
+        status = if r < 0 { set_errno((0 - r).to_i32()); -1 } else { Raw.ld32(out + 4).to_i32() }
+    }
+    let _ = c_sigaction(2, act + 152, 0)
+    let _ = c_sigaction(3, act + 304, 0)
+    let _ = Raw.sys4(14, 2, mask + 8, 0, 8)
+    status
+}
+@export("blc_popen") @overflow(wrap) pub fn c_popen(cmd: u64, how: u64) -> u64 needs { Raw } {
+    let reads = Raw.ld8(how) == 0x72
+    if !reads && Raw.ld8(how) != 0x77 { set_errno(EINVAL); return 0 }
+    let b: [u8; 96] = [0u8; 96]
+    let p = Raw.addr(mut b)
+    if ret(Raw.sys2(293, p, 0x80000)) < 0 { return 0 }
+    let mine = Raw.ld32(p + (if reads { 0 } else { 4 }))
+    let theirs = Raw.ld32(p + (if reads { 4 } else { 0 }))
+    let f = c_fdopen(mine.to_i32(), how)
+    let e: i32 = if f == 0 { ENOMEM } else { c_actions_adddup2(p + 16, theirs, if reads { 1 } else { 0 }) }
+    if e == 0 { e = shell(cmd, p + 8, p + 16, 0) }
+    let _ = c_actions_destroy(p + 16)
+    let _ = Raw.sys1(3, theirs.to_u64())
+    if e != 0 { if f != 0 { let _ = c_fclose(f) } else { let _ = Raw.sys1(3, mine.to_u64()) }; set_errno(e); return 0 }
+    if Raw.ld8(find_or_end(how, 0x65)) == 0 { let _ = Raw.sys3(72, mine.to_u64(), 2, 0) }
+    Raw.st32(f + F_PID, Raw.ld32(p + 8))
+    f
+}
+@export("blc_pclose") @overflow(wrap) pub fn c_pclose(f: u64) -> i32 needs { Raw } {
+    let pid = Raw.ld32(f + F_PID).to_u64()
+    let _ = c_fclose(f)
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    let r = Raw.sys4(61, pid, p, 0, 0)
+    while r == -4 { r = Raw.sys4(61, pid, p, 0, 0) }
+    if r < 0 { set_errno((0 - r).to_i32()); -1 } else { Raw.ld32(p).to_i32() }
+}

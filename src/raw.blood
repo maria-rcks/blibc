@@ -93,6 +93,9 @@ extern service Raw {
     fn array(which: u32) -> u64 = "blp_array"
 
     // machine code (crt/arch.s)
+    fn clone(flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64, f: u64, arg: u64) -> i64 = "blp_clone"
+    fn spawn_child() -> u64 = "blp_spawn_child"
+    fn zone_vars() -> u64 = "blp_zone_vars"
     fn restore_rt() -> u64 = "blp_restore_rt_addr"
     fn unmap_exit(base: u64, size: u64) = "blp_unmap_exit"
 
