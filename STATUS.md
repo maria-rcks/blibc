@@ -19,7 +19,7 @@ A static C library for Linux x86-64: 1,761 functions and 831 more names for them
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
 | Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
-| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, `_Float128` mathematics (but for printing it), wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, `_Float128` mathematics (but for printing it), wide `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
