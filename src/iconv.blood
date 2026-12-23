@@ -1,0 +1,158 @@
+/// Text from one encoding to another: UTF-8, UTF-16, UTF-32, ASCII and Latin-1. Those with tables are missing. From
+/// iconv(3) and the Unicode standard.
+namespace libc;
+
+priv const I_FROM: u64 = 0        // u32 each
+priv const I_TO: u64 = 4
+priv const I_FLAGS: u64 = 8       // 1 replace what doesn't exist there, 2 leave it out
+priv const I_FROM_NOW: u64 = 12   // the form of UTF-16 or UTF-32, once its mark was read
+priv const I_MARK_DUE: u64 = 16
+
+priv const E_UTF8: u32 = 1
+priv const E_ASCII: u32 = 2
+priv const E_LATIN1: u32 = 3
+priv const E_UTF16LE: u32 = 4
+priv const E_UTF16BE: u32 = 5
+priv const E_UTF32LE: u32 = 6
+priv const E_UTF32BE: u32 = 7
+priv const E_UTF16: u32 = 8       // with a mark in front
+priv const E_UTF32: u32 = 9
+
+/// The encoding of a name, without regard to case and hyphens, up to its suffixes.
+@overflow(wrap) fn encoding_named(name: u64) -> (u32, u32) needs { Raw } {
+    let room: [u8; 32] = [0; 32]
+    let p = Raw.addr(mut room)
+    let n: u64 = 0
+    let s = name
+    while Raw.ld8(s) != 0 && !(Raw.ld8(s) == 0x2f && Raw.ld8(s + 1) == 0x2f) {
+        let c = Raw.ld8(s)
+        if c >= 0x61 && c <= 0x7a { c = c - 32 }
+        if c != 0x2d && c != 0x5f && c != 0x20 { if n > 30 { return (0, 0) }; Raw.st8(p + n, c); n += 1 }
+        s += 1
+    }
+    let flags: u32 = 0
+    if c_strcasestr(s, Raw.at("//TRANSLIT\0")) != 0 { flags = flags | 1 }
+    if c_strcasestr(s, Raw.at("//IGNORE\0")) != 0 || c_strcasestr(s, Raw.at(",IGNORE\0")) != 0 { flags = flags | 2 }
+    // each name with its number before it
+    let t = Raw.at("\x01UTF8\0\x02ASCII\0\x02USASCII\0\x02ANSIX3.41968\0\x02646\0\x02C\0\x02POSIX\0\x03ISO88591\0\x03LATIN1\0\x03L1\0\x03ISO885915Q\0\x04UTF16LE\0\x04UCS2LE\0\x04UNICODELITTLE\0\x05UTF16BE\0\x05UCS2BE\0\x06UTF32LE\0\x06UCS4LE\0\x06WCHART\0\x06INTERNAL\0\x07UTF32BE\0\x07UCS4BE\0\x07UCS4\0\x08UTF16\0\x04UCS2\0\x09UTF32\0\0")
+    if n == 0 { return (if utf8() { E_UTF8 } else { E_ASCII }, flags) }
+    while Raw.ld8(t) != 0 { if c_strcmp(t + 1, p) == 0 { return (Raw.ld8(t).to_u32(), flags) }; t += length(t) + 1 }
+    (0, 0)
+}
+@export("blc_iconv_open") @overflow(wrap) pub fn c_iconv_open(to: u64, from: u64) -> u64 needs { Raw } {
+    let (a, _) = encoding_named(from)
+    let (b, flags) = encoding_named(to)
+    if a == 0 || b == 0 { set_errno(EINVAL); return std.u64.MAX }
+    let c = c_malloc(24)
+    if c == 0 { return std.u64.MAX }
+    Raw.st32(c + I_FROM, a)
+    Raw.st32(c + I_TO, b)
+    Raw.st32(c + I_FLAGS, flags)
+    iconv_reset(c)
+    c
+}
+@overflow(wrap) fn iconv_reset(c: u64) needs { Raw } { Raw.st32(c + I_FROM_NOW, Raw.ld32(c + I_FROM)); Raw.st32(c + I_MARK_DUE, if Raw.ld32(c + I_TO) >= E_UTF16 { 1 } else { 0 }) }
+@export("blc_iconv_close") pub fn c_iconv_close(c: u64) -> i32 needs { Raw } { if c != std.u64.MAX { c_free(c) }; 0 }
+
+/// One character: its number, and how many bytes it took. 0 bytes: more are needed. More than 100: not this encoding.
+@overflow(wrap) fn iconv_read(kind: u32, p: u64, n: u64) -> (u32, u64) needs { Raw } {
+    let a = Raw.ld8(p).to_u32()
+    if kind == E_ASCII { return if a < 0x80 { (a, 1) } else { (0, 101) } }
+    if kind == E_LATIN1 { return (a, 1) }
+    if kind == E_UTF8 {
+        if a < 0x80 { return (a, 1) }
+        if a < 0xc2 || a > 0xf4 { return (0, 101) }
+        let k: u64 = if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+        let v = a & (if k == 2 { 0x1f } else if k == 3 { 0x0f } else { 0x07 })
+        for i in 1..k {
+            if i >= n { return (0, 0) }
+            let b = Raw.ld8(p + i).to_u32()
+            // the second byte already shows forms that are too long, halves of pairs, and numbers past the last
+            if (b & 0xc0) != 0x80 || (i == 1 && ((a == 0xe0 && b < 0xa0) || (a == 0xed && b > 0x9f) || (a == 0xf0 && b < 0x90) || (a == 0xf4 && b > 0x8f))) { return (0, 101) }
+            v = (v << 6) | (b & 0x3f)
+        }
+        return (v, k)
+    }
+    if kind == E_UTF16LE || kind == E_UTF16BE {
+        if n < 2 { return (0, 0) }
+        let big = kind == E_UTF16BE
+        let u = half_word(p, big)
+        if u < 0xd800 || u > 0xdfff { return (u, 2) }
+        if u > 0xdbff { return (0, 101) }
+        if n < 4 { return (0, 0) }
+        let w = half_word(p + 2, big)
+        if w < 0xdc00 || w > 0xdfff { return (0, 101) }
+        return (0x10000 + ((u - 0xd800) << 10) + (w - 0xdc00), 4)
+    }
+    if n < 4 { return (0, 0) }
+    let v = if kind == E_UTF32BE { std.u32.swap_bytes(Raw.ld32(p)) } else { Raw.ld32(p) }
+    if v > 0x10ffff || (v >= 0xd800 && v < 0xe000) { (0, 101) } else { (v, 4) }
+}
+@inline(always) @overflow(wrap) fn half_word(p: u64, big: bool) -> u32 needs { Raw } { let v = Raw.ld16(p); (if big { std.u16.swap_bytes(v) } else { v }).to_u32() }
+@inline(always) @overflow(wrap) fn put_half(p: u64, v: u32, big: bool) needs { Raw } { Raw.st16(p, if big { std.u16.swap_bytes(v.to_u16()) } else { v.to_u16() }) }
+/// Writes one character. Answers with its bytes, 0 when there is no room, over 100 when it doesn't exist there.
+@overflow(wrap) fn iconv_write(kind: u32, v: u32, p: u64, n: u64) -> u64 needs { Raw } {
+    if kind == E_ASCII || kind == E_LATIN1 { if v >= (if kind == E_ASCII { 0x80 } else { 0x100 }) { return 101 }; if n == 0 { return 0 }; Raw.st8(p, v.to_u8()); return 1 }
+    if kind == E_UTF8 { let k: u64 = if v < 0x80 { 1 } else if v < 0x800 { 2 } else if v < 0x10000 { 3 } else { 4 }; if n < k { return 0 }; let _ = put_utf8(p, v); return k }
+    if kind == E_UTF16LE || kind == E_UTF16BE || kind == E_UTF16 {
+        let big = kind == E_UTF16BE
+        if v < 0x10000 { if n < 2 { return 0 }; put_half(p, v, big); return 2 }
+        if n < 4 { return 0 }
+        put_half(p, 0xd800 + ((v - 0x10000) >> 10), big)
+        put_half(p + 2, 0xdc00 + ((v - 0x10000) & 0x3ff), big)
+        return 4
+    }
+    if n < 4 { return 0 }
+    Raw.st32(p, if kind == E_UTF32BE { std.u32.swap_bytes(v) } else { v })
+    4
+}
+@export("blc_iconv") @overflow(wrap) pub fn c_iconv(c: u64, ins: u64, inn: u64, outs: u64, outn: u64) -> u64 needs { Raw } {
+    if ins == 0 || Raw.ld64(ins) == 0 { iconv_reset(c); return 0 }
+    let p = Raw.ld64(ins)
+    let n = Raw.ld64(inn)
+    let q = Raw.ld64(outs)
+    let room = Raw.ld64(outn)
+    let to = Raw.ld32(c + I_TO)
+    let flags = Raw.ld32(c + I_FLAGS)
+    let lost: u64 = 0
+    let e: i32 = 0
+    while n > 0 {
+        let from = Raw.ld32(c + I_FROM_NOW)
+        if from >= E_UTF16 {
+            // the mark tells the order of the bytes; without one it is this machine's
+            let k: u64 = if from == E_UTF16 { 2 } else { 4 }
+            if n < k { e = EINVAL; break }
+            let w = if k == 2 { Raw.ld16(p).to_u32() } else { Raw.ld32(p) }
+            let big = w == (if k == 2 { 0xfffe } else { 0xfffe0000 })
+            Raw.st32(c + I_FROM_NOW, if k == 2 { if big { E_UTF16BE } else { E_UTF16LE } } else if big { E_UTF32BE } else { E_UTF32LE })
+            if big || w == 0xfeff { p += k; n -= k }
+            continue
+        }
+        if Raw.ld32(c + I_MARK_DUE) != 0 {
+            let k = iconv_write(to, 0xfeff, q, room)
+            if k == 0 { e = 7; break }
+            q += k
+            room -= k
+            Raw.st32(c + I_MARK_DUE, 0)
+        }
+        let (v, used) = iconv_read(from, p, n)
+        if used == 0 { e = EINVAL; break }
+        if used > 100 { if (flags & 2) != 0 { p += 1; n -= 1; continue }; e = EILSEQ; break }
+        let k = iconv_write(to, v, q, room)
+        if k == 0 { e = 7; break }
+        if k > 100 {
+            if (flags & 1) != 0 { k = iconv_write(to, 0x3f, q, room); if k == 0 { e = 7; break }; lost += 1 }
+            else if (flags & 2) != 0 { k = 0 } else { e = EILSEQ; break }
+        }
+        p += used
+        n -= used
+        q += k
+        room -= k
+    }
+    Raw.st64(ins, p)
+    Raw.st64(inn, n)
+    Raw.st64(outs, q)
+    Raw.st64(outn, room)
+    if e != 0 { set_errno(e); return std.u64.MAX }
+    lost
+}

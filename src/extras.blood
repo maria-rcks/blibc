@@ -1,0 +1,138 @@
+/// Names that ordinary programs call and that have no larger home: small system calls, the insides of streams,
+/// obstacks, translated messages, and saved contexts. From the public headers and man pages, and by watching glibc.
+namespace libc;
+
+// --- system calls
+
+@export("blc_setfsuid") pub fn c_setfsuid(id: u32) -> i32 needs { Raw } { Raw.sys1(122, id.to_u64()).to_i32() }
+@export("blc_setfsgid") pub fn c_setfsgid(id: u32) -> i32 needs { Raw } { Raw.sys1(123, id.to_u64()).to_i32() }
+@export("blc_recvmmsg") pub fn c_recvmmsg(fd: u64, v: u64, n: u64, flags: u64, wait: u64) -> i32 needs { Raw } { ret32(cancellable(299, fd, v, n & 0xffffffff, flags, wait, 0)) }
+@export("blc_sendmmsg") pub fn c_sendmmsg(fd: u64, v: u64, n: u64, flags: u64) -> i32 needs { Raw } { ret32(cancellable(307, fd, v, n & 0xffffffff, flags, 0, 0)) }
+@export("blc_preadv64") pub fn c_preadv64(fd: u64, v: u64, n: u64, at: u64) -> i64 needs { Raw } { ret(cancellable(295, fd, v, n, at, 0, 0)) }
+@export("blc_pwritev64") pub fn c_pwritev64(fd: u64, v: u64, n: u64, at: u64) -> i64 needs { Raw } { ret(cancellable(296, fd, v, n, at, 0, 0)) }
+@export("blc_preadv64v2") pub fn c_preadv64v2(fd: u64, v: u64, n: u64, at: u64, flags: u64) -> i64 needs { Raw } { ret(cancellable(327, fd, v, n, at, 0, flags)) }
+@export("blc_pwritev64v2") pub fn c_pwritev64v2(fd: u64, v: u64, n: u64, at: u64, flags: u64) -> i64 needs { Raw } { ret(cancellable(328, fd, v, n, at, 0, flags)) }
+@export("blc_name_to_handle_at") pub fn c_name_to_handle_at(dir: u64, path: u64, h: u64, id: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys5(303, dir, path, h, id, flags)) }
+@export("blc_open_by_handle_at") pub fn c_open_by_handle_at(dir: u64, h: u64, flags: u64) -> i32 needs { Raw } { ret32(cancellable(304, dir, h, flags, 0, 0, 0)) }
+@export("blc_mkfifoat") @overflow(wrap) pub fn c_mkfifoat(dir: u64, path: u64, mode: u64) -> i32 needs { Raw } { ret32(Raw.sys4(259, dir, path, (mode & 0xfff) | 0x1000, 0)) }
+@export("blc_fexecve") pub fn c_fexecve(fd: u64, argv: u64, envp: u64) -> i32 needs { Raw } { ret32(Raw.sys5(322, fd, Raw.at("\0"), argv, envp, 0x1000)) }
+@export("blc_closefrom") @overflow(wrap) pub fn c_closefrom(from: i32) needs { Raw } { let f = if from < 0 { 0 } else { from.to_u64() }; if Raw.sys3(436, f, 0xffffffff, 0) < 0 { let i = f; while i < c_getdtablesize().to_u64() { let _ = Raw.sys1(3, i); i += 1 } } }
+@export("blc_getdtablesize") @overflow(wrap) pub fn c_getdtablesize() -> i32 needs { Raw } { let l: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut l); if Raw.sys2(97, 7, p) < 0 { return 256 }; let n = Raw.ld64(p); if n > 0x7fffffff { 0x7fffffff } else { n.to_i32() } }
+@export("blc_posix_madvise") pub fn c_posix_madvise(p: u64, n: u64, how: i32) -> i32 needs { Raw } { if how == 4 { return 0 }; let r = Raw.sys3(28, p, n, how.to_u64()); (0 - r).to_i32() }
+/// Whether the program's own rights, not those of who started it, allow it.
+@export("blc_euidaccess") pub fn c_euidaccess(path: u64, mode: u64) -> i32 needs { Raw } { c_faccessat(0xffffffffffffff9c, path, mode, 0x200) }
+@export("blc___openat64_2") @overflow(wrap) pub fn c_openat64_2(dir: u64, path: u64, flags: u64) -> i32 needs { Raw } { if (flags & 0x40) != 0 || (flags & 0x410000) == 0x410000 { c_chk_fail() }; c_openat4(dir, path, flags, 0) }
+@export("blc_eventfd_read") pub fn c_eventfd_read(fd: u64, to: u64) -> i32 needs { Raw } { if c_read(fd, to, 8) == 8 { 0 } else { -1 } }
+@export("blc_eventfd_write") pub fn c_eventfd_write(fd: u64, v: u64) -> i32 needs { Raw } { let w: [u64; 1] = [v]; if c_write(fd, Raw.at_u64(mut w), 8) == 8 { 0 } else { -1 } }
+/// The end of the kernel's old kind of heap. blibc's own memory doesn't come from there.
+@export("blc_brk") pub fn c_brk(to: u64) -> i32 needs { Raw } { if Raw.sys1(12, to).to_u64() < to { set_errno(ENOMEM); return -1 }; 0 }
+@export("blc_sbrk") @overflow(wrap) pub fn c_sbrk(by: i64) -> u64 needs { Raw } { let old = Raw.sys1(12, 0).to_u64(); if by == 0 { return old }; let to = old + by.to_u64(); if (by > 0) != (to > old) || Raw.sys1(12, to).to_u64() != to { set_errno(ENOMEM); return std.u64.MAX }; old }
+@export("blc_get_current_dir_name") pub fn c_get_current_dir_name() -> u64 needs { Raw } { c_getcwd(0, 0) }
+@export("blc_canonicalize_file_name") pub fn c_canonicalize_file_name(name: u64) -> u64 needs { Raw } { c_realpath(name, 0) }
+@export("blc_arc4random_buf") @overflow(wrap) pub fn c_arc4random_buf(to: u64, n: u64) needs { Raw } { let i: u64 = 0; while i < n { let r = Raw.sys3(318, to + i, n - i, 0); if r > 0 { i += r.to_u64() } else if r != -4 { die("arc4random: no random bytes\n") } } }
+@export("blc_arc4random_uniform") @overflow(wrap) pub fn c_arc4random_uniform(limit: u32) -> u32 needs { Raw } { if limit < 2 { return 0 }; let low = (0 - limit) % limit; loop { let v = c_arc4random(); if v >= low { return v % limit } } }
+/// Programs ask to know what they may expect: it is the release whose names and versions this library has.
+@export("blc_gnu_get_libc_version") pub fn c_gnu_get_libc_version() -> u64 needs { Raw } { Raw.at("2.44\0") }
+@export("blc_gnu_get_libc_release") pub fn c_gnu_get_libc_release() -> u64 needs { Raw } { Raw.at("stable\0") }
+@export("blc___register_atfork") pub fn c_register_atfork(before: u64, parent: u64, child: u64, lib: u64) -> i32 needs { Raw } { c_pthread_atfork(before, parent, child) }
+
+/// The quotient and the rest as C returns them, in two registers.
+@repr(C) @derive(Copy) pub struct Division { q: i64, r: i64 }
+@export("blc_ldiv") pub fn c_ldiv(a: i64, b: i64) -> Division needs { Raw } { Division { q: a / b, r: a % b } }
+
+// --- the insides of streams, as <stdio_ext.h> shows them
+
+@export("blc___fpending") @overflow(wrap) pub fn c_fpending(f: u64) -> u64 needs { Raw } { if (Raw.ld32(f + F_MODE) & FM_WRITING) != 0 { Raw.ld64(f + F_WPTR) - Raw.ld64(f + F_WBASE) } else { 0 } }
+@export("blc___fpurge") @overflow(wrap) pub fn c_fpurge(f: u64) needs { Raw } { Raw.st64(f + F_REND, Raw.ld64(f + F_RPTR)); if (Raw.ld32(f + F_MODE) & FM_WRITING) != 0 { let line = Raw.ld64(f + F_WEND) == Raw.ld64(f + F_WPTR); Raw.st64(f + F_WPTR, Raw.ld64(f + F_WBASE)); if line { Raw.st64(f + F_WEND, Raw.ld64(f + F_WBASE)) } } }
+@export("blc___freading") @overflow(wrap) pub fn c_freading(f: u64) -> i32 needs { Raw } { let m = Raw.ld32(f + F_MODE); yes((m & FM_WRITE) == 0 || (m & FM_READING) != 0) }
+@export("blc___fwriting") @overflow(wrap) pub fn c_fwriting(f: u64) -> i32 needs { Raw } { let m = Raw.ld32(f + F_MODE); yes((m & FM_READ) == 0 || (m & FM_WRITING) != 0) }
+@export("blc___freadable") @overflow(wrap) pub fn c_freadable(f: u64) -> i32 needs { Raw } { yes((Raw.ld32(f + F_MODE) & FM_READ) != 0) }
+@export("blc___fwritable") @overflow(wrap) pub fn c_fwritable(f: u64) -> i32 needs { Raw } { yes((Raw.ld32(f + F_MODE) & FM_WRITE) != 0) }
+@export("blc___flbf") @overflow(wrap) pub fn c_flbf(f: u64) -> i32 needs { Raw } { yes((Raw.ld32(f + F_MODE) & FM_LINE) != 0) }
+@export("blc___fbufsize") @overflow(wrap) pub fn c_fbufsize(f: u64) -> u64 needs { Raw } { Raw.ld64(f + F_BUF_END) - Raw.ld64(f + F_BUF) }
+/// The library always locks, which every answer allows: with one thread a lock costs nothing here.
+@export("blc___fsetlocking") pub fn c_fsetlocking(f: u64, how: i32) -> i32 needs { Raw } { 1 }
+
+// --- translated messages. There are no catalogs yet: every message comes back as it is, as glibc does without one
+
+@export("blc_textdomain") pub fn c_textdomain(name: u64) -> u64 needs { Raw } {
+    let at = Raw.g() + G_DOMAIN
+    if name != 0 { Raw.st64(at, if Raw.ld8(name) == 0 { 0 } else { c_strdup(name) }) }
+    let now = Raw.ld64(at)
+    if now == 0 { Raw.at("messages\0") } else { now }
+}
+@export("blc_bindtextdomain") pub fn c_bindtextdomain(name: u64, folder: u64) -> u64 needs { Raw } { if name == 0 || Raw.ld8(name) == 0 { 0 } else if folder != 0 { c_strdup(folder) } else { Raw.at("/usr/share/locale\0") } }
+@export("blc_bind_textdomain_codeset") pub fn c_bind_textdomain_codeset(name: u64, set: u64) -> u64 needs { Raw } { if name == 0 || Raw.ld8(name) == 0 || set == 0 { 0 } else { c_strdup(set) } }
+@export("blc_gettext") pub fn c_gettext(m: u64) -> u64 needs { Raw } { m }
+@export("blc_dgettext") pub fn c_dgettext(domain: u64, m: u64) -> u64 needs { Raw } { m }
+@export("blc_dcgettext") pub fn c_dcgettext(domain: u64, m: u64, kind: i32) -> u64 needs { Raw } { m }
+@export("blc_ngettext") pub fn c_ngettext(one: u64, many: u64, n: u64) -> u64 needs { Raw } { if n == 1 { one } else { many } }
+@export("blc_dngettext") pub fn c_dngettext(domain: u64, one: u64, many: u64, n: u64) -> u64 needs { Raw } { if n == 1 { one } else { many } }
+@export("blc_dcngettext") pub fn c_dcngettext(domain: u64, one: u64, many: u64, n: u64, kind: i32) -> u64 needs { Raw } { if n == 1 { one } else { many } }
+
+// --- obstacks: objects that grow at the end of a chunk. The macros of <obstack.h> do most of it inside the program
+
+priv const O_SIZE: u64 = 0
+priv const O_CHUNK: u64 = 8
+priv const O_BASE: u64 = 16
+priv const O_NEXT: u64 = 24
+priv const O_LIMIT: u64 = 32
+priv const O_MASK: u64 = 48
+priv const O_TAKE: u64 = 56
+priv const O_GIVE: u64 = 64
+priv const O_ARG: u64 = 72
+priv const O_BITS: u64 = 80
+@overflow(wrap) fn chunk_take(h: u64, n: u64) -> u64 needs { Raw } {
+    let r = if (Raw.ld32(h + O_BITS) & 1) != 0 { Raw.call2(Raw.ld64(h + O_TAKE), Raw.ld64(h + O_ARG), n) } else { Raw.call1(Raw.ld64(h + O_TAKE), n) }
+    if r == 0 { let f = Raw.ld64(Raw.obstack_failed()); if f != 0 { let _ = Raw.call0(f) }; let _ = c_dprintf_text(2, "memory exhausted\n"); c_exit(1) }
+    r
+}
+fn c_dprintf_text(fd: u64, s: str) -> i64 needs { Raw } { Raw.say(s); 0 }
+@overflow(wrap) fn chunk_give(h: u64, c: u64) needs { Raw } { let _ = if (Raw.ld32(h + O_BITS) & 1) != 0 { Raw.call2(Raw.ld64(h + O_GIVE), Raw.ld64(h + O_ARG), c) } else { Raw.call1(Raw.ld64(h + O_GIVE), c) } }
+@overflow(wrap) fn obstack_first(h: u64, size: i32, align: i32) -> i32 needs { Raw } {
+    let mask = if align <= 0 { 15u64 } else { align.to_u64() - 1 }
+    Raw.st32(h + O_MASK, mask.to_u32())
+    let n = if size <= 0 { 4064 } else { size.to_u64() }
+    Raw.st64(h + O_SIZE, n)
+    let c = chunk_take(h, n)
+    let at = (c + 16 + mask) & ~mask
+    Raw.st64(h + O_CHUNK, c)
+    Raw.st64(h + O_BASE, at)
+    Raw.st64(h + O_NEXT, at)
+    Raw.st64(h + O_LIMIT, c + n)
+    Raw.st64(c, c + n)
+    Raw.st64(c + 8, 0)
+    Raw.st32(h + O_BITS, Raw.ld32(h + O_BITS) & 1)
+    1
+}
+@export("blc__obstack_begin") @overflow(wrap) pub fn c_obstack_begin(h: u64, size: i32, align: i32, take: u64, give: u64) -> i32 needs { Raw } { Raw.st64(h + O_TAKE, take); Raw.st64(h + O_GIVE, give); Raw.st32(h + O_BITS, 0); obstack_first(h, size, align) }
+@export("blc__obstack_begin_1") @overflow(wrap) pub fn c_obstack_begin_1(h: u64, size: i32, align: i32, take: u64, give: u64, arg: u64) -> i32 needs { Raw } { Raw.st64(h + O_TAKE, take); Raw.st64(h + O_GIVE, give); Raw.st64(h + O_ARG, arg); Raw.st32(h + O_BITS, 1); obstack_first(h, size, align) }
+/// The object being built moves to a new chunk with room for `more` bytes.
+@export("blc__obstack_newchunk") @overflow(wrap) pub fn c_obstack_newchunk(h: u64, more: i32) needs { Raw } {
+    let old = Raw.ld64(h + O_CHUNK)
+    let base = Raw.ld64(h + O_BASE)
+    let size = Raw.ld64(h + O_NEXT) - base
+    let mask = Raw.ld32(h + O_MASK).to_u64()
+    let n = size + more.to_u64() + (size >> 3) + mask + 116
+    if n < Raw.ld64(h + O_SIZE) { n = Raw.ld64(h + O_SIZE) }
+    let c = chunk_take(h, n)
+    let at = (c + 16 + mask) & ~mask
+    let _ = copy(at, base, size)
+    Raw.st64(c, c + n)
+    Raw.st64(c + 8, old)
+    // a chunk that held nothing else can go
+    if (Raw.ld32(h + O_BITS) & 2) == 0 && base == ((old + 16 + mask) & ~mask) { Raw.st64(c + 8, Raw.ld64(old + 8)); chunk_give(h, old) }
+    Raw.st64(h + O_CHUNK, c)
+    Raw.st64(h + O_LIMIT, c + n)
+    Raw.st64(h + O_BASE, at)
+    Raw.st64(h + O_NEXT, at + size)
+    Raw.st32(h + O_BITS, Raw.ld32(h + O_BITS) & 1)
+}
+/// Frees an object and all that came after it, or everything when it is 0.
+@export("blc_obstack_free") @overflow(wrap) pub fn c_obstack_free(h: u64, object: u64) needs { Raw } {
+    let c = Raw.ld64(h + O_CHUNK)
+    while c != 0 && (object == 0 || object <= c || object > Raw.ld64(c)) { let before = Raw.ld64(c + 8); chunk_give(h, c); c = before; Raw.st32(h + O_BITS, Raw.ld32(h + O_BITS) | 2) }
+    Raw.st64(h + O_CHUNK, c)
+    if c != 0 { Raw.st64(h + O_BASE, object); Raw.st64(h + O_NEXT, object); Raw.st64(h + O_LIMIT, Raw.ld64(c)) } else if object != 0 { c_abort() }
+}
+@export("blc__obstack_memory_used") @overflow(wrap) pub fn c_obstack_memory_used(h: u64) -> i32 needs { Raw } { let n: u64 = 0; let c = Raw.ld64(h + O_CHUNK); while c != 0 { n += Raw.ld64(c) - c; c = Raw.ld64(c + 8) }; n.to_i32() }
