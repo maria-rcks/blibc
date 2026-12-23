@@ -2,6 +2,7 @@
 # Builds out/lib/{libc.a,crt1.o,crti.o,crtn.o} and the empty archives programs also ask for.
 # Needs blood 0.0.20, and clang, lld, llvm-link and opt of one version, 18 or newer.
 #   KEEP=1 leaves the intermediate files in out/w
+#   QUICK=1 is for tests in between, in half the time. Its code is a little different, so nothing may be measured with it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=${LLVM:-$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)}
@@ -17,7 +18,12 @@ python3 build/twice.py "$w/linked.ll" >"$w/all.ll"; "$bin/llvm-as" "$w/all.ll" -
 # what isn't a public name is private from here on, and falls away if nothing uses it
 sed -nE 's/^@([A-Za-z0-9_]+) = weak .*/\1/p; s/^define weak .*@([A-Za-z0-9_]+)\(.*/\1/p' prim/*.ll >>"$w/bare/public"
 "$bin/opt" -internalize-public-api-file="$w/bare/public" -passes='internalize,globaldce,default<O2>,globaldce' "$w/all.bc" -o "$w/libc.bc"
-"$bin/clang" -c -O2 -march=x86-64 -fPIC -ffunction-sections -fdata-sections -Wno-override-module "$w/libc.bc" -o "$w/libc.o"
+cc="$bin/clang -c -O2 -march=x86-64 -fPIC -ffunction-sections -fdata-sections -Wno-override-module"
+if [ -z "${QUICK:-}" ]; then $cc "$w/libc.bc" -o "$w/libc.o"; else
+  # clang optimizes everything a second time, which a quick build leaves out, and makes the machine code in parts, side by side
+  "$bin/llvm-split" -j "$(nproc)" -o "$w/part" "$w/libc.bc"; ls "$w"/part* | xargs -P"$(nproc)" -I{} $cc -Xclang -disable-llvm-passes -x ir {} -o {}.o
+  "$bin/ld.lld" -r -o "$w/libc.o" "$w"/part*.o
+fi
 "$bin/clang" -c crt/arch.s -o "$w/arch.o"; "$bin/clang" -c crt/context.s -o "$w/context.o"; "$bin/clang" -c crt/dl.s -o "$w/dl.o"
 "$bin/clang" -c crt/crt1.s -o "$lib/crt1.o"
 cp "$lib/crt1.o" "$lib/Scrt1.o"
@@ -38,7 +44,7 @@ missing=$(comm -23 "$w/u" "$w/d" | grep -vxE '__(preinit|init|fini)_array_(start
 # the wide registers belong to the _v3 and _v4 functions alone
 # these ask v4() themselves, and take their first look without a jump
 guarded='strcmp|strncmp|memcmp|bcmp|memset|strlen|memchr|strcpy|stpcpy|__stpcpy|strchr|strchrnul|__strchrnul|index'
-wide=$(objdump -d --no-show-raw-insn "$w/libc.o" | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /[yz]mm|\tv[a-z]+ /{print f}' | sort -u | grep -v '_v[34]' | grep -vE "[<.](blc_|c_)?($guarded)[$>]" || true)
+wide=$("$bin/llvm-objdump" -d --no-show-raw-insn "$w/libc.o" | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /[yz]mm|\tv[a-z]+ /{print f}' | sort -u | grep -v '_v[34]' | grep -vE "[<.](blc_|c_)?($guarded)[$>]" || true)
 [ -z "$wide" ] || { echo "AVX in functions for every processor: $wide" >&2; exit 1; }
 size "$w/libc.o" | tail -1 | awk '{print $1" bytes of code, "$2+$3" of data"}'
 [ -n "${KEEP:-}" ] || rm -rf "$w/bc" "$w/all.bc" "$w/all.ll" "$w/linked.ll"
