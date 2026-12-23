@@ -2,9 +2,10 @@
 # bench/run.sh OPP [ROUNDS] [SET] [PARTS]: runs every row of the table for each library in turn, on this
 # machine, and writes out/bench/results/<date>-<commit>-set<SET>.tsv. OPP is the folder of bench/opponents.sh;
 # bench/build.sh must have run. SET 2 holds the inputs we don't tune with. PARTS are any of
-#   start strings numbers threads heap heapprograms programs size
+#   start strings numbers threads heap heapprograms programs debian size
+# debian needs docker, and check/debian.sh to have run once.
 # Every value is a cost, so less is better. bench/table.py makes the table.
-set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-5} S=${3:-1} P=${4:-start strings numbers threads heap heapprograms programs size}
+set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-5} S=${3:-1} P=${4:-start strings numbers threads heap heapprograms programs debian size}
 B=$PWD/out/bench b=$PWD/out/bench/bin; mkdir -p "$B/results" "$B/data"; c=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}; f=${OUT:-$B/results/$(date -u +%Y%m%dT%H%M%S)-$c-set$S.tsv}
 { echo "# commit $c"; echo "# date $(date -u +%FT%TZ)"; echo "# machine $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(nproc) processors, Linux $(uname -r)"; echo "# rounds $N, inputs $S"; for v in "$O"/versions/*; do echo "# $(basename "$v") $(cat "$v")"; done; } >"$f"
 cpu=$(($(nproc) - 3)); has() { [[ " $P " == *" $1 "* ]]; }; add() { sed "s/^/$1\t$2\t$3\t/" >>"$f"; }   # part, processor kind, library, then row and value
@@ -42,6 +43,7 @@ fi
 if has programs; then for ((r = 0; r < N; r++)); do for l in $all; do [ -x "$b/redis.$l" ] || continue
   "$b/redis.$l" --port 7391 --save "" --appendonly no --loglevel warning >/dev/null 2>&1 & pid=$!; for ((i = 0; i < 50; i++)); do (exec 3<>/dev/tcp/127.0.0.1/7391) 2>/dev/null && break; sleep 0.05; done
   "$B/redis-ask" -p 7391 -n 300000 -P 8 -t set,get,lpush,zadd -d "$([ "$S" = 1 ] && echo 30 || echo 400)" --csv 2>/dev/null | tr -d '"' | awk -F, '$2 > 0 && NR > 1 {print "redis/" tolower($1) "\t" 1e9 / $2}' | add programs best $l; kill $pid; wait $pid 2>/dev/null; done; done; fi
+if has debian && docker image inspect blibc-debian >/dev/null 2>&1; then bench/debian.sh "$N" >>"$f"; fi
 if has size; then for p in hello print lua sqlite zstd busybox redis; do for l in $all llvm; do [ -x "$b/$p.$l" ] && { strip -o "$B/s" "$b/$p.$l"; printf "$p/bytes\t%s\n" "$(stat -c %s "$B/s")" | add size best $l; }; done; done
   for x in blibc:out/lib/libc.a glibc:"$O/deb/libc6-dev/usr/lib/x86_64-linux-gnu/libc.a" musl:"$O/deb/musl-dev/usr/lib/x86_64-linux-musl/libc.a"; do printf "libc.a/code-and-data\t%s\n" "$(size -t "${x#*:}" 2>/dev/null | tail -1 | awk '{print $1 + $2}')" | add size best "${x%%:*}"; done; fi
 sort -u "$B/errors" | head -20; echo "$f"

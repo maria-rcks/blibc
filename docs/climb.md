@@ -49,3 +49,7 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 12. **Half as wide steps between block sizes above 1 KiB, and a slab's pages in one call.** sqlite's pages of 4,360 bytes took 5,120. A size that has filled one slab gets the next one's 16 pages with one `madvise` instead of 16 faults (they still count as faults). sqlite 15.7 → 14.8 MB (glibc 10.6), its time in the kernel 12.4 → 11.2 ms (10.0). In its own time sqlite is level with glibc on this machine. Everything else moved within the noise.
 13. **Without AVX2: `rep movsb` for long copies, and a quick `strstr`.** The plain forms ignored the processor's fast string instructions, which glibc uses there, and `strstr` had no quick look at all. ns without AVX2, old → new (glibc): `strstr` in 64 KB 76,300 → 5,000 (10,400), `memcpy` of 4 KB 88 → 40 (43). The benchmark's plain rows now stand for a processor that has these instructions but not AVX2, for both libraries. With AVX-512, `memcmp` of 256 bytes 6.0 → 3.7 (3.6).
     - Not kept: other orders of steps in `strcmp` from 64 to 1,000 bytes, and short `strcpy` by branches in place of a mask. Neither moved more than the noise.
+
+## The table after step 11
+
+Commit 8005985: 184 rows won, 253 level, 448 lost. Since then a difference under 5% counts as level: by that count, the start had 111 won, 152 level and 615 lost. Half of the string rows now move under 2.4% between two runs of the same code, and half of the others under 4%, except for threads (15%).

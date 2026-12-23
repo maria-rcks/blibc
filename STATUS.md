@@ -97,42 +97,21 @@ Unchanged, from Debian 13, in a container where only glibc's files were replaced
 
 `bench/run.sh` measures every row against glibc, musl, LLVM's libc, mimalloc, jemalloc and tcmalloc in their newest releases, and `bench/table.py` prints the table, lost rows too.
 
+`docs/table.md` is that table, and `docs/climb.md` says what was changed for it, and what each step cost.
+
 ### Start-up
 
-Microseconds from `vfork` to `waitpid` above an assembly program that only exits. Middle of six passes of 5,000 starts each, in random order on one core; in brackets the lowest and highest pass. Every defence listed above is in.
+Microseconds from `vfork` to `waitpid` above an assembly program that only exits. Middle of six passes of 4,000 starts each, in random order on one core, commit 8005985; in brackets the lowest and highest pass. Every defence listed above is in.
 
 | | Memory, `snprintf`, `puts` | Only `write` | System calls of the first |
 |---|---|---|---|
-| **blibc, static** | **22** (20 to 23) | 10 | 6 |
-| musl 1.2.6, static | 28 (27 to 32) | **7** | 11 |
-| musl, dynamic | 66 (63 to 72) | | |
-| glibc 2.44, static | 114 (110 to 122) | | 18 |
-| glibc, dynamic | 207 (202 to 222) | | 40 |
+| **blibc, static** | **34** (32 to 36) | 10.4 (10.3 to 12.7) | 6 |
+| musl 1.2.6, static | 44 (43 to 46) | 10.2 (9.8 to 10.6) | 11 |
+| musl, dynamic | 103 (101 to 107) | | |
+| glibc 2.44, static | 173 (170 to 181) | | 18 |
+| glibc, dynamic | 305 (301 to 314) | | 40 |
 
-Earlier versions of this page said 10 µs, and a clear lead over musl. That measurement was wrong: the assembly program always ran right after the slowest one, which made it look slower and everything else faster.
-
-### Allocator and functions
-
-These numbers are from an earlier version, against glibc 2.39 and musl 1.2.4. Ratios above 1 mean that blibc is faster.
-
-**Allocator**, millions of operations a second, median of 2:
-
-| | Threads | blibc | glibc | musl |
-|---|---|---|---|---|
-| one block, taken and freed | 1 | 108 | 81 | 3 |
-| | 16 | 1,165 | 865 | 1 |
-| 1,000 live blocks up to 1 KB | 1 | 70 | 32 | 13 |
-| | 16 | 845 | 472 | 1 |
-| blocks freed by other threads | 1 | 63 | 31 | 10 |
-| | 16 | 46 (17 MB) | 35 (3 MB) | 1 |
-| big blocks, 20 to 220 KB | 1 | 55 | 1.2 | 0.1 |
-| | 16 | 181 | 7 | 0 |
-| a block that grows with `realloc` | 1 | 7.7 | 7.4 | 0.9 |
-| | 16 | **90** | **103** | 0 |
-
-**Mathematics**: `docs/table-maths.md` has every function against glibc 2.44, musl and LLVM's libc: 38 rows won, 148 lost. `exp`, `exp2`, `exp10`, `log`, `sin` and `cos` are ahead or level. The worst are `tan` and the functions of a `float` that go through the double's: two to six times glibc's time.
-
-**Hot functions**, blibc against glibc, median of 3: faster in `snprintf` of short and exact floating point (1.4 to 1.7), `fputs`, `fgets`, `getenv`, `exp`, `sin` (1.4 to 1.7), `log`, `qsort`, short `strlen` and `strcmp` (1.1 to 1.3). About level in `memcpy`, `memset` and `memcmp` of 4 KB and more, `memchr`, `strtol`, `snprintf` of integers. **Slower** in `strcmp` of 1,000 bytes (0.39), `strstr` (0.39), `memset` of 64 bytes (0.48), `pow` (0.60), `snprintf` of very large numbers (0.66), `sscanf` (0.69), `snprintf` with text (0.72), `localtime_r` (0.74), `strtod` (0.79 to 0.92), `memcpy` of 256 bytes (0.80).
+The host was slower in this hour than when this page said 22 and 28 µs: only numbers of one table can be compared. An early version of it claimed 10 µs and a clear lead over musl. That measurement was wrong: the assembly program always ran right after the slowest one, which made it look slower and everything else faster.
 
 ## The hardest parts ahead
 
