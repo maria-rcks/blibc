@@ -7,6 +7,7 @@
   table.py --lost RESULTS          the rows we lose, the worst first
   table.py --noise RESULTS AGAIN   how much each row moves between two runs of the same code
   table.py --against OLD NEW       rows that moved between two versions of ours, measured against glibc in the same run
+  table.py --felt RESULTS CALLS... what programs feel: calls that bench/calls.sh counted, times what each one loses
 All values are costs: nanoseconds a call (strings, numbers, threads, heap), microseconds a run (start and
 programs), or as the row says. "x" is the best opponent's cost divided by ours: over 1.05 is won, under 0.95 lost, and between them level."""
 import collections, statistics, sys
@@ -52,12 +53,33 @@ if mode in ('--noise', '--against'):
             m = sorted(abs(d) for d, k, _, _ in out if k[0] == part); print(f'{part:14} {len(m):4} rows: half move under {m[len(m) // 2]:.1%}, nine in ten under {m[len(m) * 9 // 10]:.1%}, the most {m[-1]:.1%}')
     for d, k, ra, rb in sorted(out, key=lambda x: -abs(x[0]))[:40]: print(f'{d:+8.1%}  {"/".join(k):60} {ra:.2f} -> {rb:.2f}')
     sys.exit()
-head, rows = read(sys.argv[2] if mode == '--page' else sys.argv[-1])
+head, rows = read(sys.argv[2] if mode in ('--page', '--felt') else sys.argv[-1])
 if mode == '--lost':
     lost = sorted((ratio(l), k, l) for k, l in rows.items() if verdict(ratio(l)) == 'lost'); n = sum(ratio(l) is not None for l in rows.values())
     print(f'{len(lost)} of {n} rows lost')
     for r, k, l in lost: o, v = best(l); print(f'{r:.2f}  {"/".join(k):60} {show(l["blibc"]):>9} {o} {show(v)}')
     sys.exit()
+if mode == '--felt':
+    same = {'memrchr': 'memchr', 'strnlen': 'strlen', 'strncmp': 'strcmp', 'stpcpy': 'strcpy', 'strchrnul': 'strchr', '__memcpy_chk': 'memcpy'}
+    flat = {'malloc': ('heap', 'thousand-live/1'), 'pthread_mutex_lock': ('threads', 'mutex/alone'), 'getenv': ('numbers', 'getenv/missing'), 'clock_gettime': ('numbers', 'clock_gettime'), 'localtime_r': ('numbers', 'localtime_r'), 'strftime': ('numbers', 'strftime'), 'strtol': ('numbers', 'strtol/10'), 'strtoul': ('numbers', 'strtoul/16'), 'strtod': ('numbers', 'strtod/short'), 'snprintf': ('numbers', 'snprintf/%s:%d: %s'), 'getc': ('numbers', 'getc'), 'fputs': ('numbers', 'fputs/line'), 'fwrite': ('numbers', 'fwrite/100')}
+    flat |= {k: flat['snprintf'] for k in ('vsnprintf', '__vsnprintf_chk', '__snprintf_chk')} | {'calloc': flat['malloc'], 'realloc': flat['malloc']}
+    def cost(f, size):
+        if f in flat: v = [rows.get((flat[f][0], 'best', flat[f][1]))]
+        else: v = [rows.get(('strings', 'best', f'{same.get(f, f)}/{max(size, 1)}/{a}')) for a in ('aligned', 'unaligned')]
+        v = [x for x in v if x and 'blibc' in x]
+        return (sum(x['blibc'] for x in v) / len(v), sum(best(x)[1] for x in v) / len(v)) if v else None
+    felt, seen, unknown = collections.Counter(), {}, collections.Counter()
+    for path in sys.argv[3:]:
+        prog = path.split('/')[-1].split('.')[0]; mine = collections.Counter(); all_ = 0
+        for line in open(path):
+            f, size, n = line.split('\t'); c = cost(f, int(size)); n = int(n)
+            if c is None: unknown[f] += n; continue
+            mine[f, int(size)] += n * (c[0] - c[1]) / 1e6; all_ += n * c[0] / 1e6
+        lost = sum(mine.values()); seen[prog] = (all_, lost)
+        for k, v in mine.items(): felt[k] += v / all_        # each program counts the same, however long it ran
+    print('program        ms in these functions   of them lost to the best'); [print(f'{p:14} {a:8.1f} {l:20.1f}  {l / a:6.1%}') for p, (a, l) in seen.items()]
+    print('\nfunction, size: share of the time in the C library that is lost, all programs together'); [print(f'{v / len(seen):7.2%}  {f} {z or ""}') for (f, z), v in felt.most_common(22)]
+    print('\nnot in the table:', ', '.join(f'{k} {v}' for k, v in unknown.most_common(8))); sys.exit()
 if mode == '--readme':
     import pathlib, re, races
     names = {'mimalloc': 'mimalloc', 'jemalloc': 'jemalloc', 'tcmalloc': 'tcmalloc', 'llvm': 'LLVM', 'glibc': 'glibc', 'musl': 'musl', 'blibc': 'blibc'}
