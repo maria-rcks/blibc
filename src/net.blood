@@ -130,7 +130,7 @@ namespace libc;
     Raw.st8(q, 0)
     out
 }
-@export("blc_ether_ntoa") @overflow(wrap) pub fn c_ether_ntoa(a: u64) -> u64 needs { Raw } { c_ether_ntoa_r(a, Raw.records() + 480) }
+@export("blc_ether_ntoa") @overflow(wrap) pub fn c_ether_ntoa(a: u64) -> u64 needs { Raw } { c_ether_ntoa_r(a, Raw.records() + 9216) }
 @export("blc_ether_hostton") pub fn c_ether_hostton(name: u64, out: u64) -> i32 needs { Raw } {
     let f = c_fopen(Raw.at("/etc/ethers\0"), Raw.at("re\0"))
     if f == 0 { return -1 }

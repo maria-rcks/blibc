@@ -299,7 +299,7 @@ priv const HERE: u64 = 0xffffffffffffff9c
     Raw.st32(m + 36, to_signed(p, 0, 10, false).to_u32())
     m
 }
-@export("blc_getmntent") @overflow(wrap) pub fn c_getmntent(f: u64) -> u64 needs { Raw } { c_getmntent_r(f, Raw.records(), Raw.records() + 512, 4096) }
+@export("blc_getmntent") @overflow(wrap) pub fn c_getmntent(f: u64) -> u64 needs { Raw } { c_getmntent_r(f, Raw.records(), Raw.records() + 5120, 4096) }
 @export("blc_hasmntopt") @overflow(wrap) pub fn c_hasmntopt(m: u64, opt: u64) -> u64 needs { Raw } {
     let n = length(opt)
     let p = Raw.ld64(m + 24)

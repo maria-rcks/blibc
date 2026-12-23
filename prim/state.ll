@@ -78,9 +78,14 @@ define i64 @blp_locale_text() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc
 declare i32 @blc_glob_order(i64, i64)
 define i64 @blp_glob_order() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_glob_order to i64) }
 ; answers that functions like getpwnam and getmntent own, and where the system log is
-@blc_records = internal global [5120 x i8] zeroinitializer, align 64
+; its parts are listed in check/block.py
+@blc_records = internal global [9280 x i8] zeroinitializer, align 64
 define i64 @blp_records() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_records to i64) }
 @error_message_count = weak global i32 0, align 4
+; programs that change the language of their messages count it up, for the catalogs to be looked at anew
+@_nl_msg_cat_cntr = weak global i32 0, align 4
+; glibc's own tools name the domain of their messages by this text
+@_libc_intl_domainname = weak constant [5 x i8] c"libc\00", align 1
 @error_print_progname = weak global ptr null, align 8
 @error_one_per_line = weak global i32 0, align 4
 define i64 @blp_error_count() alwaysinline nounwind { ret i64 ptrtoint (ptr @error_message_count to i64) }

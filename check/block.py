@@ -17,6 +17,15 @@ bad = 0
 spans = sorted((at(n), end, n) for n, end in parts)
 for (a, e, n), (b, _, m) in zip(spans, spans[1:]):
     if e > b: print(f'{n} ({a} to {e}) runs into {m} ({b})'); bad = 1
+# the area for answers that functions keep, Raw.records(): where each part begins and ends
+records = {0: (40, 'getmntent'), 64: (152, 'getpwnam'), 152: (160, 'getpwent'), 192: (280, 'getgrnam'), 280: (288, 'getgrent'), 320: (344, 'getusershell'), 352: (368, 'utmp'), 384: (416, 'syslog'),
+           448: (464, 'inet_ntoa'), 472: (478, 'ether_aton'), 496: (512, 'hsearch'), 512: (552, 'drand48'), 576: (716, 'random'), 4608: (4992, 'getutxent'), 5120: (9216, "getmntent's text"), 9216: (9234, 'ether_ntoa')}
+last = 0
+for a, (e, n) in sorted(records.items()):
+    if a < last: print(f'{n} at {a} runs into the part before it, which ends at {last}'); bad = 1
+    last = e
+for n in re.findall(r'Raw\.records\(\) \+ (\d+)', text) + re.findall(r'\(if users \{ (\d+) \} else \{ (?:\d+) \}\)', text) + [str(at(c)) for c in ('LOG', 'R48', 'RT')]:
+    if int(n) not in records and int(n) != 360: print(f'Raw.records() + {n} is no part that check/block.py knows'); bad = 1
 heap = (pathlib.Path(__file__).parent.parent / 'src/malloc.blood').read_text()
 # the thread's block: each part's size
 thread = dict(T_BINS=52 * 8, T_BIG=24 * 8, T_BIG_BYTES=8, T_BIG_SEEN=96, T_LOCALE=8, T_H_ERRNO=8, T_DLERROR=16, T_TOP=104, T_LIMIT=104, T_STACKS=16 * 512 + 12 * 256 + 24 * 64, T_KEYS=512, T_MORE_KEYS=8, T_ROBUST=24)
