@@ -259,3 +259,8 @@ __argz_count argz_count
 getutmp getutmpx
 ntp_gettime ntp_gettimex
 register_printf_function register_printf_specifier
+__argp_parse argp_parse
+__argp_usage argp_usage
+__argp_state_help argp_state_help
+__argp_help argp_help
+__argp_input _argp_input
