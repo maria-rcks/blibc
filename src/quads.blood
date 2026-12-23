@@ -1,0 +1,558 @@
+/// _Float128: what Debian's programs ask for, and j0l, jnl and their like for long double. Computed in the numbers of src/big.blood
+/// and rounded once, as the program has set it. Our own.
+namespace libc;
+
+const Q_NO: u64 = 0x7fff000000000000;
+@inline(always) fn Quad.size(x: Quad) -> u64 { x.hi & 0x7fffffffffffffff }
+@inline(always) fn Quad.is_neg(x: Quad) -> bool { (x.hi >> 63) != 0 }
+@inline(always) fn Quad.is_zero(x: Quad) -> bool { (x.size() | x.lo) == 0 }
+@inline(always) fn Quad.is_nan(x: Quad) -> bool { x.size() > Q_NO || (x.size() == Q_NO && x.lo != 0) }
+@inline(always) fn Quad.is_inf(x: Quad) -> bool { x.size() == Q_NO && x.lo == 0 }
+/// Infinite or no number.
+@inline(always) fn Quad.is_no(x: Quad) -> bool { x.size() >= Q_NO }
+@inline(always) fn Quad.top(x: Quad) -> i64 { (x.size() >> 48).to_i64() }
+@inline(always) fn quad_of(hi: u64, neg: bool) -> Quad { Quad { lo: 0, hi: hi | (if neg { 0x8000000000000000 } else { 0 }) } }
+@inline(always) fn quad_zero(neg: bool) -> Quad { quad_of(0, neg) }
+@inline(always) fn quad_inf(neg: bool) -> Quad { quad_of(Q_NO, neg) }
+@inline(always) fn quad_one(neg: bool) -> Quad { quad_of(0x3fff000000000000, neg) }
+@inline(always) fn quad_flip(x: Quad) -> Quad { Quad { lo: x.lo, hi: x.hi ^ 0x8000000000000000 } }
+
+const F_INVALID: u32 = 1;
+const F_POLE: u32 = 4;
+const F_OVER: u32 = 8;
+const F_UNDER: u32 = 16;
+const F_INEXACT: u32 = 32;
+@inline(always) fn raise_flags(f: u32) needs { Raw } { let m = Raw.mxcsr(); if (m & f) != f { Raw.set_mxcsr(m | f) } }
+/// A NaN passed on, quiet; or the answer where there is none.
+@inline(never) fn quad_nan(x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { if (x.hi & 0x800000000000) == 0 { raise_flags(F_INVALID) }; return Quad { lo: x.lo, hi: x.hi | 0x800000000000 } }
+    set_errno(33)
+    quad_none()
+}
+fn quad_none() -> Quad needs { Raw } { raise_flags(F_INVALID); Quad { lo: 0, hi: 0xffff800000000000 } }
+/// Of two of which one is a NaN.
+fn quad_nan2(x: Quad, y: Quad) -> Quad needs { Raw } { if x.is_nan() { if y.is_nan() { let _ = quad_nan(y) }; quad_nan(x) } else { quad_nan(y) } }
+@inline(never) fn quad_pole(neg: bool) -> Quad needs { Raw } { set_errno(ERANGE); raise_flags(F_POLE); quad_inf(neg) }
+
+@inline(always) @overflow(wrap) fn Quad.big(x: Quad) -> Big {
+    let e = x.top()
+    let m = x.hi & 0xffffffffffff
+    if e == 0 { return big_norm(x.is_neg(), 1 - 16383 + 15, m, x.lo, 0) }
+    Big { neg: x.is_neg(), e: e - 16383, a: (((m | 0x1000000000000) << 15)) | (x.lo >> 49), b: x.lo << 15, c: 0 }
+}
+/// The answer, rounded: to 113 bits, or to 64 for long double, whose exponents have the same range. `more` tells that it isn't exact.
+@overflow(wrap) fn round_big(x: Big, more: bool, long: bool) -> (u64, u64, i64) needs { Raw } {
+    let a = x.a
+    let b = x.b
+    let c = x.c
+    if a == 0 { return (0u64, 0u64, 0i64) }
+    let e = x.e + 16383
+    let rest = more
+    let small = e < 1
+    if small {
+        let n = (1 - e).to_u64()
+        // just below the least normal number: small only if it is so after rounding to all its bits
+        if n > 130 { a = 0; b = 0; c = 0; rest = true } else {
+            let (p, q, r) = right3(a, b, c, n)
+            let (u, v, w) = (p, q, r)
+            // are there bits that went?
+            let k = n & 63
+            if n < 64 { if (c << (64 - n)) != 0 { rest = true } } else if n < 128 { if c != 0 || (k != 0 && (b << (64 - k)) != 0) { rest = true } } else if (b | c) != 0 || (k != 0 && (a << (64 - k)) != 0) { rest = true }
+            a = u
+            b = v
+            c = w
+        }
+        e = 0
+    }
+    // the last bit that stays, the first that goes, and all others
+    let last = if long { a & 1 } else { (b >> 15) & 1 }
+    let first = if long { b >> 63 } else { (b >> 14) & 1 }
+    if (if long { b << 1 } else { b << 50 }) != 0 || c != 0 { rest = true }
+    if !long { b = b & 0xffffffffffff8000 } else { b = 0 }
+    if first == 0 && !rest && e < 0x7fff { return (a, b, if e == 0 && (a >> 63) != 0 { 1 } else { e }) }
+    let way = (Raw.mxcsr() >> 13) & 3
+    let up = if way == 0 { first != 0 && (rest || last != 0) } else if way == 3 { false } else { (way == 1) == x.neg }
+    let full = a == 0xffffffffffffffff && (long || b == 0xffffffffffff8000)
+    let flags = if first == 0 && !rest { 0u32 } else { F_INEXACT }
+    if small {
+        // unless it is the least normal number after rounding with all bits
+        let ones = x.e == -16383 && x.a == 0xffffffffffffffff && (long || x.b >= 0xffffffffffff8000)
+        let half = if long { (x.b >> 63) != 0 } else { (x.b & 0x4000) != 0 }
+        let any = more || x.c != 0 || (if long { x.b } else { x.b & 0x7fff }) != 0
+        if !(ones && up && (if way == 0 { half } else { any })) { flags = flags | F_UNDER }
+    }
+    if up {
+        if full { a = 0x8000000000000000; b = 0; e += 1 } else if long { a += 1 } else { b += 0x8000; if b == 0 { a += 1 } }
+    }
+    if e == 0 && (a >> 63) != 0 { e = 1 }
+    if e >= 0x7fff {
+        flags = flags | F_OVER | F_INEXACT
+        if way == 0 || (way != 3 && (way == 1) == x.neg) { set_errno(ERANGE); a = 0x8000000000000000; b = 0; e = 0x7fff } else { a = 0xffffffffffffffff; b = if long { 0 } else { 0xffffffffffff8000 }; e = 0x7ffe }
+    }
+    if (a | b) == 0 { set_errno(ERANGE) }
+    raise_flags(flags)
+    (a, b, e)
+}
+@overflow(wrap) fn Big.quad(x: Big, more: bool) -> Quad needs { Raw } {
+    let (a, b, e) = round_big(x, more, false)
+    Quad { lo: (b >> 15) | (a << 49), hi: ((a >> 15) & 0xffffffffffff) | (e.to_u64() << 48) | (if x.neg { 0x8000000000000000 } else { 0 }) }
+}
+@inline(always) fn Big.near(x: Big) -> Quad needs { Raw } { x.quad(true) }
+@inline(always) fn wide_big(x: Wide) -> Big { let e = x.top().to_i64(); big_norm(x.is_neg(), (if e == 0 { 1 } else { e }) - 16383, x.m, 0, 0) }
+@overflow(wrap) fn Big.wide(x: Big) -> Wide needs { Raw } { let (a, _, e) = round_big(x, true, true); Wide { m: a, e: e.to_u64() | (if x.neg { 0x8000 } else { 0 }) } }
+/// So small that the answer is x itself, or 1, and a little: `more` away from 0 or a little less.
+@inline(always) fn Quad.tiny(x: Quad) -> bool { x.top() < 0x3fff - 70 }
+fn Big.nearly(x: Big, more: bool) -> Quad needs { Raw } { (if more { x } else { x.dent() }).quad(true) }
+
+// --- whole numbers, signs, remainders, sums
+
+@export("blc_copysignf128") pub fn quad_copysign(move x: Quad, move y: Quad) -> Quad needs { Raw } { Quad { lo: x.lo, hi: x.size() | (y.hi & 0x8000000000000000) } }
+/// Without the fraction; how much of a unit it is: 0 none, 1 less than a half, 2 a half and more; and the unit.
+@overflow(wrap) fn quad_chop(x: Quad) -> (Quad, u32, u64, u64) {
+    let e = x.top() - 16383
+    if e >= 112 { return (x, 0u32, 0u64, 0u64) }
+    let sign = x.hi & 0x8000000000000000
+    if e < 0 { return (Quad { lo: 0, hi: sign }, if x.is_zero() { 0u32 } else if e == -1 { 2u32 } else { 1u32 }, 0u64, 0u64) }
+    let n = (112 - e).to_u64()
+    let mh = if n >= 64 { (1u64 << (n - 64)) - 1 } else { 0 }
+    let ml = if n >= 64 { 0xffffffffffffffff } else { (1u64 << n) - 1 }
+    let rest = ((x.hi & mh) | (x.lo & ml)) != 0
+    let half = if n > 64 { (x.hi >> (n - 65)) & 1 } else { (x.lo >> (n - 1)) & 1 }
+    (Quad { lo: x.lo & ~ml, hi: x.hi & ~mh }, if !rest { 0u32 } else if half != 0 { 2u32 } else { 1u32 }, mh + (if n >= 64 { 1 } else { 0 }), if n >= 64 { 0 } else { ml + 1 })
+}
+@export("blc_truncf128") pub fn quad_trunc(move x: Quad) -> Quad needs { Raw } { if x.is_nan() { return quad_nan(x) }; let (w, _, _, _) = quad_chop(x); w }
+@export("blc_roundf128") @overflow(wrap) pub fn quad_round(move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { return quad_nan(x) }
+    let (w, part, uh, ul) = quad_chop(x)
+    if part < 2 { return w }
+    if (uh | ul) == 0 { return quad_one(x.is_neg()) }
+    let lo = w.lo + ul
+    Quad { lo: lo, hi: w.hi + uh + (if lo < ul { 1 } else { 0 }) }
+}
+@export("blc_lroundf128") @overflow(wrap) pub fn quad_lround(move x: Quad) -> i64 needs { Raw } {
+    let least: i64 = -9223372036854775807 - 1
+    if x.top() >= 0x3fff + 64 || x.is_no() { raise_flags(F_INVALID); return if x.is_neg() { least } else { 9223372036854775807 } }
+    let r = quad_round(Quad { lo: x.lo, hi: x.hi })
+    if r.is_zero() { return 0 }
+    let b = r.big()
+    if b.e > 62 { if b.e == 63 && b.neg && b.a == 0x8000000000000000 { return least }; raise_flags(F_INVALID); return if b.neg { least } else { 9223372036854775807 } }
+    let n = (b.a >> (63 - b.e).to_u64()).to_i64()
+    if b.neg { 0 - n } else { n }
+}
+@export("blc_fmodf128") @overflow(wrap) pub fn quad_fmod(move x: Quad, move y: Quad) -> Quad needs { Raw } {
+    if x.is_nan() || y.is_nan() { return quad_nan2(x, y) }
+    if x.is_inf() || y.is_zero() { return quad_nan(quad_inf(false)) }
+    if y.is_inf() || x.is_zero() { return x }
+    let p = x.big()
+    let q = y.big()
+    if p.signed(false).smaller(q.signed(false)) { return x }
+    let n = (p.e - q.e).to_u64()
+    // a rest of 128 bits below q, times 2^32 at a time, less what the highest words say is in it
+    let a = p.a
+    let b = p.b
+    if a > q.a || (a == q.a && b >= q.b) { let k: u64 = if b < q.b { 1 } else { 0 }; b = b - q.b; a = a - q.a - k }
+    let d = (q.a >> 32) + 1
+    while n != 0 && (a | b) != 0 {
+        let s = if n > 31 { 31 } else { n }
+        n -= s
+        let g = (a >> (64 - s)) 
+        let h = (a << s) | (b >> (64 - s))
+        let l = b << s
+        // g:h:l less t q, t at most the true quotient
+        let t = (a / d) >> (32 - s)
+        let u = t * q.b
+        let v = std.u64.mul_hi(t, q.b)
+        let k: u64 = if l < u { 1 } else { 0 }
+        l = l - u
+        let w = t * q.a + v
+        let over = std.u64.mul_hi(t, q.a) + (if w < v { 1 } else { 0 })
+        let k2: u64 = if h < w { 1 } else { 0 }
+        h = h - w
+        if h < k { k2 += 1 }
+        h = h - k
+        g = g - over - k2
+        while g != 0 || h > q.a || (h == q.a && l >= q.b) { let c: u64 = if l < q.b { 1 } else { 0 }; l = l - q.b; let m = q.a + c; if h < q.a || h - q.a < c { g -= 1 }; h = h - m }
+        a = h
+        b = l
+    }
+    big_norm(x.is_neg(), q.e, a, b, 0).quad(false)
+}
+@export("blc_sqrtf128") @overflow(wrap) pub fn quad_sqrt(move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() || x.is_zero() { return if x.is_nan() { quad_nan(x) } else { x } }
+    if x.is_neg() { return quad_nan(quad_inf(false)) }
+    if x.is_inf() { return x }
+    let b = x.big()
+    let odd = b.e & 1
+    let r = b.root()
+    // the root p of 128 bits, one unit more or less, until p^2 <= x < (p + 1)^2: x as a number of 256 bits, 2^254 to 2^256
+    let ph = r.a
+    let pl = r.b
+    let xh = if odd != 0 { b.a } else { b.a >> 1 }
+    let xm = if odd != 0 { b.b } else { (b.b >> 1) | (b.a << 63) }
+    let xl = if odd != 0 { 0 } else { b.b << 63 }
+    let more = r.c != 0
+    // is what stands behind the 128 bits real? p^2 == x tells; otherwise only which side of p the root is on, and that is
+    // decided wrongly only when the next 64 bits are all alike
+    if r.c > 0xffffffffffff0000 { pl += 1; if pl == 0 { ph += 1 } }
+    if r.c > 0xffffffffffff0000 || r.c < 0x10000 {
+        // the sign of x - p^2
+        let (s3, s2, s1, s0) = square128(ph, pl)
+        let under = xh < s3 || (xh == s3 && (xm < s2 || (xm == s2 && (xl < s1 || (xl == s1 && s0 != 0)))))
+        more = !(xh == s3 && xm == s2 && xl == s1 && s0 == 0)
+        if under { if pl == 0 { ph -= 1 }; pl -= 1 }
+    }
+    Big { neg: false, e: r.e, a: ph, b: pl, c: 0 }.quad(more)
+}
+@overflow(wrap) fn square128(h: u64, l: u64) -> (u64, u64, u64, u64) { product128(h, l, h, l) }
+@overflow(wrap) fn product128(h: u64, l: u64, p: u64, q: u64) -> (u64, u64, u64, u64) {
+    let s0 = l * q
+    let s1 = std.u64.mul_hi(l, q)
+    let s2 = std.u64.mul_hi(h, q)
+    let s3 = std.u64.mul_hi(h, p)
+    let v = h * q
+    s1 += v; if s1 < v { s2 += 1 }
+    v = l * p
+    s1 += v
+    let k: u64 = if s1 < v { 1 } else { 0 }
+    v = std.u64.mul_hi(l, p) + k
+    s2 += v; if s2 < v { s3 += 1 }
+    v = h * p
+    s2 += v; if s2 < v { s3 += 1 }
+    (s3, s2, s1, s0)
+}
+/// x y + z, rounded once.
+@export("blc_fmaf128") @overflow(wrap) pub fn quad_fma(move x: Quad, move y: Quad, move z: Quad) -> Quad needs { Raw } { let e = errno(); let r = quad_sum(x, y, z); set_errno(e); r }
+@overflow(wrap) fn quad_sum(x: Quad, y: Quad, z: Quad) -> Quad needs { Raw } {
+    let neg = x.is_neg() != y.is_neg()
+    if x.is_no() || y.is_no() || z.is_no() {
+        if (x.is_inf() && y.is_zero()) || (x.is_zero() && y.is_inf()) { if z.is_nan() { raise_flags(F_INVALID); return quad_nan(z) }; return quad_none() }
+        if x.is_nan() || y.is_nan() { if z.is_nan() { let _ = quad_nan(z) }; return quad_nan2(x, y) }
+        if z.is_nan() { return quad_nan(z) }
+        if x.is_inf() || y.is_inf() { return if z.is_inf() && z.is_neg() != neg { quad_none() } else { quad_inf(neg) } }
+        return z
+    }
+    let down = ((Raw.mxcsr() >> 13) & 3) == 1
+    if x.is_zero() || y.is_zero() { return if z.is_zero() && z.is_neg() != neg { quad_zero(down) } else if z.is_zero() { z } else { z.big().quad(false) } }
+    let p = x.big()
+    let q = y.big()
+    // five words each, the last for what is shifted out
+    let (s3, s2, s1, s0) = product128(p.a, p.b, q.a, q.b)
+    let e = p.e + q.e + 1
+    if (s3 >> 63) == 0 { s3 = (s3 << 1) | (s2 >> 63); s2 = (s2 << 1) | (s1 >> 63); s1 = (s1 << 1) | (s0 >> 63); s0 = s0 << 1; e -= 1 }
+    let u: [u64; 5] = [0, s0, s1, s2, s3]
+    let v: [u64; 5] = [0; 5]
+    let more = false
+    let sign = neg
+    if !z.is_zero() {
+        let r = z.big()
+        v[4] = r.a
+        v[3] = r.b
+        let d = e - r.e
+        let first = d < 0 || (d == 0 && (r.a > s3 || (r.a == s3 && (r.b > s2 || (r.b == s2 && (s1 | s0) == 0)))))
+        if first { let t = u; u = v; v = t; e = r.e; d = 0 - d; sign = z.is_neg() }
+        // the smaller one moved down by d
+        while d >= 64 && (v[0] | v[1] | v[2] | v[3] | v[4]) != 0 { if v[0] != 0 { more = true }; for i in 0..4 { v[i] = v[i + 1] }; v[4] = 0; d -= 64 }
+        if d >= 64 { d = 0 }
+        if d != 0 { let n = d.to_u64(); if (v[0] << (64 - n)) != 0 { more = true }; for i in 0..4 { v[i] = (v[i] >> n) | (v[i + 1] << (64 - n)) }; v[4] = v[4] >> n }
+        let k: u64 = 0
+        if z.is_neg() == neg {
+            for i in 0..5 { let s = u[i] + v[i]; let c: u64 = if s < v[i] { 1 } else { 0 }; u[i] = s + k; if u[i] < k { c = 1 }; k = c }
+            if k != 0 { if (u[0] & 1) != 0 { more = true }; for i in 0..4 { u[i] = (u[i] >> 1) | (u[i + 1] << 63) }; u[4] = (u[4] >> 1) | 0x8000000000000000; e += 1 }
+        } else {
+            if more { k = 1 }
+            for i in 0..5 { let s = u[i] - v[i]; let c: u64 = if u[i] < v[i] { 1 } else { 0 }; if s < k { c += 1 }; u[i] = s - k; k = c }
+            if (u[0] | u[1] | u[2] | u[3] | u[4]) == 0 { return quad_zero(down) }
+            while u[4] == 0 { let i: u64 = 4; while i != 0 { u[i] = u[i - 1]; i -= 1 }; u[0] = 0; e -= 64 }
+            let n = std.u64.leading_zeros(u[4])
+            if n != 0 { let i: u64 = 4; while i != 0 { u[i] = (u[i] << n) | (u[i - 1] >> (64 - n)); i -= 1 }; u[0] = u[0] << n; e -= n.to_i64() }
+        }
+    }
+    Big { neg: sign, e: e, a: u[4], b: u[3], c: u[2] }.quad(more || (u[1] | u[0]) != 0)
+}
+
+// --- powers, logarithms, circles
+
+@export("blc_expf128") pub fn quad_exp(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return if x.is_nan() { quad_nan(x) } else if x.is_neg() { quad_zero(false) } else { x } }
+    if x.is_zero() { return quad_one(false) }
+    if x.top() < 0x3fff - 130 { return big_one().nearly(!x.is_neg()) }
+    big_exp(x.big()).near()
+}
+@export("blc_logf128") pub fn quad_ln(move x: Quad) -> Quad needs { Raw } {
+    if x.is_zero() { return quad_pole(true) }
+    if x.is_nan() || x.is_neg() { return quad_nan(if x.is_nan() { x } else { quad_inf(false) }) }
+    if x.is_inf() { return x }
+    if x.hi == 0x3fff000000000000 && x.lo == 0 { return quad_zero(false) }
+    big_ln(x.big()).near()
+}
+@export("blc_log10f128") @overflow(wrap) pub fn quad_log10(move x: Quad) -> Quad needs { Raw } {
+    if x.is_zero() || x.is_no() || x.is_neg() || (x.hi == 0x3fff000000000000 && x.lo == 0) { return quad_ln(x) }
+    let r = big_ln(x.big()).times(big_const(Q_PER_LN10))
+    // a power of ten: whole but for the last bits
+    let n = Raw.toint(r.rough())
+    if n > 0 && n < 49 { let w = big_one().by(n.to_u64()); if r.less(w).a == 0 || r.less(w).e < -150 { return w.quad(false) } }
+    r.near()
+}
+@export("blc_sinf128") pub fn quad_sin(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return quad_nan(x) }
+    if x.is_zero() { return x }
+    if x.tiny() { return x.big().nearly(false) }
+    let (s, _) = big_circle(x.big(), true, false)
+    s.near()
+}
+@export("blc_cosf128") pub fn quad_cos(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return quad_nan(x) }
+    if x.is_zero() { return quad_one(false) }
+    if x.top() < 0x3fff - 90 { return big_one().nearly(false) }
+    let (_, c) = big_circle(x.big(), false, true)
+    c.near()
+}
+@export("blc_tanf128") pub fn quad_tan(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return quad_nan(x) }
+    if x.is_zero() { return x }
+    if x.tiny() { return x.big().nearly(true) }
+    let (s, c) = big_circle(x.big(), true, true)
+    s.over(c).near()
+}
+/// Whether |x| > 1, and whether it is 1.
+@inline(always) fn Quad.outside(x: Quad) -> bool { x.size() > 0x3fff000000000000 || (x.size() == 0x3fff000000000000 && x.lo != 0) }
+@inline(always) fn Quad.is_one(x: Quad) -> bool { x.size() == 0x3fff000000000000 && x.lo == 0 }
+fn quad_beside(x: Quad) -> Quad needs { Raw } { quad_nan(if x.is_nan() { x } else { quad_inf(false) }) }
+@export("blc_asinf128") pub fn quad_asin(move x: Quad) -> Quad needs { Raw } {
+    if x.outside() { return quad_beside(x) }
+    if x.is_zero() { return x }
+    if x.tiny() { return x.big().nearly(true) }
+    let b = x.big().signed(false)
+    big_angle(b, big_one().less(b).times(big_one().plus(b)).root()).signed(x.is_neg()).near()
+}
+@export("blc_acosf128") pub fn quad_acos(move x: Quad) -> Quad needs { Raw } {
+    if x.outside() { return quad_beside(x) }
+    if x.is_one() && !x.is_neg() { return quad_zero(false) }
+    if x.is_zero() { return big_const(Q_HALF_PI).near() }
+    let b = x.big().signed(false)
+    let r = big_angle(big_one().less(b).times(big_one().plus(b)).root(), b)
+    (if x.is_neg() { big_const(Q_HALF_PI).times2(1).less(r) } else { r }).near()
+}
+@export("blc_atanf128") pub fn quad_atan(move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { return quad_nan(x) }
+    if x.is_zero() { return x }
+    if x.is_inf() { return big_const(Q_HALF_PI).signed(x.is_neg()).near() }
+    if x.tiny() { return x.big().nearly(false) }
+    big_angle(x.big().signed(false), big_one()).signed(x.is_neg()).near()
+}
+@export("blc_atan2f128") pub fn quad_atan2(move y: Quad, move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() || y.is_nan() { return quad_nan2(y, x) }
+    let half = big_const(Q_HALF_PI)
+    let neg = y.is_neg()
+    if y.is_zero() || (x.is_inf() && !y.is_inf()) { return if x.is_neg() { half.times2(1).signed(neg).near() } else { quad_zero(neg) } }
+    if x.is_zero() || (y.is_inf() && !x.is_inf()) { return half.signed(neg).near() }
+    if x.is_inf() { let q = half.times2(-1); return (if x.is_neg() { q.plus(half) } else { q }).signed(neg).near() }
+    let p = y.big().signed(false)
+    let q = x.big().signed(false)
+    // a quotient that has no fraction to round, too small for an angle to differ
+    if !x.is_neg() && p.e < q.e - 200 && q.a == 0x8000000000000000 && q.b == 0 { return p.times2(0 - q.e).signed(neg).nearly(false) }
+    let r = big_angle(p, q)
+    (if x.is_neg() { half.times2(1).less(r) } else { r }).signed(neg).near()
+}
+
+// --- hyperbolas
+
+@export("blc_sinhf128") pub fn quad_sinh(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() || x.is_zero() { return if x.is_nan() { quad_nan(x) } else { x } }
+    if x.tiny() { return x.big().nearly(true) }
+    let (s, _) = big_hyper(x.big().signed(false))
+    s.signed(x.is_neg()).near()
+}
+@export("blc_coshf128") pub fn quad_cosh(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return if x.is_nan() { quad_nan(x) } else { quad_inf(false) } }
+    if x.is_zero() { return quad_one(false) }
+    let (_, c) = big_hyper(x.big().signed(false))
+    c.near()
+}
+@export("blc_tanhf128") pub fn quad_tanh(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() { return if x.is_nan() { quad_nan(x) } else { quad_one(x.is_neg()) } }
+    if x.is_zero() { return x }
+    if x.tiny() { return x.big().nearly(false) }
+    if x.top() > 0x3fff + 5 { return big_one().signed(x.is_neg()).nearly(false) }
+    let (s, c) = big_hyper(x.big().signed(false))
+    s.over(c).signed(x.is_neg()).near()
+}
+@export("blc_asinhf128") pub fn quad_asinh(move x: Quad) -> Quad needs { Raw } {
+    if x.is_no() || x.is_zero() { return if x.is_nan() { quad_nan(x) } else { x } }
+    if x.tiny() { return x.big().nearly(false) }
+    let b = x.big().signed(false)
+    let r = b.times(b).plus(big_one()).root()
+    (if b.e < -7 { big_atanh(b.over(r)) } else { big_ln(b.plus(r)) }).signed(x.is_neg()).near()
+}
+@export("blc_acoshf128") pub fn quad_acosh(move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() || x.is_neg() || !(x.outside() || x.is_one()) { return quad_beside(x) }
+    if x.is_inf() { return x }
+    if x.is_one() { return quad_zero(false) }
+    let b = x.big()
+    let less = b.less(big_one())
+    let more = b.plus(big_one())
+    if less.e < -14 { return big_atanh(less.over(more).root()).times2(1).near() }
+    big_ln(b.plus(less.times(more).root())).near()
+}
+@export("blc_atanhf128") pub fn quad_atanh(move x: Quad) -> Quad needs { Raw } {
+    if x.outside() { return quad_beside(x) }
+    if x.is_one() { return quad_pole(x.is_neg()) }
+    if x.is_zero() { return x }
+    if x.tiny() { return x.big().nearly(true) }
+    big_atanh(x.big().signed(false)).signed(x.is_neg()).near()
+}
+@export("blc_erfcf128") pub fn quad_erfc(move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { return quad_nan(x) }
+    if x.is_inf() { return if x.is_neg() { quad_of(0x4000000000000000, false) } else { quad_zero(false) } }
+    if x.is_zero() { return quad_one(false) }
+    if x.top() < 0x3fff - 130 { return big_one().nearly(x.is_neg()) }
+    let b = x.big()
+    if x.is_neg() { return if x.top() > 0x3fff + 4 { big_one().times2(1).nearly(false) } else { big_one().times2(1).less(big_erfc(b.signed(false))).near() } }
+    in_range(big_erfc(b)).near()
+}
+
+// --- Bessel functions of a whole order. A negative one, or a negative x, turns the sign when the order is odd
+
+/// Tells of an answer outside of what the format can hold, whatever it is rounded to.
+fn in_range(r: Big) -> Big needs { Raw } { if r.e < -16496 || r.e > 16383 { set_errno(ERANGE) }; r }
+fn bessel_first(n: i32, x: Big) -> Big needs { Raw } {
+    let m = (if n < 0 { 0i64 - n.to_i64() } else { n.to_i64() }).to_u64()
+    let r = in_range(big_bessel(m, x.signed(false), false))
+    if (m & 1) != 0 && (n < 0) != x.neg { r.minus() } else { r }
+}
+fn bessel_second(n: i32, x: Big) -> Big needs { Raw } {
+    let m = (if n < 0 { 0i64 - n.to_i64() } else { n.to_i64() }).to_u64()
+    let r = in_range(big_bessel(m, x, true))
+    if (m & 1) != 0 && n < 0 { r.minus() } else { r }
+}
+@export("blc_jnf128") pub fn quad_jn(n: i32, move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { return quad_nan(x) }
+    let turn = (n & 1) != 0 && (n < 0) != x.is_neg()
+    if x.is_zero() || x.is_inf() { return if x.is_zero() && n == 0 { quad_one(false) } else { quad_zero(turn && (x.is_zero() || (n != 1 && n != -1))) } }
+    if n == 0 && x.top() < 0x3fff - 90 { return big_one().nearly(false) }
+    bessel_first(n, x.big()).near()
+}
+@export("blc_ynf128") pub fn quad_yn(n: i32, move x: Quad) -> Quad needs { Raw } {
+    if x.is_nan() { return quad_nan(x) }
+    if x.is_zero() { return quad_pole(!(n < 0 && (n & 1) != 0)) }
+    if x.is_neg() { return quad_nan(quad_inf(false)) }
+    if x.is_inf() { return quad_zero(n == -1) }
+    bessel_second(n, x.big()).near()
+}
+@export("blc_jnl") pub fn wide_jn(n: i32, move x: Wide) -> Wide needs { Raw } {
+    if x.is_nan() { return wide_no_answer(x) }
+    let turn = (n & 1) != 0 && (n < 0) != x.is_neg()
+    if x.is_zero() || x.is_inf() { return if x.is_zero() && n == 0 { wide_one() } else { Wide { m: 0, e: if turn { 0x8000 } else { 0 } } } }
+    bessel_first(n, wide_big(x)).wide()
+}
+@export("blc_ynl") pub fn wide_yn(n: i32, move x: Wide) -> Wide needs { Raw } {
+    if x.is_nan() { return wide_no_answer(x) }
+    if x.is_zero() { set_errno(ERANGE); raise_flags(F_POLE); return wide_inf(!(n < 0 && (n & 1) != 0)) }
+    if x.is_neg() { return wide_no_answer(wide_inf(false)) }
+    if x.is_inf() { return Wide { m: 0, e: if n == -1 { 0x8000 } else { 0 } } }
+    bessel_second(n, wide_big(x)).wide()
+}
+@export("blc_j0l") pub fn wide_j0(move x: Wide) -> Wide needs { Raw } { wide_jn(0, x) }
+@export("blc_j1l") pub fn wide_j1(move x: Wide) -> Wide needs { Raw } { wide_jn(1, x) }
+@export("blc_y0l") pub fn wide_y0(move x: Wide) -> Wide needs { Raw } { wide_yn(0, x) }
+@export("blc_y1l") pub fn wide_y1(move x: Wide) -> Wide needs { Raw } { wide_yn(1, x) }
+
+// --- complex numbers. C passes these through memory, so prim/quads.ll has the functions with C's names
+
+@inline(always) fn quad_load(p: u64) -> Quad needs { Raw } { Quad { lo: Raw.ld64(p), hi: Raw.ld64(p + 8) } }
+@inline(always) fn quad_store(p: u64, x: Quad, y: Quad) needs { Raw } { Raw.st64(p, x.lo); Raw.st64(p + 8, x.hi); Raw.st64(p + 16, y.lo); Raw.st64(p + 24, y.hi) }
+/// Infinite, no number, 0 or any other number, as a double: for the answers that only depend on that.
+fn Quad.kind(x: Quad) -> f64 { real((x.hi & 0x8000000000000000) | (if x.is_nan() { 0x7ff8000000000000 | ((x.hi & 0x800000000000) << 4) } else if x.is_inf() { INF } else if x.is_zero() { 0 } else { 0x3ff0000000000000 })) }
+fn quad_from_kind(x: f64) -> Quad { let b = bits(x); let m = b & 0x7fffffffffffffff; quad_of(if m > INF { 0x7fff800000000000 } else if m == INF { Q_NO } else if m == 0 { 0 } else { 0x3fff000000000000 }, (b >> 63) != 0) }
+fn quad_store_kind(p: u64, r: Pair) needs { Raw } { quad_store(p, quad_from_kind(r.re), quad_from_kind(r.im)) }
+@overflow(wrap) fn big_halves(x: Big) -> (Big, Big) { (Big { neg: x.neg, e: x.e, a: x.a, b: 0, c: 0 }, big_norm(x.neg, x.e - 64, x.b, x.c, 0)) }
+fn big_length(x: Quad, y: Quad) -> Big needs { Raw } { let p = x.big(); let q = y.big(); p.times(p).plus(q.times(q)).root() }
+/// The same rounded: a root of few bits is exact when its square is the sum.
+fn quad_length(x: Quad, y: Quad) -> Quad needs { Raw } {
+    let gap = x.big().e - y.big().e
+    if gap > 115 { return x.big().signed(false).near() }
+    if gap < -115 { return y.big().signed(false).near() }
+    let r = big_length(x, y)
+    let exact = false
+    if r.c == 0 { let (p, _) = big_halves(x.big()); let (q, _) = big_halves(y.big()); let d = r.times(r).less(p.times(p)).less(q.times(q)); exact = d.a == 0 && (x.lo << 15) == 0 && (y.lo << 15) == 0 }
+    r.quad(!exact)
+}
+@export("blc_quad_abs_to") pub fn c_quad_abs_to(z: u64, to: u64) needs { Raw } {
+    let x = quad_load(z)
+    let y = quad_load(z + 16)
+    let r = if x.is_inf() || y.is_inf() { if x.is_nan() || y.is_nan() { let _ = quad_nan2(x, y) }; quad_inf(false) } else if x.is_nan() || y.is_nan() { quad_nan2(x, y) } else if y.is_zero() { Quad { lo: x.lo, hi: x.size() } } else if x.is_zero() { Quad { lo: y.lo, hi: y.size() } } else { quad_length(x, y) }
+    Raw.st64(to, r.lo)
+    Raw.st64(to + 8, r.hi)
+}
+@export("blc_quad_exp_to") pub fn c_quad_exp_to(z: u64, to: u64) needs { Raw } { let e = errno(); quad_exp_to(z, to); set_errno(e) }
+fn quad_exp_to(z: u64, to: u64) needs { Raw } {
+    let x = quad_load(z)
+    let y = quad_load(z + 16)
+    if y.is_no() || x.is_nan() { quad_store_kind(to, exp_both(x.kind(), y.kind())); return }
+    if y.is_zero() { quad_store(to, quad_exp(x), y); return }
+    let (s, c) = big_circle(y.big(), true, true)
+    if x.is_inf() { let r = if x.is_neg() { 0 } else { Q_NO }; quad_store(to, quad_of(r, c.neg), quad_of(r, s.neg)); return }
+    let e = big_exp(x.big())
+    let re = if x.top() < 0x3fff - 130 && y.top() < 0x3fff - 90 { big_one().nearly(!x.is_zero() && !x.is_neg() && x.big().e >= 2 * y.big().e) } else { e.times(c).near() }
+    quad_store(to, re, e.times(s).near())
+}
+/// The sine of x + iy in one, or the cosine: sin x cosh y + i cos x sinh y, cos x cosh y - i sin x sinh y.
+fn quad_circle_to(z: u64, to: u64, cosine: bool) needs { Raw } {
+    let x = quad_load(z)
+    let y = quad_load(z + 16)
+    if x.is_no() || y.is_nan() {
+        // as sinh and cosh of the number a quarter turn away
+        if cosine { quad_store_kind(to, cosh_both(0.0 - y.kind(), x.kind())) } else { let r = sinh_both(y.kind(), x.kind()); quad_store_kind(to, Pair { re: r.im, im: r.re }) }
+        return
+    }
+    let one = big_one()
+    let (s, c) = if x.is_zero() { (big_zero().signed(x.is_neg()), one) } else { big_circle(x.big(), true, true) }
+    if y.is_inf() {
+        let re = if cosine { c } else { s }
+        let im = if cosine { s.signed(s.neg != !y.is_neg()) } else { c.signed(c.neg != y.is_neg()) }
+        quad_store(to, quad_of(if re.is_zero() { 0 } else { Q_NO }, re.neg), quad_of(if im.is_zero() { 0 } else { Q_NO }, im.neg))
+        return
+    }
+    let (h, g) = if y.is_zero() { (big_zero(), one) } else { big_hyper(y.big().signed(false)) }
+    let im = h.times(if cosine { s } else { c })
+    if y.is_neg() != cosine { im = im.minus() }
+    quad_store(to, (if cosine { c } else { s }).times(g).near(), im.near())
+}
+@export("blc_quad_csin_to") pub fn c_quad_csin_to(z: u64, to: u64) needs { Raw } { let e = errno(); quad_circle_to(z, to, false); set_errno(e) }
+@export("blc_quad_ccos_to") pub fn c_quad_ccos_to(z: u64, to: u64) needs { Raw } { let e = errno(); quad_circle_to(z, to, true); set_errno(e) }
+@export("blc_quad_clog_to") pub fn c_quad_clog_to(z: u64, to: u64) needs { Raw } { let e = errno(); quad_clog_to(z, to); set_errno(e) }
+fn quad_clog_to(z: u64, to: u64) needs { Raw } {
+    let x = quad_load(z)
+    let y = quad_load(z + 16)
+    let im = quad_atan2(y, x)
+    if x.is_inf() || y.is_inf() { quad_store(to, quad_inf(false), im); return }
+    if im.is_nan() { quad_store(to, im, im); return }
+    if x.is_zero() && y.is_zero() { raise_flags(F_POLE); quad_store(to, quad_inf(true), im); return }
+    let p = x.big().signed(false)
+    let q = y.big().signed(false)
+    if p.smaller(q) { let t = p; p = q; q = t }
+    let s = p.times(p).plus(q.times(q))
+    let re = big_zero()
+    if s.e == -1 || s.e == 0 {
+        // near the circle: ln(1 + d) / 2 with d = (p - 1)(p + 1) + q^2, by the area tangent of d / (2 + d)
+        // the products of the first 64 bits and of the others are exact, and cancel first
+        let (uh, ul) = big_halves(p.less(big_one()))
+        let (vh, vl) = big_halves(p.plus(big_one()))
+        let (qh, ql) = big_halves(q)
+        let d = uh.times(vh).plus(qh.times(qh)).plus(uh.times(vl).plus(ul.times(vh)).plus(qh.times(ql).times2(1))).plus(ul.times(vl).plus(ql.times(ql)))
+        if d.e < -6 { if d.a != 0 { re = big_atanh(d.over(big_one().times2(1).plus(d)).signed(false)).signed(d.neg) } } else { re = big_ln(s).times2(-1) }
+    } else { re = big_ln(s).times2(-1) }
+    quad_store(to, if re.is_zero() { quad_zero(false) } else { re.near() }, im)
+}
+@export("blc_quad_csqrt_to") pub fn c_quad_csqrt_to(z: u64, to: u64) needs { Raw } { let e = errno(); quad_csqrt_to(z, to); set_errno(e) }
+fn quad_csqrt_to(z: u64, to: u64) needs { Raw } {
+    let x = quad_load(z)
+    let y = quad_load(z + 16)
+    if x.is_no() || y.is_no() || (x.is_zero() && y.is_zero()) { quad_store_kind(to, sqrt_both(x.kind(), y.kind())); return }
+    let p = x.big().signed(false)
+    let t = big_length(x, y).plus(p).times2(-1).root()
+    let u = if y.is_zero() { big_zero() } else { y.big().signed(false).over(t).times2(-1) }
+    // the root is a little more than that of x alone, which shows where the other part is half of the least number
+    if !u.is_zero() && !x.is_zero() && p.e - y.big().e > 90 { u = u.dent() }
+    if x.is_neg() { quad_store(to, if u.is_zero() { quad_zero(false) } else { u.near() }, t.signed(y.is_neg()).near()) } else { quad_store(to, t.near(), if u.is_zero() { quad_zero(y.is_neg()) } else { u.signed(y.is_neg()).near() }) }
+}

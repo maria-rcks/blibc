@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,779 functions and 837 more names for them, in 960 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 960 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -11,15 +11,15 @@ A static C library for Linux x86-64: 1,779 functions and 837 more names for them
 | Allocator | a store for each thread, blocks freed by other threads, memory given back. It has no settings: `mallopt` returns 0 |
 | Threads | start, join, cancellation, keys, all kinds of mutex except priority ceilings, conditions, semaphores, read-write locks, barriers, C11 threads |
 | Streams | every kind of buffer, `popen`, `open_memstream`, `fmemopen`, `fopencookie`, wide characters |
-| `printf`, `scanf`, `strtod` and their families | exact for every precision and for `long double`; wide `printf` and `scanf` are missing |
+| `printf`, `scanf`, `strtod` and their families | exact for every precision and for `long double`; wide `scanf` is missing |
 | Regular expressions, `fnmatch`, `glob` | with GNU's additions |
 | Locales | C, C.UTF-8 and en_US.UTF-8 for characters. Sorting, dates and numbers are always C's |
 | Names on the network | `/etc/hosts` and DNS, without plugins |
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
-| Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
+| Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, and complex numbers. Of `_Float128` the 32 functions that Debian's programs ask for, each rounded as the program has set it. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
 | Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
-| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, `_Float128` mathematics (but for printing it), wide `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, the rest of `_Float128` mathematics, wide `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
@@ -33,7 +33,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
 | Mathematics against the true value, from MPFR, 20,000 arguments for each of 93 functions (`check/reals.sh`) | with and without AVX2: 69 functions within 0.6 units in the last place, the others within 1, except for the Bessel functions near their zeros |
 | Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
-| musl's libc-test, mathematics | 193 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers. The Bessel functions of `long double` are missing |
+| musl's libc-test, mathematics | 193 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, the mode that finds writes after free, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
 | musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
 | Open POSIX tests from LTP | 1,570 programs: 1,428 pass, 132 end with the same verdict as on glibc, 8 differ, all of them for priority ceilings, 2 don't link. Two for `pthread_create` were run again after a fix |
@@ -41,12 +41,13 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 33 of 33 and 36 of 36 lines give the same output and exit code as on glibc |
+| Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 33 of 33 and 37 of 37 lines give the same output and exit code as on glibc |
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
 | T3 Code 0.1.17 in a container (`check/t3code.sh`): its server, pairing, search, git, terminals and database; its native modules (ONNX, koffi, ffi-rs, node-pty, tree-sitter, speech); Claude Code, Codex and OpenCode start; one whole turn of Claude in a thread, against a stand-in for its API | the same as on glibc |
 | Debian's lines once more, each program with a `malloc` of its own (`FOREIGN=1 check/debian.sh`) | the library never mixes up whose memory is whose |
 | Complex numbers, all three types (`check/cplx.sh`): 60,552 special answers beside glibc's, 14,400 random numbers for each function against MPC | special answers as glibc, but for 52 where glibc's are less exact. `double`: `cexp`, `csin`, `ccosh` and the like are wrong by 1.9 units in the last place at most (glibc 2.6), `ctan` and `ctanh` by 4.4 (4.9), `clog`, `csqrt` and the arc functions by 1.1 (4.0) |
 | The mathematics once more, built by an LLVM made eager to do both sides of a branch (`check/order.sh`) | the same values and exception flags. Before this check 2,166 special values depended on LLVM's choices |
+| `_Float128`, `jnl` and `ynl` (`check/quads.sh`): 141,384 special values in four rounding modes beside glibc, and random numbers against MPFR and MPC | every one of 32,385 random answers is rounded as it should be. glibc rounds 8,072 of them wrongly. Two to six times as fast as glibc for most functions, slower for `sqrtf128`, `erfcf128`, `lroundf128`, `jnl` and `ynl` |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:

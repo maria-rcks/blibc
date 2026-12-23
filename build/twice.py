@@ -23,8 +23,8 @@ calls = {n: {c for c in re.findall(r'@("[^"]+"|[\w.$]+)', b.split('\n', 1)[1]) i
 asks = {n for n, b in body.items() if QUESTION in b and n != 'blp_fused'}
 grown = True
 while grown:
-    more = {n for n, c in calls.items() if c & asks} - asks
-    # a public function another one calls stays as it is, and looks for itself
+    # a function of prim/ with a public name stays as it is: the `blc_` one it calls looks for itself
+    more = {n for n, c in calls.items() if c & asks and not body[n].startswith('define weak ')} - asks
     grown = bool(more)
     asks |= more
 if not asks:

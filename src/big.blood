@@ -1,0 +1,453 @@
+/// Numbers of 192 bits, in plain integers: what _Float128 and the Bessel functions of long double are computed in. An answer keeps
+/// 60 bits and more to spare, and is rounded once, at the end, as the program has set it. Our own, from textbook formulas; the
+/// constants come from build/quaddata.py.
+namespace libc;
+
+/// a, b, c is a whole number of 192 bits whose highest bit is set, and stands for 1 to 2, times 2 to the power `e`. Zero has a = 0.
+@derive(Copy) pub struct Big { neg: bool, e: i64, a: u64, b: u64, c: u64 }
+/// A fraction below 1, in units of 2^-192.
+@derive(Copy) pub struct Fix { a: u64, b: u64, c: u64 }
+const NOTHING: i64 = -1000000000000;
+
+@inline(always) pub fn big_zero() -> Big { Big { neg: false, e: NOTHING, a: 0, b: 0, c: 0 } }
+@inline(always) pub fn big_one() -> Big { Big { neg: false, e: 0, a: 0x8000000000000000, b: 0, c: 0 } }
+@inline(always) pub fn Big.signed(x: Big, neg: bool) -> Big { Big { neg: neg, e: x.e, a: x.a, b: x.b, c: x.c } }
+@inline(always) pub fn Big.minus(x: Big) -> Big { x.signed(!x.neg) }
+@inline(always) @overflow(wrap) pub fn Big.times2(x: Big, n: i64) -> Big { Big { neg: x.neg, e: x.e + n, a: x.a, b: x.b, c: x.c } }
+/// A little less than x, and never exact.
+@overflow(wrap) pub fn Big.dent(x: Big) -> Big {
+    let k: u64 = if x.c == 0 { 1 } else { 0 }
+    let l: u64 = if x.b < k { 1 } else { 0 }
+    let a = x.a - l
+    if (a >> 63) == 0 { return Big { neg: x.neg, e: x.e - 1, a: 0xffffffffffffffff, b: 0xffffffffffffffff, c: 0xffffffffffffffff } }
+    Big { neg: x.neg, e: x.e, a: a, b: x.b - k, c: x.c - 1 }
+}
+/// A constant of the tables, by its number.
+@inline(always) pub fn big_at(p: u64) -> Big needs { Raw } { let e = Raw.ld64(p).to_i64(); Big { neg: (e & 1) != 0, e: e >> 1, a: Raw.ld64(p + 8), b: Raw.ld64(p + 16), c: Raw.ld64(p + 24) } }
+@inline(always) fn big_const(i: u64) -> Big needs { Raw } { big_at(Raw.q_const() + i * 32) }
+const Q_LN2: u64 = 0;
+const Q_HALF_PI: u64 = 1;
+const Q_TWO_ROOT_PI: u64 = 2;
+const Q_PER_LN10: u64 = 3;
+const Q_EULER: u64 = 4;
+const Q_PER_PI: u64 = 5;
+
+@inline(always) @overflow(wrap) fn right3(a: u64, b: u64, c: u64, n: u64) -> (u64, u64, u64) {
+    if n == 0 { return (a, b, c) }
+    if n < 64 { return (a >> n, (b >> n) | (a << (64 - n)), (c >> n) | (b << (64 - n))) }
+    if n >= 192 { return (0u64, 0u64, 0u64) }
+    let k = n & 63
+    if n < 128 { return if k == 0 { (0u64, a, b) } else { (0u64, a >> k, (b >> k) | (a << (64 - k))) } }
+    (0u64, 0u64, a >> k)
+}
+/// The highest bit brought to its place.
+@inline(always) @overflow(wrap) pub fn big_norm(neg: bool, e0: i64, a0: u64, b0: u64, c0: u64) -> Big {
+    let a = a0
+    let b = b0
+    let c = c0
+    let e = e0
+    if a == 0 { if b == 0 { if c == 0 { return big_zero().signed(neg) }; a = c; b = 0; c = 0; e -= 128 } else { a = b; b = c; c = 0; e -= 64 } }
+    let n = std.u64.leading_zeros(a)
+    if n != 0 { a = (a << n) | (b >> (64 - n)); b = (b << n) | (c >> (64 - n)); c = c << n }
+    Big { neg: neg, e: e - n.to_i64(), a: a, b: b, c: c }
+}
+pub fn Big.is_zero(x: Big) -> bool { x.a == 0 }
+/// Whether |x| < |y|.
+@inline(always) pub fn Big.smaller(x: Big, y: Big) -> bool { if x.e != y.e { x.e < y.e } else if x.a != y.a { x.a < y.a } else if x.b != y.b { x.b < y.b } else { x.c < y.c } }
+@overflow(wrap) pub fn Big.plus(x0: Big, y0: Big) -> Big {
+    let swap = x0.smaller(y0)
+    let x = if swap { y0 } else { x0 }
+    let y = if swap { x0 } else { y0 }
+    if y.a == 0 { return x }
+    let d = (x.e - y.e).to_u64()
+    let (a, b, c) = right3(y.a, y.b, y.c, d)
+    if x.neg == y.neg {
+        let lo = x.c + c
+        let k: u64 = if lo < c { 1 } else { 0 }
+        let mi = x.b + b
+        let k2: u64 = if mi < b { 1 } else { 0 }
+        mi += k
+        if mi < k { k2 = 1 }
+        let hi = x.a + a
+        let over = hi < a
+        hi += k2
+        if hi < k2 { over = true }
+        if over { return Big { neg: x.neg, e: x.e + 1, a: (hi >> 1) | 0x8000000000000000, b: (mi >> 1) | (hi << 63), c: (lo >> 1) | (mi << 63) } }
+        return Big { neg: x.neg, e: x.e, a: hi, b: mi, c: lo }
+    }
+    // what is shifted out still counts: the difference is a little less
+    let out = if d == 0 { false } else if d >= 192 { true } else {
+        let (p, q, r) = right3(y.a, y.b, y.c, 0)
+        let k = d & 63
+        if d < 64 { (r << (64 - d)) != 0 } else if d < 128 { r != 0 || (k != 0 && (q << (64 - k)) != 0) } else { r != 0 || q != 0 || (k != 0 && (p << (64 - k)) != 0) }
+    }
+    let k: u64 = if out { 1 } else { 0 }
+    let lo = x.c - c
+    let k1: u64 = if x.c < c { 1 } else { 0 }
+    if lo < k { k1 += 1 }
+    lo = lo - k
+    let mi = x.b - b
+    let k2: u64 = if x.b < b { 1 } else { 0 }
+    if mi < k1 { k2 += 1 }
+    mi = mi - k1
+    big_norm(x.neg, x.e, x.a - a - k2, mi, lo)
+}
+@inline(always) pub fn Big.less(x: Big, y: Big) -> Big { x.plus(y.minus()) }
+/// The high half of a product of two fractions, a few units short.
+@inline(always) @overflow(wrap) fn high3(a: u64, b: u64, c: u64, p: u64, q: u64, r: u64) -> (u64, u64, u64) {
+    let lo = a * q
+    let k: u64 = 0
+    let v = b * p
+    lo += v; if lo < v { k += 1 }
+    v = std.u64.mul_hi(b, q)
+    lo += v; if lo < v { k += 1 }
+    v = std.u64.mul_hi(a, r)
+    lo += v; if lo < v { k += 1 }
+    v = std.u64.mul_hi(c, p)
+    lo += v; if lo < v { k += 1 }
+    let hi = std.u64.mul_hi(a, p)
+    let mi = a * p
+    mi += k; if mi < k { hi += 1 }
+    v = std.u64.mul_hi(a, q)
+    mi += v; if mi < v { hi += 1 }
+    v = std.u64.mul_hi(b, p)
+    mi += v; if mi < v { hi += 1 }
+    (hi, mi, lo)
+}
+@overflow(wrap) pub fn Big.times(x: Big, y: Big) -> Big {
+    if x.a == 0 || y.a == 0 { return big_zero().signed(x.neg != y.neg) }
+    let (a, b, c) = high3(x.a, x.b, x.c, y.a, y.b, y.c)
+    if (a >> 63) != 0 { Big { neg: x.neg != y.neg, e: x.e + y.e + 1, a: a, b: b, c: c } }
+    else { Big { neg: x.neg != y.neg, e: x.e + y.e, a: (a << 1) | (b >> 63), b: (b << 1) | (c >> 63), c: c << 1 } }
+}
+/// Times and through a whole number: any for the first, below 2^32 for the second.
+@overflow(wrap) pub fn Big.by(x: Big, n: u64) -> Big {
+    if n == 0 || x.a == 0 { return big_zero().signed(x.neg) }
+    let z = std.u64.leading_zeros(n)
+    x.times(Big { neg: false, e: 63 - z.to_i64(), a: n << z, b: 0, c: 0 })
+}
+@overflow(wrap) pub fn Big.through(x: Big, n: u64) -> Big {
+    if x.a == 0 { return x }
+    let w: [u64; 3] = [x.a, x.b, x.c]
+    let rest: u64 = 0
+    for i in 0..3 {
+        let h = (rest << 32) | (w[i] >> 32)
+        let q = h / n
+        let l = ((h - q * n) << 32) | (w[i] & 0xffffffff)
+        let p = l / n
+        rest = l - p * n
+        w[i] = (q << 32) | p
+    }
+    // the bits that the shift to the left makes room for
+    let z = std.u64.leading_zeros(w[0])
+    let r = big_norm(x.neg, x.e, w[0], w[1], w[2])
+    if z != 0 && z < 32 { r.c = r.c | ((rest << z) / n) }
+    r
+}
+/// The nearest double, for first guesses. Beyond its range the largest or 0.
+@overflow(wrap) pub fn Big.rough(x: Big) -> f64 {
+    if x.a == 0 || x.e < -1000 { return 0.0 }
+    let e = if x.e > 1000 { 1000 } else { x.e }
+    real(((x.a >> 11) & 0xfffffffffffff) | ((e + 1023).to_u64() << 52) | (if x.neg { 0x8000000000000000 } else { 0 }))
+}
+/// A double that is neither 0 nor less than normal.
+@inline(always) @overflow(wrap) fn big_real(x: f64) -> Big { let b = bits(x); Big { neg: (b >> 63) != 0, e: ((b >> 52) & 0x7ff).to_i64() - 1023, a: (b << 11) | 0x8000000000000000, b: 0, c: 0 } }
+/// 1 / x and 1 / sqrt(x) by Newton: 53 bits, 104, all.
+@overflow(wrap) pub fn Big.inverse(x: Big) -> Big {
+    let m = Big { neg: false, e: 0, a: x.a, b: x.b, c: x.c }
+    let r = big_real(1.0 / m.rough())
+    r = r.plus(r.times(big_one().less(m.times(r))))
+    r = r.plus(r.times(big_one().less(m.times(r))))
+    Big { neg: x.neg, e: r.e - x.e, a: r.a, b: r.b, c: r.c }
+}
+pub fn Big.over(x: Big, y: Big) -> Big { x.times(y.inverse()) }
+@overflow(wrap) pub fn Big.root(x: Big) -> Big needs { Raw } {
+    if x.a == 0 { return x }
+    let odd = x.e & 1
+    let m = Big { neg: false, e: odd, a: x.a, b: x.b, c: x.c }
+    // the guess isn't exact, but the root may be: the flag stays as it was
+    let flags = Raw.mxcsr()
+    let guess = Raw.hide(1.0 / std.f64.sqrt(Raw.hide(m.rough())))
+    if (flags & 0x20) == 0 { Raw.set_mxcsr(flags) }
+    let r = big_real(guess)
+    r = r.plus(r.times(big_one().less(m.times(r.times(r)))).times2(-1))
+    r = r.plus(r.times(big_one().less(m.times(r.times(r)))).times2(-1))
+    let s = m.times(r)
+    // a root that comes out even is given as it is
+    let t = big_norm(false, s.e, s.a, s.b & 0xffffffff80000000, 0)
+    if (s.b & 0x7fffffff) > 0x3fffffff { t = t.plus(Big { neg: false, e: s.e - 96, a: 0x8000000000000000, b: 0, c: 0 }) }
+    let q = t.times(t)
+    if q.e == m.e && q.a == m.a && q.b == m.b && q.c == m.c { s = t }
+    s.times2((x.e - odd) >> 1)
+}
+
+// --- series, in fractions
+
+@inline(always) @overflow(wrap) fn Big.fraction(x: Big) -> Fix { let (a, b, c) = right3(x.a, x.b, x.c, if x.e < -193 { 192 } else { (0 - 1 - x.e).to_u64() }); Fix { a: a, b: b, c: c } }
+@inline(always) fn Fix.times(x: Fix, y: Fix) -> Fix { let (a, b, c) = high3(x.a, x.b, x.c, y.a, y.b, y.c); Fix { a: a, b: b, c: c } }
+@inline(always) @overflow(wrap) fn Fix.plus(x: Fix, y: Fix) -> Fix {
+    let c = x.c + y.c
+    let k: u64 = if c < y.c { 1 } else { 0 }
+    let b = x.b + y.b
+    let k2: u64 = if b < y.b { 1 } else { 0 }
+    b += k
+    if b < k { k2 += 1 }
+    Fix { a: x.a + y.a + k2, b: b, c: c }
+}
+@inline(always) @overflow(wrap) fn Fix.less(x: Fix, y: Fix) -> Fix {
+    let k: u64 = if x.c < y.c { 1 } else { 0 }
+    let k2: u64 = if x.b < y.b { 1 } else { 0 }
+    let b = x.b - y.b
+    if b < k { k2 += 1 }
+    Fix { a: x.a - y.a - k2, b: b - k, c: x.c - y.c }
+}
+@inline(always) fn fix_at(p: u64) -> Fix needs { Raw } { Fix { a: Raw.ld64(p), b: Raw.ld64(p + 8), c: Raw.ld64(p + 16) } }
+/// t0 + z (t1 + z (t2 + ..)) of n terms, or with every other sign turned.
+@inline(always) @overflow(wrap) fn series(t: u64, n: u64, z: Fix, turn: bool) -> Fix needs { Raw } {
+    let i = n - 1
+    let p = fix_at(t + i * 24)
+    while i != 0 { i -= 1; let v = p.times(z); let c = fix_at(t + i * 24); p = if turn { c.less(v) } else { c.plus(v) } }
+    p
+}
+/// x (1 + v) and x (1 - v).
+@inline(always) @overflow(wrap) fn Big.more_by(x: Big, v: Fix) -> Big { x.plus(x.times(big_norm(false, -1, v.a, v.b, v.c))) }
+@inline(always) @overflow(wrap) fn Big.less_by(x: Big, v: Fix) -> Big { let w = (Fix { a: 0, b: 0, c: 0 }).less(if (v.a | v.b | v.c) == 0 { Fix { a: 0, b: 0, c: 1 } } else { v }); x.times(big_norm(false, -1, w.a, w.b, w.c)) }
+
+/// e^x. Beyond 2^15 the answer is far outside of every format, and only that.
+@overflow(wrap) pub fn big_exp(x: Big) -> Big needs { Raw } {
+    if x.a == 0 { return big_one() }
+    if x.e >= 15 { return big_one().times2(if x.neg { -60000 } else { 60000 }) }
+    let n = Raw.toint(x.rough() * 92.33248261893199 - 0.5)
+    let ln2 = big_const(Q_LN2)
+    let r = x.less(ln2.by((if n < 0 { 0 - n } else { n }).to_u64()).times2(-6).signed(n < 0))
+    if r.neg && r.a != 0 { n -= 1; r = x.less(ln2.by((if n < 0 { 0 - n } else { n }).to_u64()).times2(-6).signed(n < 0)) }
+    let f = r.fraction()
+    // 2^(j/64) (1 + s), s = e^r - 1
+    let s = f.plus(f.times(f.times(series(Raw.q_exp(), 20, f, false))))
+    let t = fix_at(Raw.q_pow() + (n & 63).to_u64() * 24)
+    let v = t.times(s)
+    let w = t.plus(v)
+    let e = n >> 6
+    if w.a < v.a { Big { neg: false, e: e + 1, a: (w.a >> 1) | 0x8000000000000000, b: (w.b >> 1) | (w.a << 63), c: (w.c >> 1) | (w.b << 63) } } else { Big { neg: false, e: e, a: w.a, b: w.b, c: w.c } }
+}
+/// Twice the area tangent of s, for |s| up to 1/128.
+fn big_twice_atanh(s: Big) -> Big needs { Raw } { let z = s.times(s).fraction(); s.times2(1).more_by(z.times(series(Raw.q_odd(), 14, z, false))) }
+/// The logarithm of a positive number.
+@overflow(wrap) pub fn big_ln(x: Big) -> Big needs { Raw } {
+    let up = x.a >= 0xb504f333f9de6484
+    let k = if up { x.e + 1 } else { x.e }
+    let m = Big { neg: false, e: if up { -1 } else { 0 }, a: x.a, b: x.b, c: x.c }
+    // a near number of 64ths, and the rest by (m - c) / (m + c)
+    let i = if up { ((x.a >> 57) + 1) >> 1 } else { ((x.a >> 56) + 1) >> 1 }
+    let z = std.u64.leading_zeros(i)
+    let c = Big { neg: false, e: 57 - z.to_i64(), a: i << z, b: 0, c: 0 }
+    let d = m.less(c)
+    let r = if d.a == 0 { d } else { big_twice_atanh(d.over(m.plus(c))) }
+    if i != 64 { r = big_at(Raw.q_ln() + (i - 45) * 32).plus(r) }
+    if k != 0 { r = big_const(Q_LN2).by((if k < 0 { 0 - k } else { k }).to_u64()).signed(k < 0).plus(r) }
+    r
+}
+/// The area tangent of 0 <= t < 1.
+pub fn big_atanh(t: Big) -> Big needs { Raw } { if t.e < -7 { big_twice_atanh(t).times2(-1) } else { big_ln(big_one().plus(t).over(big_one().less(t))).times2(-1) } }
+/// The angle of the point (x, y), neither below 0 nor both 0: 0 to pi/2.
+@overflow(wrap) pub fn big_angle(y0: Big, x0: Big) -> Big needs { Raw } {
+    let turn = x0.smaller(y0)
+    let y = if turn { x0 } else { y0 }
+    let x = if turn { y0 } else { x0 }
+    let r = y
+    if y.a != 0 {
+        let j: u64 = if y.e < x.e - 7 { 0 } else { Raw.toint(y.times2(0 - x.e).rough() / x.times2(0 - x.e).rough() * 32.0).to_u64() }
+        let u = if j == 0 { y.over(x) } else { y.less(x.by(j).times2(-5)).over(x.plus(y.by(j).times2(-5))) }
+        let z = u.times(u).fraction()
+        r = u.less_by(z.times(series(Raw.q_odd(), 17, z, true)))
+        if j != 0 { r = big_at(Raw.q_atan() + j * 32).plus(r) }
+    }
+    if turn { big_const(Q_HALF_PI).less(r) } else { r }
+}
+/// x as a number of quarter turns, of which the last two bits count, and the rest between -pi/4 and pi/4.
+@overflow(wrap) pub fn big_turns(x: Big) -> (u64, Big) needs { Raw } {
+    if x.e < -1 || (x.e == -1 && x.a < 0xc90fdaa22168c234) { return (0u64, x) }
+    // x is m 2^s, m whole, of 128 bits. Of m (2/pi) 2^s whole multiples of 4 don't count: take the bits of 2/pi from s - 2 on.
+    // The table has 192 bits of nothing in front, for s down to -128
+    let from = (x.e + 63).to_u64()
+    let at = Raw.q_turn() + from / 64 * 8
+    let n = from % 64
+    let p: [u64; 8] = [0; 8]
+    // the lowest 8 words of x.a:x.b times these 8, the last word first
+    let i: u64 = 0
+    let carry: u64 = 0
+    while i < 8 {
+        let w = Raw.ld64(at + (7 - i) * 8)
+        if n != 0 { w = (w << n) | (Raw.ld64(at + (8 - i) * 8) >> (64 - n)) }
+        p[i] = w
+        i += 1
+    }
+    let r: [u64; 8] = [0; 8]
+    let hb: u64 = 0
+    let ha: u64 = 0
+    i = 0
+    while i < 8 {
+        let s = p[i] * x.b
+        let k: u64 = 0
+        s += hb; if s < hb { k += 1 }
+        s += carry; if s < carry { k += 1 }
+        if i != 0 { let v = p[i - 1] * x.a; s += v; if s < v { k += 1 }; s += ha; if s < ha { k += 1 }; ha = std.u64.mul_hi(p[i - 1], x.a) }
+        hb = std.u64.mul_hi(p[i], x.b)
+        carry = k
+        r[i] = s
+        i += 1
+    }
+    let q = r[7] >> 62
+    // the fraction after these two bits, from the highest word on; above a half it is the distance to the next turn
+    let neg = ((r[7] >> 61) & 1) != 0
+    let flip: u64 = if neg { 0xffffffffffffffff } else { 0 }
+    let f: [u64; 8] = [0; 8]
+    i = 0
+    while i < 8 { let j = 7 - i; f[i] = ((r[j] << 2) | (if j == 0 { 0 } else { r[j - 1] >> 62 })) ^ flip; i += 1 }
+    let z: u64 = 0
+    while z < 4 && f[z] == 0 { z += 1 }
+    let e = big_norm(neg, -1 - 64 * z.to_i64(), f[z], f[z + 1], f[z + 2])
+    let k = std.u64.leading_zeros(f[z])
+    if k != 0 { e.c = e.c | (f[z + 3] >> (64 - k)) }
+    let t = e.times(big_const(Q_HALF_PI))
+    if neg { q += 1 }
+    if x.neg { ((0 - q) & 3, t.minus()) } else { (q & 3, t) }
+}
+fn big_sine(r: Big, z: Fix) -> Big needs { Raw } { r.less_by(z.times(series(Raw.q_sin(), 22, z, true))) }
+fn big_cosine(z: Fix) -> Big needs { Raw } { big_one().less_by(z.times(series(Raw.q_cos(), 22, z, true))) }
+/// Sine and cosine of x, or only what is asked for.
+@overflow(wrap) pub fn big_circle(x: Big, sine: bool, cosine: bool) -> (Big, Big) needs { Raw } {
+    let (n, r) = big_turns(x)
+    let z = r.times(r).fraction()
+    let odd = (n & 1) != 0
+    let s = if sine != odd || (sine && cosine) { big_sine(r, z) } else { big_zero() }
+    let c = if cosine != odd || (sine && cosine) { big_cosine(z) } else { big_zero() }
+    let p = if odd { c } else { s }
+    let q = if odd { s } else { c }
+    if n >= 2 { p = p.minus() }
+    if n == 1 || n == 2 { q = q.minus() }
+    (p, q)
+}
+/// Hyperbolic sine and cosine of x >= 0.
+@overflow(wrap) pub fn big_hyper(x: Big) -> (Big, Big) needs { Raw } {
+    let e = big_exp(x)
+    let i = e.inverse()
+    let c = e.plus(i).times2(-1)
+    if x.e >= -1 { return (e.less(i).times2(-1), c) }
+    let z = x.times(x).fraction()
+    (x.more_by(z.times(series(Raw.q_sin(), 20, z, false))), c)
+}
+/// 1 - erf(x) for x > 0.
+@overflow(wrap) pub fn big_erfc(x: Big) -> Big needs { Raw } {
+    if x.e >= 7 { return big_one().times2(-60000) }
+    let q = x.times(x)
+    let front = big_exp(q.minus())
+    if x.e < 2 || (x.e == 2 && x.a < 0xa000000000000000) {
+        // e^-x^2 x (1 + 2x^2/3 (1 + 2x^2/5 (1 + ..))): all of one sign
+        let sum = big_one()
+        let t = big_one()
+        let n: u64 = 3
+        let w = q.times2(1)
+        while t.e > sum.e - 194 { t = t.times(w).through(n); sum = sum.plus(t); n += 2 }
+        return big_one().less(front.times(x).times(sum).times(big_const(Q_TWO_ROOT_PI)))
+    }
+    // the continued fraction, from its end, as a fraction p / q so that nothing is divided
+    let r = x.rough()
+    let n = Raw.toint(1200.0 / (r * r)).to_u64() + 30
+    let w = q.inverse().times2(-1)
+    let p = big_one()
+    let d = big_one()
+    while n != 0 { let next = p.plus(d.times(w).by(n)); d = p; p = next; n -= 1 }
+    front.times(d).over(p.times(x)).times(big_const(Q_TWO_ROOT_PI)).times2(-1)
+}
+
+// --- Bessel functions
+
+/// J0 and J1, or Y0 and Y1, of x >= 50, by Hankel's series.
+@overflow(wrap) fn big_bessel_far(x: Big, second: bool) -> (Big, Big) needs { Raw } {
+    let (s, c) = big_circle(x, true, true)
+    let i = x.inverse()
+    let front = i.times(big_const(Q_PER_PI)).root()
+    let sum = s.plus(c)
+    let gap = s.less(c)
+    let out: [Big; 2] = [big_zero(); 2]
+    for v in 0..2 {
+        let p = big_one()
+        let q = big_zero()
+        let t = big_one()
+        let k: u64 = 1
+        loop {
+            // times (4 v^2 - (2k - 1)^2) / (8 k x)
+            let o = 2 * k - 1
+            let m = if v == 0 { o * o } else if k == 1 { 3 } else { o * o - 4 }
+            let was = t.e
+            t = t.times(i).by(m).through(8 * k).signed(t.neg != (v == 0 || k > 1))
+            if t.e < -195 || (k > 20 && t.e > was) { break }
+            // p: 1 - a2 + a4, q: a1 - a3 + a5
+            let r = if ((k >> 1) & 1) != 0 { t.minus() } else { t }
+            if (k & 1) == 0 { p = p.plus(r) } else { q = q.plus(r) }
+            k += 1
+        }
+        // the angle is x - pi/4, or x - 3 pi/4
+        let co = if v == 0 { sum } else { gap }
+        let si = if v == 0 { gap } else { sum.minus() }
+        out[v] = front.times(if second { p.times(si).plus(q.times(co)) } else { p.times(co).less(q.times(si)) })
+    }
+    (out[0], out[1])
+}
+/// J_n(x) or Y_n(x) for n >= 0 and x > 0.
+@overflow(wrap) pub fn big_bessel(n: u64, x: Big, second: bool) -> Big needs { Raw } {
+    // J1 = x/2 (1 - x^2/8 + ..)
+    if !second && n == 1 && x.e < -90 { return x.times2(-1).dent() }
+    let far = x.e > 5 || (x.e == 5 && x.a >= 0xc800000000000000)
+    let twice = x.inverse().times2(1)
+    let a = big_zero()
+    let b = big_zero()
+    let r = x.rough()
+    if !second && n != 0 {
+        // (x/2)^n / n! is an upper bound
+        let m = Raw.fromint(n.to_i64())
+        let ln = Raw.fromint(x.e) * 0.6931471805599453 + c_log(x.times2(0 - x.e).rough())
+        if m > r && m * (ln + 0.306852819440055 - c_log(m)) < -13000.0 { return big_one().times2(-60000) }
+    }
+    if far && (second || n < 2 || Raw.fromint(n.to_i64()) < r) { let (p, q) = big_bessel_far(x, second); a = p; b = q } else {
+        // from far above n downwards, where every step makes the numbers larger, and what was wrong at the start is lost
+        let top = if far { n + 60 + Raw.toint(30.0 * c_cbrt(Raw.fromint(n.to_i64()))).to_u64() } else { let k = Raw.toint(2.5 * r).to_u64(); (if n > k && !second { n } else { k }) + 44 }
+        let f = big_zero()
+        let g = big_one()
+        let sum = big_zero()
+        let y0 = big_zero()
+        let y1 = big_zero()
+        let mine = big_zero()
+        let k = top
+        // g is f_k, f is f_(k+1)
+        loop {
+            if k == n { mine = g }
+            if (k & 1) == 0 {
+                if k != 0 { sum = sum.plus(g.times2(1)) } else { sum = sum.plus(g) }
+                if second && k != 0 { y0 = y0.plus(g.through(k / 2).signed(g.neg != ((k & 2) != 0))) }
+            } else if second && k > 1 { let j = k / 2; y1 = y1.plus(g.by(k).through(j * (j + 1)).signed(g.neg != ((j & 1) != 0))) }
+            if k == 0 { break }
+            let h = g.times(twice).by(k).less(f)
+            f = g
+            g = h
+            k -= 1
+        }
+        if !second {
+            if !far { return mine.over(sum) }
+            let (p, q) = big_bessel_far(x, false)
+            return if p.smaller(q) { mine.times(q).over(f) } else { mine.times(p).over(g) }
+        }
+        // Neumann's series: Y0 = 2/pi ((ln(x/2) + C) J0 - 2 sum (-1)^k J_2k / k), and from Y1 = -Y0'
+        // Y1 = 2/pi ((ln(x/2) + C - 1) J1 - J0 / x - sum (-1)^k (2k + 1) / (k (k + 1)) J_(2k + 1))
+        let one = sum.inverse()
+        let l = big_ln(x.times2(-1)).plus(big_const(Q_EULER))
+        let front = big_const(Q_PER_PI).times2(1)
+        a = l.times(g).less(y0.times2(1)).times(one).times(front)
+        b = l.less(big_one()).times(f).less(y1).less(g.times(twice).times2(-1)).times(one).times(front)
+    }
+    if n == 0 { return a }
+    let k: u64 = 1
+    while k < n && b.e < 40000 { let c = b.times(twice).by(k).less(a); a = b; b = c; k += 1 }
+    b
+}

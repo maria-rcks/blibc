@@ -7,6 +7,8 @@ namespace libc;
 
 /// A long double: the 64 bits of its fraction, then its sign and exponent. `Wide.add` and the others are in src/longdouble.blood.
 @repr(C) @derive(Copy) pub struct Wide { m: u64, e: u64 }
+/// A _Float128, which is passed and returned as one in functions named quad_*.
+@repr(C) @derive(Copy) pub struct Quad { lo: u64, hi: u64 }
 /// Complex numbers as C returns them.
 @repr(C) @derive(Copy) pub struct Pair { re: f64, im: f64 }
 @repr(C) @derive(Copy) pub struct Pairf { re: f32, im: f32 }
@@ -251,6 +253,15 @@ extern service Raw {
     fn at_u64(mut b: [u64]) -> u64 = "blp_addr"
     fn fused() -> u32 = "blp_fused"
     fn hide(x: f64) -> f64 = "blp_hide"
+    fn q_odd() -> u64 = "blp_q_odd"
+    fn q_exp() -> u64 = "blp_q_exp"
+    fn q_sin() -> u64 = "blp_q_sin"
+    fn q_cos() -> u64 = "blp_q_cos"
+    fn q_pow() -> u64 = "blp_q_pow"
+    fn q_ln() -> u64 = "blp_q_ln"
+    fn q_atan() -> u64 = "blp_q_atan"
+    fn q_const() -> u64 = "blp_q_const"
+    fn q_turn() -> u64 = "blp_q_turn"
     fn w_hide(move x: Wide) -> Wide = "blp_w_hide"
     fn used(x: f64) = "blp_use"
     fn mxcsr() -> u32 = "blp_mxcsr"

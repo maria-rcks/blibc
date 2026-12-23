@@ -9,3 +9,6 @@ errno significand[fl]?	inf, 0 and NaN have no error number that means anything
 (value|errno|flags) (powl|powrl|pownl)	(-infinity) to the power -2^63: glibc says infinity, it is 0
 value (compoundnl|tanhl|asinhl|tgammal|pownl|coshl|powl|powrl|lgammal|lgammal_r|sinhl|asinpil|erfcl|exp10m1l)	glibc is up to 4 units off here; ours were checked with MPFR
 (errno|flags) (sinhl|coshl|expm1l|exp2m1l|exp10m1l|cosl|compoundnl|pownl|rootnl|tgammal|expl|exp10l|exp2l|acosl|log2l|log10l|lgammal|lgammal_r)	results at the edge of the range, in the directed modes, and flags beside `invalid`
+value (j0|j1|y0|y1)l	glibc is off by some units in the last place. Ours are the nearest numbers, which check/quads.sh judges: j0l is jnl of 0. And y0l(-0) is a pole like y0(-0), where glibc's has no answer for long double only
+flags (y0|y1)l	glibc doesn't raise the flag of a division by zero at 0, for long double only
+errno y1l	glibc doesn't tell of an answer too large when it is rounded to the largest number

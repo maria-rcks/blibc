@@ -8,7 +8,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
 - `x` is published as a weak alias of `blc_x`, and so is each `new old` line of ALIASES, a list of files with
   commas. A line `@types x ...` there adds xf32, xf64, xf32x and xf64x for those of xf, x and xl that exist. Weak, so a
   program's own `x` wins and the library's inside calls still reach ours.
-- Functions named wide_* have long doubles where Blood has a `Wide`.
+- Functions named wide_* have long doubles where Blood has a `Wide`, and those named quad_* a _Float128 for a `Quad`.
 - Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
 - Functions named *_v3 may use AVX2, and *_v4 AVX-512 too. Everything else runs on any x86-64.
 - No function may be turned into a call to the C library, since this is it.
@@ -33,8 +33,9 @@ HOT = set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr 
 def structs(name, ret, params, call, by_ref, names, file):
     """The C side of a function that takes or returns small structs. In functions named `wide_*`, a pair
     of integers is a long double, which C passes on the stack and returns in the x87's register."""
-    wide = '$' in call[2] and call[2].split('$')[1].split('.')[-1].startswith('wide_')
-    pair, long = '{ i64, i64 }', 'x86_fp80'
+    inner = call[2].split('$')[1].split('.')[-1] if '$' in call[2] else ''
+    wide = inner.startswith(('wide_', 'quad_'))
+    pair, long, of = '{ i64, i64 }', *(('fp128', 'quad') if inner.startswith('quad_') else ('x86_fp80', 'wide'))
     body, outer, given = [], [], {}
     for p in re.split(r', (?![^{(<]*[})>])', params) if params else []:
         if 'sret(' in p:
@@ -45,7 +46,7 @@ def structs(name, ret, params, call, by_ref, names, file):
             # Blood has no registers left for it and passes a pointer. A long double is on the stack anyway
             kind, given[arg] = pair, f'%m{n}'
         if kind == pair and wide:
-            body += [f'  %v{n} = call {pair} @blp_wide_from_c({long} {arg})', f'  %m{n} = alloca {pair}, align 8', f'  store {pair} %v{n}, ptr %m{n}, align 8']
+            body += [f'  %v{n} = call {pair} @blp_{of}_from_c({long} {arg})', f'  %m{n} = alloca {pair}, align 8', f'  store {pair} %v{n}, ptr %m{n}, align 8']
             kind = long
         elif kind[0] in '{<':
             body += [f'  %m{n} = alloca {kind}, align 8', f'  store {kind} {arg}, ptr %m{n}, align 8']
@@ -63,11 +64,11 @@ def structs(name, ret, params, call, by_ref, names, file):
         if two:
             out = f'{{ {long}, {long} }}'
             body += [f'  %q = getelementptr {pair}, ptr %back, i64 1', f'  %l0 = load {pair}, ptr %back, align 8', f'  %l1 = load {pair}, ptr %q, align 8']
-            body += [f'  %w{k} = call {long} @blp_wide_to_c({pair} %l{k})' for k in (0, 1)]
+            body += [f'  %w{k} = call {long} @blp_{of}_to_c({pair} %l{k})' for k in (0, 1)]
             body += [f'  %o = insertvalue {out} undef, {long} %w0, 0', f'  %r = insertvalue {out} %o, {long} %w1, 1']
         elif ret == pair and wide:
             out = long
-            body += [f'  %l = load {pair}, ptr %back, align 8', f'  %r = call {long} @blp_wide_to_c({pair} %l)']
+            body += [f'  %l = load {pair}, ptr %back, align 8', f'  %r = call {long} @blp_{of}_to_c({pair} %l)']
         else:
             body += [f'  %r = load {ret}, ptr %back, align 8']
     else:
@@ -75,8 +76,8 @@ def structs(name, ret, params, call, by_ref, names, file):
     plain_out = re.sub(r'\b(noundef|signext|zeroext) ', '', out)
     names[name] = (plain_out, ', '.join(k for k, _ in outer), file)
     head = [f'define hidden {out} @blc_{name}({", ".join(f"{k} {a}" for k, a in outer)}) #0 {{']
-    if wide and not any('@blp_wide_from_c' in l and l.startswith('declare') for l in file):
-        file += [f'declare {pair} @blp_wide_from_c({long})', f'declare {long} @blp_wide_to_c({pair})']
+    if wide and not any(f'@blp_{of}_from_c' in l and l.startswith('declare') for l in file):
+        file += [f'declare {pair} @blp_{of}_from_c({long})', f'declare {long} @blp_{of}_to_c({pair})']
     return head + body + ['  ret void' if out == 'void' else f'  ret {out} %r', '}']
 
 

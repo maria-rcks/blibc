@@ -4,7 +4,7 @@ never true. The build drops this function again. usage: roots.py FILE..."""
 import re, sys
 
 zero = {'i32': '0', 'i64': '0', 'u64': '0', 'u32': '0', 'u8': '0', 'f64': '0.0', 'f32': '0.0', 'u16': '0', 'bool': 'false',
-        'Wide': 'Wide { m: 0, e: 0 }', 'Pairf': 'Pairf { re: 0.0, im: 0.0 }'}
+        'Wide': 'Wide { m: 0, e: 0 }', 'Quad': 'Quad { lo: 0, hi: 0 }', 'Pairf': 'Pairf { re: 0.0, im: 0.0 }'}
 calls = []
 for f in sys.argv[1:]:
     for m in re.finditer(r'@export\("blc_\w+"\)[^{]*?pub fn (\w+)\(([^)]*)\)( -> \w+)?', open(f).read()):
