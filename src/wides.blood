@@ -681,7 +681,20 @@ fn wide_lgamma_signed(x: Wide) -> (Wide, bool) needs { Raw } {
         let (h, l) = wide_pair_lgamma(x)
         return (h.add(l), false)
     }
-    if wide_trunc(x).eq(x) { return (wide_pole(false), false) }
+    let whole = wide_trunc(a)
+    if whole.eq(a) { return (wide_pole(false), false) }
+    if wide_pow2(1).lt(a) && a.lt(wide(20.0)) {
+        // near a zero of the function two logarithms would cancel: there it is a series around the zero
+        let n = whole.to().to_i64()
+        let t = Raw.f_lgamma_zeros() + (((n - 2) * 2 + (if wide(0.5).lt(a.sub(whole)) { 1 } else { 0 })) * 416).to_u64()
+        let y = x.sub(wide_row(t)).sub(wide_row(t + 16))
+        if y.size().lt(wide_row(t + 32)) {
+            let r = wide_row(t + 400)
+            let i: u64 = 384
+            while i > 64 { r = r.mul(y).add(wide_row(t + i)); i -= 16 }
+            return (wide_row(t + 48).mul(y).add(y.mul(wide_row(t + 64).add(y.mul(r)))), (n & 1) == 0)
+        }
+    }
     let (s, sl) = wide_pair_sinpi(a)
     let (d, dl) = wide_pair_mul(s, sl, a, wide_zero())
     let (q, ql) = if d.is_neg() { wide_pair_div(W_PI, W_PI_LOW, d.neg(), dl.neg()) } else { wide_pair_div(W_PI, W_PI_LOW, d, dl) }

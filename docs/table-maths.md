@@ -11,11 +11,11 @@ llvm 1:23.1.8-1
 
 | | rows | won | level | lost | lost by more than 2x |
 |---|--:|--:|--:|--:|--:|
-| `float` | 77 | 6 | 40 | 31 | 0 |
-| `double` | 77 | 8 | 36 | 33 | 3 |
-| `long double` | 73 | 9 | 4 | 60 | 38 |
+| float | 77 | 6 | 40 | 31 | 0 |
+| double | 77 | 8 | 36 | 33 | 3 |
+| long double | 73 | 9 | 4 | 60 | 38 |
 
-The `long double` functions work with twice the digits, and pay for it with time. Most are wrong by less than 0.9 units in the last place, where glibc reaches 1.4 to 5.1. `erfcl` reaches 2.0 (glibc 2.3), and `lgammal` 20 near its zeros (glibc 3.1).
+The `long double` functions work with twice the digits, and pay for it with time. Most are wrong by less than 0.9 units in the last place, where glibc reaches 1.4 to 5.1. `erfcl` reaches 2.0 (glibc 2.3), and `lgammal` 1.5 (glibc 4.1).
 
 ## numbers, maths: 23 won, 81 level, 123 lost, 4 not measured with ours
 

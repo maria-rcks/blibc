@@ -72,7 +72,7 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 
 From here on `bench/table.py --lost` decides the order: it shows how often real programs call each lost row, and puts first what costs them most. A row that nobody was seen to call comes last.
 22. **Functions of a `float` in short `double` arithmetic, and conversions that don't wait.** Thirty of them were a `double` function, rounded. They now have polynomials of their own (`build/floatdata.py`), and nearly every answer is still the nearest `float`. ns: `tanhf` 14 → 2.4 (glibc 2.5), `erff` 13.6 → 2.5 (2.4), `acoshf` 16.3 → 3.7 (2.9), `tgammaf` 51 → 16 (20 in the same run). `tan` 21.6 → 9.9 (6.7), wrong by 0.500 units at most, by a table in place of two branches on where in a turn the argument lies.
-    - `cvtss2sd` keeps the upper half of its register, so a call waited for the one before it. LLVM breaks such chains inside a function, but not where one begins. With the register cleared first: `atanf` 9 → 4.8, `atanhf` 6.5 → 3.7.
+    - `cvtss2sd` keeps the upper half of its register, so a call waited for the one before it. LLVM breaks such chains inside a function, but not where one begins. With the register cleared first, in the same program: `atanf` 14.1 → 5.8, `acoshf` 10.4 → 4.6, `expf` 4.0 → 2.4. Only builds without AVX have this: `docs/float-conversions.md` has the smallest case.
     - A sign, or which of two sizes is larger, can't be guessed. Both are bits now and not branches.
 
 ## The table after step 11

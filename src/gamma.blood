@@ -155,6 +155,17 @@ priv const ERX: f64 = 0.8450629115104675
 /// (a + b) * 2^k for a quotient that may be far from 1.
 @inline(always) @overflow(wrap) fn scaled_up(a: f64, b: f64, k: i64) -> f64 needs { Raw } { (a + b) * real((((k / 2) + 1023).to_u64()) << 52) * real((((k - k / 2) + 1023).to_u64()) << 52) }
 
+/// y c + y^2 Q(y), with c in two parts: both are 0 at y = 0, so that the answer keeps all its digits there.
+@inline(always) @overflow(wrap) fn lgamma_about(y: f64, t: u64, n: u64) -> f64 needs { Raw } {
+    let z = y * y
+    // even and odd powers apart
+    let i = n
+    let p = row(t, i)
+    let q = row(t, i + 1)
+    while i > 2 { i -= 2; p = row(t, i) + z * p; q = row(t, i + 1) + z * q }
+    let (h, l) = two_mul(y, row(t, 0))
+    h + (l + y * row(t, 1) + z * (p + y * q))
+}
 /// log|gamma(x)| for x from 0.7316 to 3, but for 1 and 2 themselves: msun's approximations about 1 and 2.
 @inline(always) fn lgamma_near(x: f64) -> f64 needs { Raw } {
     let r: f64 = 0.0
@@ -207,6 +218,8 @@ fn lgamma_signed(x: f64) -> (f64, bool) needs { Raw } {
     if size_bits(x) < 0x3b90000000000000 { if x == 0.0 { return (pole(false), neg) }; let (h, l) = pair_log(a, 0.0); return (0.0 - (h + l), neg) }
     if !neg {
         if x == 1.0 || x == 2.0 { return (0.0, false) }
+        if x > 0.75 && x < 1.25 { return (lgamma_about(x - 1.0, Raw.f_lgamma_1(), 18), false) }
+        if x > 1.75 && x < 2.25 { return (lgamma_about(x - 2.0, Raw.f_lgamma_2(), 14), false) }
         if x < 2.125 && x > 0.7316 { return (lgamma_near(x), false) }
         if x >= 1e17 {
             let (h, l) = pair_log(x, 0.0)

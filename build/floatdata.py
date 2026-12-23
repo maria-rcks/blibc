@@ -4,7 +4,7 @@ Needs mpmath. Each polynomial is the best one for its interval and weight, by Re
 double; standard error gets the largest error of each, in bits."""
 import struct, sys
 from concurrent.futures import ProcessPoolExecutor
-from mpmath import mp, mpf, matrix, lu_solve, log, exp, asin, atan, sqrt, erf, erfc, gamma, loggamma, sin, cos, tan, pi, cosh, sinh
+from mpmath import findroot, psi, factorial, mp, mpf, matrix, lu_solve, log, exp, asin, atan, sqrt, erf, erfc, gamma, loggamma, sin, cos, tan, pi, cosh, sinh
 
 mp.prec = 160
 def remez(f, powers, a, b, weight=lambda x: 1, rounds=12):
@@ -95,6 +95,35 @@ for i in range(8):
     rows += c; worst = max(worst, bad)
 table('gamma', rows)
 print(f'gamma: 2^{bits(worst):.1f}', file=sys.stderr)
+# --- log gamma(1 + y) and (2 + y) for the double function: y c + y^2 Q(y) for |y| <= 1/4, with c = 1 - gamma less 1, in two parts
+for at, name, n in ((1, 'lgamma_1', 18), (2, 'lgamma_2', 14)):
+    c = psi(0, at)
+    q, bad = remez(lambda y: psi(1, at) / 2 if abs(y) < mpf(2) ** -40 else (loggamma(at + y) - c * y) / y ** 2, range(n), -0.25, 0.25, lambda y: 1)
+    table(name, [float(c), float(c - mpf(float(c)))] + q)
+    print(f'{name}: 2^{bits(bad):.1f}', file=sys.stderr)
+# --- the zeros of log |gamma| between -20 and -2, two in each unit, for long double. A row: the zero in two parts, how far its series
+# reaches, and the series: the first coefficient in two parts, then up to the twenty-second. Below -20 they are nearer to a whole number than any long double
+def wide(v):
+    v = mpf(v)
+    if v == 0: return [0, 0]
+    m, e = mp.frexp(abs(v)); m = int(mp.nint(m * 2 ** 64))
+    if m == 1 << 64: m, e = m >> 1, e + 1
+    return [m - (1 << 64) if m >> 63 else m, e + 16382 + (0x8000 if v < 0 else 0)]
+def two(v):
+    m, e = mp.frexp(mpf(v)); h = mp.ldexp(mp.nint(m * 2 ** 64), int(e) - 64)
+    return wide(h) + wide(mpf(v) - h)
+mp.prec = 260
+rows = []
+for n in range(2, 20):
+    f = lambda x: log(abs(gamma(x)))
+    for lo, hi in ((-n - mpf(1) / 2, -n - 1 / factorial(n) / 8), (-n - 1 + 1 / factorial(n + 1) / 8, -n - mpf(1) / 2)):
+        z = findroot(f, (lo, hi), solver='anderson', tol=mpf(10) ** -110, maxsteps=400)
+        near = min(abs(z + n), abs(z + n + 1))
+        # derivatives by the reflection of polygamma's argument, which mpmath does itself
+        c = [mp.re(psi(k - 1, z)) / factorial(k) for k in range(1, 23)]
+        rows += two(z) + wide(near / 8) + two(c[0]) + [w for v in c[1:] for w in wide(v)]
+tables['lgamma_zeros'] = rows
+print(f'lgamma_zeros: {len(rows) // 52} rows', file=sys.stderr)
 print('; Written by build/floatdata.py: polynomials and tables for functions of a float. Don\'t edit.\ntarget datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"\ntarget triple = "x86_64-unknown-linux-gnu"')
 for n, v in tables.items():
     print(f'@blf_{n} = internal constant [{len(v)} x i64] [' + ', '.join(f'i64 {x}' for x in v) + '], align 64')
