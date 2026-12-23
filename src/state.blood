@@ -59,6 +59,10 @@ pub const G_LOADS: u64 = 5224      // how many modules were ever added
 pub const G_DOMAIN: u64 = 5232     // textdomain's name, or 0
 pub const G_START_LOADED: u64 = 5240 // the loader's functions that src/start.blood calls, or 0 in a static program
 pub const G_PLACE_IMAGES: u64 = 5248
+pub const G_LOADER_OWNER: u64 = 5256
+pub const G_LOADER_CATCH: u64 = 5264 // where a failing dlopen goes back to, or 0
+pub const G_TLS_USED: u64 = 5272     // of the fixed room for thread-local variables
+pub const G_THREAD_LEAVES: u64 = 5280 // the loader's function for a thread that ends, or 0
 pub const G_NAMES: u64 = 7168      // ttyname, ptsname and other names, to 7680
 pub const G_LOCALES: u64 = 7680    // the name of each of 13 categories
 pub const G_UTF8: u64 = 7784       // u32: text is UTF-8
@@ -101,6 +105,7 @@ pub const T_BIG: u64 = 0x450       // malloc: big blocks kept, for each of 24 si
 pub const T_BIG_BYTES: u64 = 0x510
 pub const T_LOCALE: u64 = 0x518    // this thread's own locale, or 0
 pub const T_H_ERRNO: u64 = 0x520   // u32
+pub const T_DLERROR: u64 = 0x528   // dlerror's next text, and its last
 // malloc: free blocks at hand, for each of the 36 sizes a stack of addresses. Its first word is 0 and says that
 // it is empty. T_TOP and T_LIMIT are where its last entry is and may be, counted from T_STACKS (u16 each)
 pub const T_TOP: u64 = 0x540

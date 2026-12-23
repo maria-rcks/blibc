@@ -110,3 +110,11 @@ __blibc_late:
 	call __blibc_loader_late
 	hlt
 	.size __blibc_late, .-__blibc_late
+
+# backtrace of the shared library. A static program gets crt/backtrace.ll instead
+	.globl backtrace
+	.type backtrace,@function
+backtrace:
+	endbr64
+	jmp backtrace_late
+	.size backtrace, .-backtrace

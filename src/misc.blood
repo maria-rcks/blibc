@@ -429,30 +429,3 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
         i += 1
     }
 }
-/// Which file and name an address belongs to: never known in a program without a loader, and 0 says so.
-@export("blc_dladdr") pub fn c_dladdr(at: u64, info: u64) -> i32 needs { Raw } { 0 }
-/// Where the tables for unwinding are, for libgcc: `struct dl_find_object` of <dlfcn.h>. A program
-/// without a loader is one object.
-@export("blc__dl_find_object") @overflow(wrap) pub fn c_dl_find_object(at: u64, out: u64) -> i32 needs { Raw } {
-    let ph = c_getauxval(3)
-    let n = c_getauxval(5)
-    let bias: u64 = 0
-    let low: u64 = std.u64.MAX
-    let high: u64 = 0
-    let table: u64 = 0
-    for i in 0..n {
-        let p = ph + i * 56
-        let kind = Raw.ld32(p)
-        let v = Raw.ld64(p + 16)
-        let b = moved_by(ph, p)
-        if b != 0 { bias = b }
-        if kind == 1 { if v < low { low = v }; if v + Raw.ld64(p + 40) > high { high = v + Raw.ld64(p + 40) } }
-        if kind == 0x6474e550 { table = v }
-    }
-    if table == 0 || at < low + bias || at >= high + bias { return -1 }
-    let _ = fill(out, 0, 96)
-    Raw.st64(out + 8, low + bias)
-    Raw.st64(out + 16, high + bias)
-    Raw.st64(out + 32, table + bias)
-    0
-}

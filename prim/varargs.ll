@@ -315,3 +315,27 @@ define weak void @error_at_line(i32 %c, i32 %n, i64 %file, i32 %line, i64 %f, ..
   call void @blc_verror_all(i32 %c, i32 %n, i64 %file, i32 %line, i64 %f, i64 %v)
   ret void
 }
+declare i32 @blc_obstack_vprintf(i64, i64, i64)
+define weak i32 @obstack_printf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_obstack_vprintf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__obstack_printf_chk(i64 %a0, i32 %how, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_obstack_vprintf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+; the allocator keeps no such counts: mallinfo answers zeros, which is what it says for a heap nobody has used
+define weak void @mallinfo2(ptr sret([10 x i64]) %o) nounwind {
+  store [10 x i64] zeroinitializer, ptr %o, align 8
+  ret void
+}
+define weak void @mallinfo(ptr sret([10 x i32]) %o) nounwind {
+  store [10 x i32] zeroinitializer, ptr %o, align 4
+  ret void
+}

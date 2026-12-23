@@ -18,6 +18,7 @@ priv const R_EXTENDED: u32 = 1
 priv const R_ICASE: u32 = 2
 priv const R_NEWLINE: u32 = 4
 priv const R_NOSUB: u32 = 8
+priv const R_LINES: u32 = 16     // ^ and $ hold at the ends of lines, whatever . does
 
 // the program: 16 bytes for each step, what it does, x and y
 priv const OP_CHAR: u32 = 1        // the character x
@@ -469,7 +470,7 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
             if v >= 0x40000000 { Raw.st8(bp, v.to_u8()) } else if v < 0x80 || !utf8() { Raw.st8(bp, v.to_u8()) } else { let _ = put_utf8(bp, v) }
             Raw.st32(h + H_FIRST, Raw.ld8(bp).to_u32() + 1)
         }
-        if Raw.ld32(e) == OP_BOL && (flags & R_NEWLINE) == 0 { Raw.st32(h + H_BOL, 1) }
+        if Raw.ld32(e) == OP_BOL && (flags & (R_NEWLINE | R_LINES)) == 0 { Raw.st32(h + H_BOL, 1) }
         Raw.st64(r, h)
         Raw.st64(r + 8, size)
         Raw.st64(r + 24, flags.to_u64())
@@ -514,8 +515,8 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
 /// Whether an anchor or edge holds between the characters at `p`.
 @overflow(wrap) fn holds(t: Subject, e: u64, p: u64) -> bool needs { Raw } {
     let op = Raw.ld32(e)
-    if op == OP_BOL { return (p == t.s && (t.eflags & 1) == 0) || (p > t.s && (t.flags & R_NEWLINE) != 0 && Raw.ld8(p - 1) == 10) }
-    if op == OP_EOL { return (p == t.end && (t.eflags & 2) == 0) || (p < t.end && (t.flags & R_NEWLINE) != 0 && Raw.ld8(p) == 10) }
+    if op == OP_BOL { return (p == t.s && (t.eflags & 1) == 0) || (p > t.s && (t.flags & (R_NEWLINE | R_LINES)) != 0 && Raw.ld8(p - 1) == 10) }
+    if op == OP_EOL { return (p == t.end && (t.eflags & 2) == 0) || (p < t.end && (t.flags & (R_NEWLINE | R_LINES)) != 0 && Raw.ld8(p) == 10) }
     let x = Raw.ld32(e + 4)
     if x == 4 { return p == t.s }
     if x == 5 { return p == t.end }
@@ -609,8 +610,8 @@ priv const AT_END_NOT: u32 = 0xfffffffe
 @overflow(wrap) fn kind_of(v: u32) -> u32 needs { Raw } { if v == 10 { 2 } else if word_char(v) { 3 } else { 4 } }
 @overflow(wrap) fn holds_between(e: u64, flags: u32, prev: u32, v: u32) -> bool needs { Raw } {
     let op = Raw.ld32(e)
-    if op == OP_BOL { return prev == 1 || (prev == 2 && (flags & R_NEWLINE) != 0) }
-    if op == OP_EOL { return v == AT_END || (v == 10 && (flags & R_NEWLINE) != 0) }
+    if op == OP_BOL { return prev == 1 || (prev == 2 && (flags & (R_NEWLINE | R_LINES)) != 0) }
+    if op == OP_EOL { return v == AT_END || (v == 10 && (flags & (R_NEWLINE | R_LINES)) != 0) }
     let x = Raw.ld32(e + 4)
     if x == 4 { return prev <= 1 }
     if x == 5 { return v >= AT_END_NOT }
@@ -973,15 +974,17 @@ struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64
     answer
 }
 
+priv const REG_WORDS: str = "Success\0No match\0Invalid regular expression\0Invalid collation character\0Invalid character class name\0Trailing backslash\0Invalid back reference\0Unmatched [, [^, [:, [., or [=\0Unmatched ( or \\(\0Unmatched \\{\0Invalid content of \\{\\}\0Invalid range end\0Memory exhausted\0Invalid preceding regular expression\0Premature end of regular expression\0Regular expression too big\0Unmatched ) or \\)\0"
 @export("blc_regcomp") pub fn c_regcomp(r: u64, p: u64, flags: u32) -> i32 needs { Raw } { let _ = fill(r, 0, 64); compile(r, p, length(p), flags & 15) }
 @export("blc_regexec") @overflow(wrap) pub fn c_regexec(r: u64, s: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
     // REG_STARTEND: the text is a part of `s`, and `out` says which
     if (eflags & 4) != 0 { return execute(r, s, s + Raw.ld32(out).to_u64(), s + Raw.ld32(out + 4).to_u64(), count, out, eflags) }
     execute(r, s, s, s + length(s), count, out, eflags)
 }
-@export("blc_regfree") pub fn c_regfree(r: u64) needs { Raw } { if Raw.ld64(r) != 0 { c_free(Raw.ld64(Raw.ld64(r) + H_TABLE)) }; Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0) }
+/// The two tables are only there if a program of GNU's interface made them.
+@export("blc_regfree") @overflow(wrap) pub fn c_regfree(r: u64) needs { Raw } { if Raw.ld64(r) != 0 { c_free(Raw.ld64(Raw.ld64(r) + H_TABLE)) }; Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0); Raw.pub_free(Raw.ld64(r + 32)); Raw.st64(r + 32, 0); Raw.pub_free(Raw.ld64(r + 40)); Raw.st64(r + 40, 0) }
 @export("blc_regerror") @overflow(wrap) pub fn c_regerror(e: i32, r: u64, p: u64, n: u64) -> u64 needs { Raw } {
-    let t = nth("Success\0No match\0Invalid regular expression\0Invalid collation character\0Invalid character class name\0Trailing backslash\0Invalid back reference\0Unmatched [, [^, [:, [., or [=\0Unmatched ( or \\(\0Unmatched \\{\0Invalid content of \\{\\}\0Invalid range end\0Memory exhausted\0Invalid preceding regular expression\0Premature end of regular expression\0Regular expression too big\0Unmatched ) or \\)\0", e, 17)
+    let t = nth(REG_WORDS, e, 17)
     if t == 0 { t = Raw.at("Success\0") }
     if n != 0 { let _ = c_strlcpy(p, t, n) }
     length(t) + 1

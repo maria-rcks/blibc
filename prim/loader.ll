@@ -24,3 +24,14 @@ declare void @blc_start_loaded(i64, i64, i64, i64)
 define i64 @blp_start_loaded_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_start_loaded to i64) }
 declare void @blc_place_images(i64)
 define i64 @blp_place_images_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_place_images to i64) }
+; src/lists.blood: an open file and the last answer for each of four lists, and for a password
+@blc_lists = internal global [10240 x i8] zeroinitializer, align 64
+define i64 @blp_lists() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_lists to i64) }
+declare void @blc_open_job(i64)
+define i64 @blp_open_job_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_open_job to i64) }
+declare void @blc_thread_leaves(i64)
+define i64 @blp_thread_leaves_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_thread_leaves to i64) }
+declare i32 @blc_backtrace_step(i64, i64)
+define i64 @blp_backtrace_step_at() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_backtrace_step to i64) }
+@re_syntax_options = weak global i64 0, align 8
+define i64 @blp_re_syntax() alwaysinline nounwind { ret i64 ptrtoint (ptr @re_syntax_options to i64) }

@@ -425,6 +425,14 @@ priv const HERE: u64 = 0xffffffffffffff9c
     if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("re\0"))) }
     if Raw.ld64(p) == 0 { 0 } else { look_static(users, Raw.ld64(p), 0, 0, true) }
 }
+/// The same into the program's own room.
+@overflow(wrap) fn people_step(users: bool, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    let p = Raw.records() + (if users { 152 } else { 280 })
+    if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("re\0"))) }
+    if Raw.ld64(p) == 0 { return ENOENT }
+    look_up(users, Raw.ld64(p), 0, 0, true, e, b, n, out)
+}
 @overflow(wrap) fn list_end(users: bool) needs { Raw } { let p = Raw.records() + (if users { 152 } else { 280 }); if Raw.ld64(p) != 0 { let _ = c_fclose(Raw.ld64(p)); Raw.st64(p, 0) } }
 @export("blc_getpwent") pub fn c_getpwent() -> u64 needs { Raw } { list_next(true) }
 @export("blc_setpwent") pub fn c_setpwent() needs { Raw } { list_end(true) }

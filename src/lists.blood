@@ -1,0 +1,184 @@
+/// The lists of the network in /etc: services, protocols, networks and hosts, one entry after the other and in the forms
+/// that threads can use. And the functions that take a locale: this library's locales differ only in their encoding.
+namespace libc;
+
+// One place for each list: the open file, then the last answer
+priv const L_SERVICES: u64 = 0
+priv const L_PROTOCOLS: u64 = 1
+priv const L_NETWORKS: u64 = 2
+priv const L_HOSTS: u64 = 3
+priv const L_ROOM: u64 = 2048
+@inline(always) @overflow(wrap) fn list_place(which: u64) -> u64 needs { Raw } { Raw.lists() + which * L_ROOM }
+@inline(always) fn list_file(which: u64) -> u64 needs { Raw } { match which { 0 => Raw.at("/etc/services\0"), 1 => Raw.at("/etc/protocols\0"), 2 => Raw.at("/etc/networks\0"), _ => Raw.at("/etc/hosts\0") } }
+
+/// Splits one line into the entry `e`, its text in `b` and its list of names behind it. The entries of <netdb.h> begin
+/// alike: name, other names. A service then has port and protocol, a protocol its number, a network kind and number, a
+/// host kind, length and a list of addresses. False if the line is none.
+@overflow(wrap) fn list_line(which: u64, e: u64, b: u64, n: u64) -> bool needs { Raw } {
+    let end = find_or_end(b, 0x23)
+    Raw.st8(end, 0)
+    let p = b
+    let first = mount_word(mut p)
+    let second = mount_word(mut p)
+    if Raw.ld8(first) == 0 || Raw.ld8(second) == 0 { return false }
+    let l = (b + n - 160) & 0xfffffffffffffff8
+    let k: u64 = 0
+    while k < 14 { let a = mount_word(mut p); if Raw.ld8(a) == 0 { break }; Raw.st64(l + k * 8, a); k += 1 }
+    Raw.st64(l + k * 8, 0)
+    Raw.st64(e + 8, l)
+    if which == L_HOSTS {
+        let at = l + 128
+        let kind: i32 = 2
+        if c_inet_pton(2, first, at) != 1 { return false }
+        Raw.st64(e, second)
+        Raw.st32(e + 16, 2)
+        Raw.st32(e + 20, 4)
+        Raw.st64(e + 24, at + 8)
+        Raw.st64(at + 8, at)
+        Raw.st64(at + 16, 0)
+        return true
+    }
+    Raw.st64(e, first)
+    if which == L_SERVICES {
+        let s = find_or_end(second, 0x2f)
+        if Raw.ld8(s) == 0 { return false }
+        Raw.st8(s, 0)
+        Raw.st32(e + 16, std.u16.swap_bytes((to_unsigned(second, 0, 10, false) & 0xffff).to_u16()).to_u32())
+        Raw.st64(e + 24, s + 1)
+    } else if which == L_PROTOCOLS { Raw.st32(e + 16, to_unsigned(second, 0, 10, false).to_u32()) } else {
+        let v: u32 = 0
+        let q = second
+        while Raw.ld8(q) != 0 { let stop: [u64; 1] = [0]; let t = Raw.at_u64(mut stop); v = (v << 8) | (to_unsigned(q, t, 10, false) & 255).to_u32(); let z = Raw.ld64(t); if z == q { return false }; q = if Raw.ld8(z) == 0x2e { z + 1 } else { z } }
+        Raw.st32(e + 16, 2)
+        Raw.st32(e + 20, v)
+    }
+    true
+}
+/// The next entry. 0, ENOENT at the end, ERANGE when the line has no room: then it comes again.
+@overflow(wrap) fn list_step(which: u64, e: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if n < 300 { return ERANGE }
+    let s = list_place(which)
+    if Raw.ld64(s) == 0 { Raw.st64(s, c_fopen(list_file(which), Raw.at("re\0"))) }
+    if Raw.ld64(s) == 0 { return ENOENT }
+    loop {
+        let at = c_ftello(Raw.ld64(s))
+        let k = text_line(Raw.ld64(s), b, n - 170)
+        if k == 0 { return ENOENT }
+        if k < 0 { let _ = c_fseeko(Raw.ld64(s), at, 0); return ERANGE }
+        if list_line(which, e, b, n) { return 0 }
+    }
+}
+@inline(always) @overflow(wrap) fn list_next_of(which: u64) -> u64 needs { Raw } { let s = list_place(which); if list_step(which, s + 16, s + 64, L_ROOM - 64) == 0 { s + 16 } else { 0 } }
+@overflow(wrap) fn list_close(which: u64) needs { Raw } { let s = list_place(which); if Raw.ld64(s) != 0 { let _ = c_fclose(Raw.ld64(s)); Raw.st64(s, 0) } }
+/// The entry with this name, or with this number when the name is 0, from a file of its own.
+@overflow(wrap) fn list_find(which: u64, name: u64, number: u32, proto: u64, e: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if n < 300 { return ERANGE }
+    let f = c_fopen(list_file(which), Raw.at("re\0"))
+    if f == 0 { return ENOENT }
+    let r = ENOENT
+    loop {
+        let k = text_line(f, b, n - 170)
+        if k <= 0 { if k < 0 { r = ERANGE }; break }
+        if !list_line(which, e, b, n) { continue }
+        if proto != 0 && c_strcmp(Raw.ld64(e + 24), proto) != 0 { continue }
+        let hit = if name == 0 { Raw.ld32(e + (if which == L_NETWORKS { 20 } else { 16 })) == number } else { c_strcmp(Raw.ld64(e), name) == 0 }
+        let a = Raw.ld64(e + 8)
+        while !hit && name != 0 && Raw.ld64(a) != 0 { hit = c_strcmp(Raw.ld64(a), name) == 0; a += 8 }
+        if hit { r = 0; break }
+    }
+    let _ = c_fclose(f)
+    r
+}
+/// The reentrant forms answer 0 with an empty result when there is no such entry.
+@inline(always) fn list_answer(r: i32, e: u64, out: u64) -> i32 needs { Raw } { Raw.st64(out, if r == 0 { e } else { 0 }); if r == ENOENT { 0 } else { r } }
+@export("blc_getservent") pub fn c_getservent() -> u64 needs { Raw } { list_next_of(L_SERVICES) }
+@export("blc_setservent") pub fn c_setservent(stay: i32) needs { Raw } { list_close(L_SERVICES) }
+@export("blc_endservent") pub fn c_endservent() needs { Raw } { list_close(L_SERVICES) }
+@export("blc_getservent_r") pub fn c_getservent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let r = list_step(L_SERVICES, e, b, n); Raw.st64(out, if r == 0 { e } else { 0 }); r }
+@export("blc_getprotoent") pub fn c_getprotoent() -> u64 needs { Raw } { list_next_of(L_PROTOCOLS) }
+@export("blc_setprotoent") pub fn c_setprotoent(stay: i32) needs { Raw } { list_close(L_PROTOCOLS) }
+@export("blc_endprotoent") pub fn c_endprotoent() needs { Raw } { list_close(L_PROTOCOLS) }
+@export("blc_getprotoent_r") pub fn c_getprotoent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let r = list_step(L_PROTOCOLS, e, b, n); Raw.st64(out, if r == 0 { e } else { 0 }); r }
+@export("blc_getnetent") pub fn c_getnetent() -> u64 needs { Raw } { list_next_of(L_NETWORKS) }
+@export("blc_setnetent") pub fn c_setnetent(stay: i32) needs { Raw } { list_close(L_NETWORKS) }
+@export("blc_endnetent") pub fn c_endnetent() needs { Raw } { list_close(L_NETWORKS) }
+@export("blc_getnetent_r") pub fn c_getnetent_r(e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_step(L_NETWORKS, e, b, n); Raw.st64(out, if r == 0 { e } else { 0 }); r }
+@export("blc_gethostent") pub fn c_gethostent() -> u64 needs { Raw } { list_next_of(L_HOSTS) }
+@export("blc_sethostent") pub fn c_sethostent(stay: i32) needs { Raw } { list_close(L_HOSTS) }
+@export("blc_endhostent") pub fn c_endhostent() needs { Raw } { list_close(L_HOSTS) }
+@export("blc_gethostent_r") pub fn c_gethostent_r(e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_step(L_HOSTS, e, b, n); Raw.st64(out, if r == 0 { e } else { 0 }); r }
+@export("blc_getservbyname_r") pub fn c_getservbyname_r(name: u64, proto: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_SERVICES, name, 0, proto, e, b, n), e, out) }
+@export("blc_getservbyport_r") pub fn c_getservbyport_r(port: i32, proto: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_SERVICES, 0, port.to_u32(), proto, e, b, n), e, out) }
+@export("blc_getprotobyname_r") pub fn c_getprotobyname_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_PROTOCOLS, name, 0, 0, e, b, n), e, out) }
+@export("blc_getprotobynumber_r") pub fn c_getprotobynumber_r(number: i32, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { list_answer(list_find(L_PROTOCOLS, 0, number.to_u32(), 0, e, b, n), e, out) }
+@export("blc_getnetbyname_r") pub fn c_getnetbyname_r(name: u64, e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_find(L_NETWORKS, name, 0, 0, e, b, n); if r != 0 { Raw.st32(h, 1) }; list_answer(r, e, out) }
+@export("blc_getnetbyaddr_r") pub fn c_getnetbyaddr_r(number: u32, kind: i32, e: u64, b: u64, n: u64, out: u64, h: u64) -> i32 needs { Raw } { let r = list_find(L_NETWORKS, 0, number, 0, e, b, n); if r != 0 { Raw.st32(h, 1) }; list_answer(r, e, out) }
+@export("blc_getpwent_r") pub fn c_getpwent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { people_step(true, e, b, n, out) }
+@export("blc_getgrent_r") pub fn c_getgrent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { people_step(false, e, b, n, out) }
+
+// --- passwords, which only root may read: struct spwd is name, word, and seven numbers, -1 where there is none
+
+@overflow(wrap) fn shadow_line(e: u64, line: u64) -> bool needs { Raw } {
+    let p = line
+    for i in 0..9 {
+        let s = p
+        let q = find_or_end(p, 0x3a)
+        let more = Raw.ld8(q) != 0
+        Raw.st8(q, 0)
+        if i < 2 { Raw.st64(e + i * 8, s) } else { Raw.st64(e + i * 8, if Raw.ld8(s) == 0 { std.u64.MAX } else { c_strtol(s, 0, 10).to_u64() }) }
+        if !more && i < 1 { return false }
+        p = if more { q + 1 } else { q }
+    }
+    Raw.ld8(Raw.ld64(e)) != 0
+}
+@export("blc_getspnam_r") @overflow(wrap) pub fn c_getspnam_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
+    Raw.st64(out, 0)
+    let f = c_fopen(Raw.at("/etc/shadow\0"), Raw.at("re\0"))
+    if f == 0 { return errno() }
+    let r: i32 = 0
+    loop { let k = text_line(f, b, n); if k <= 0 { if k < 0 { r = ERANGE }; break }; if shadow_line(e, b) && c_strcmp(Raw.ld64(e), name) == 0 { Raw.st64(out, e); break } }
+    let _ = c_fclose(f)
+    r
+}
+@export("blc_getspnam") @overflow(wrap) pub fn c_getspnam(name: u64) -> u64 needs { Raw } { let s = Raw.lists() + 4 * L_ROOM; let o: [u64; 1] = [0]; let p = Raw.at_u64(mut o); if c_getspnam_r(name, s, s + 72, L_ROOM - 72, p) != 0 { return 0 }; Raw.ld64(p) }
+
+// --- with a locale
+
+@export("blc_nl_langinfo_l") pub fn c_nl_langinfo_l(what: i32, l: u64) -> u64 needs { Raw } { c_nl_langinfo(what) }
+@export("blc_strerror_l") pub fn c_strerror_l(e: i32, l: u64) -> u64 needs { Raw } { c_strerror(e) }
+@export("blc_strcoll_l") pub fn c_strcoll_l(a: u64, b: u64, l: u64) -> i32 needs { Raw } { c_strcoll(a, b) }
+@export("blc_strxfrm_l") pub fn c_strxfrm_l(d: u64, s: u64, n: u64, l: u64) -> u64 needs { Raw } { c_strxfrm(d, s, n) }
+@export("blc_wcscoll_l") pub fn c_wcscoll_l(a: u64, b: u64, l: u64) -> i32 needs { Raw } { c_wcscoll(a, b) }
+@export("blc_wcsxfrm_l") pub fn c_wcsxfrm_l(d: u64, s: u64, n: u64, l: u64) -> u64 needs { Raw } { c_wcsxfrm(d, s, n) }
+@export("blc_strftime_l") pub fn c_strftime_l(p: u64, n: u64, form: u64, tm: u64, l: u64) -> u64 needs { Raw } { c_strftime(p, n, form, tm) }
+@export("blc_strtod_l") pub fn c_strtod_l(s: u64, end: u64, l: u64) -> f64 needs { Raw } { c_strtod(s, end) }
+@export("blc_strtof_l") pub fn c_strtof_l(s: u64, end: u64, l: u64) -> f32 needs { Raw } { c_strtof(s, end) }
+@export("blc_strtold_l") pub fn wide_strtold_l(s: u64, end: u64, l: u64) -> Wide needs { Raw } { let r: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut r); c_strtold_to(s, end, p); ld_wide(p) }
+@export("blc_wctype_l") pub fn c_wctype_l(name: u64, l: u64) -> u64 needs { Raw } { c_wctype(name) }
+@export("blc_iswctype_l") pub fn c_iswctype_l(c: u32, kind: u64, l: u64) -> i32 needs { Raw } { c_iswctype(c, kind) }
+@export("blc_towupper_l") pub fn c_towupper_l(c: u32, l: u64) -> u32 needs { Raw } { c_towupper(c) }
+@export("blc_towlower_l") pub fn c_towlower_l(c: u32, l: u64) -> u32 needs { Raw } { c_towlower(c) }
+/// A wide form of strftime: the format and the answer have the same letters outside the conversions.
+@export("blc_wcsftime") @overflow(wrap) pub fn c_wcsftime(p: u64, room: u64, form: u64, tm: u64) -> u64 needs { Raw } {
+    let k = c_wcstombs(0, form, 0)
+    if k < 0 || room == 0 { return 0 }
+    let f = c_malloc(k.to_u64() + 1)
+    let n = room * 4 + 1
+    let t = c_malloc(n)
+    if f == 0 || t == 0 { c_free(f); c_free(t); return 0 }
+    let _ = c_wcstombs(f, form, k.to_u64() + 1)
+    Raw.st8(t, 1)
+    let got = c_strftime(t, n, f, tm)
+    let r: i64 = if got == 0 { if Raw.ld8(t) == 0 { 0 } else { -1 } } else { c_mbstowcs(p, t, room) }
+    c_free(f)
+    c_free(t)
+    if r < 0 || r.to_u64() >= room { return 0 }
+    if r == 0 { Raw.st32(p, 0) }
+    r.to_u64()
+}
+@export("blc_wcsftime_l") pub fn c_wcsftime_l(p: u64, room: u64, form: u64, tm: u64, l: u64) -> u64 needs { Raw } { c_wcsftime(p, room, form, tm) }
+/// C11's 32-bit characters are this library's wide ones.
+@export("blc_mbrtoc32") @overflow(wrap) pub fn c_mbrtoc32(out: u64, s: u64, n: u64, state: u64) -> i64 needs { Raw } { if s == 0 { return c_mbrtowc(0, Raw.at("\0"), 1, if state == 0 { Raw.g() + G_MBSTATE + 16 } else { state }) }; c_mbrtowc(out, s, n, if state == 0 { Raw.g() + G_MBSTATE + 16 } else { state }) }
+/// The processors that are running.
+@export("blc_get_nprocs") pub fn c_get_nprocs() -> i32 needs { Raw } { c_sysconf(84).to_i32() }
+

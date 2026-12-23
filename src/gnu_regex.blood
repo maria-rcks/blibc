@@ -1,0 +1,137 @@
+/// GNU's older interface to regular expressions, by <regex.h>: grep, sed, find, diff and tac call it. It puts the matcher of
+/// src/regex.blood to work on a part of a text, forwards or backwards.
+///
+/// struct re_pattern_buffer: our program at 0, the flags at 24, a table of first bytes at 32, a table that translates
+/// letters at 40, the number of groups at 48, and bits at 56.
+namespace libc;
+
+priv const B_OWNED: u8 = 0x06     // two bits: who owns the room for the registers
+priv const B_NO_GROUPS: u8 = 0x10
+priv const B_NOT_START: u8 = 0x20
+priv const B_NOT_END: u8 = 0x40
+priv const B_LINES: u8 = 0x80     // ^ and $ hold at the ends of lines too
+
+@export("blc_re_set_syntax") pub fn c_re_set_syntax(syntax: u64) -> u64 needs { Raw } { let old = Raw.ld64(Raw.re_syntax()); Raw.st64(Raw.re_syntax(), syntax); old }
+@export("blc_re_compile_pattern") @overflow(wrap) pub fn c_re_compile_pattern(p: u64, n: u64, r: u64) -> u64 needs { Raw } {
+    let syntax = Raw.ld64(Raw.re_syntax())
+    let flags: u32 = 0
+    if (syntax & 0x2000) != 0 { flags = flags | R_EXTENDED }
+    if (syntax & 0x40) == 0 { flags = flags | R_NEWLINE }
+    if (syntax & 0x400000) != 0 { flags = flags | R_ICASE }
+    // a table that makes letters equal says the same
+    let t = Raw.ld64(r + 40)
+    if t != 0 && Raw.ld8(t + 0x41) == Raw.ld8(t + 0x61) { flags = flags | R_ICASE }
+    let text = p
+    let size = n
+    let own: u64 = 0
+    if (syntax & 0x800) != 0 && c_memchr(p, 10, n) != 0 {
+        // a new line stands between alternatives
+        own = c_malloc(n * 2 + 1)
+        if own == 0 { return Raw.at("Memory exhausted\0") }
+        let o: u64 = 0
+        for i in 0..n {
+            let c = Raw.ld8(p + i)
+            if c == 10 { if (flags & R_EXTENDED) == 0 { Raw.st8(own + o, 0x5c); o += 1 }; c = 0x7c }
+            Raw.st8(own + o, c)
+            o += 1
+        }
+        text = own
+        size = o
+    }
+    let e = compile(r, text, size, flags)
+    c_free(own)
+    let bits = Raw.ld8(r + 56) & 0x06
+    Raw.st8(r + 56, bits | B_LINES | (if (syntax & 0x2000000) != 0 { B_NO_GROUPS } else { 0 }))
+    if e == 0 { return 0 }
+    nth(REG_WORDS, e, 17)
+}
+/// Every first byte is worth a look: the matcher has a table of its own.
+@export("blc_re_compile_fastmap") @overflow(wrap) pub fn c_re_compile_fastmap(r: u64) -> i32 needs { Raw } { let m = Raw.ld64(r + 32); if m != 0 { let _ = fill(m, 1, 256) }; Raw.st8(r + 56, Raw.ld8(r + 56) | 8); 0 }
+@export("blc_re_set_registers") @overflow(wrap) pub fn c_re_set_registers(r: u64, regs: u64, n: u32, starts: u64, ends: u64) needs { Raw } {
+    let bits = Raw.ld8(r + 56) & 0xf9
+    Raw.st8(r + 56, if n != 0 { bits | 2 } else { bits })
+    Raw.st32(regs, n)
+    Raw.st64(regs + 8, if n != 0 { starts } else { 0 })
+    Raw.st64(regs + 16, if n != 0 { ends } else { 0 })
+}
+/// Room in the registers for n groups, by the rule in the pattern's bits. Answers how many fit.
+@overflow(wrap) fn registers(r: u64, regs: u64, n: u32) -> u32 needs { Raw } {
+    let bits = Raw.ld8(r + 56)
+    let own = (bits & B_OWNED) >> 1
+    if own == 2 { return Raw.ld32(regs) }
+    if own == 0 || Raw.ld32(regs) < n + 1 {
+        let size = (n + 1).to_u64() * 4
+        let a = Raw.pub_realloc(if own == 0 { 0 } else { Raw.ld64(regs + 8) }, size)
+        let b = Raw.pub_realloc(if own == 0 { 0 } else { Raw.ld64(regs + 16) }, size)
+        if a == 0 || b == 0 { return 0 }
+        Raw.st64(regs + 8, a)
+        Raw.st64(regs + 16, b)
+        Raw.st32(regs, n + 1)
+        Raw.st8(r + 56, (bits & 0xf9) | 2)
+    }
+    Raw.ld32(regs)
+}
+/// Looks for a match that starts from `start` on, at most `range` bytes further, or back when it is negative. Answers where it
+/// starts, or how long it is when it was to be `here`; -1 for none, -2 for an error.
+@overflow(wrap) fn gnu_search(r: u64, s: u64, n: i32, start: i32, range: i32, regs: u64, here: bool) -> i32 needs { Raw } {
+    let h = Raw.ld64(r)
+    if h == 0 || start < 0 || start > n { return -1 }
+    let bits = Raw.ld8(r + 56)
+    let flags = Raw.ld32(r + 24)
+    let now = if (bits & B_LINES) != 0 { flags | R_LINES } else { flags & ~R_LINES }
+    if now != flags {
+        // the matcher's table was made for the other rule
+        Raw.st32(r + 24, now)
+        c_free(Raw.ld64(h + H_TABLE))
+        Raw.st64(h + H_TABLE, 0)
+    }
+    if (now & R_LINES) != 0 { Raw.st32(h + H_BOL, 0) }
+    let groups = Raw.ld64(r + 48).to_u32()
+    let count = if regs == 0 || (bits & B_NO_GROUPS) != 0 { 1 } else { groups + 1 }
+    let few: [u64; 32] = [0; 32]
+    let m = if count <= 32 { Raw.at_u64(mut few) } else { c_malloc(count.to_u64() * 8) }
+    if m == 0 { return -2 }
+    let eflags = (if (bits & B_NOT_START) != 0 { 1u32 } else { 0 }) | (if (bits & B_NOT_END) != 0 { 2u32 } else { 0 })
+    let answer: i32 = -1
+    let at = start
+    let last = if range < 0 { if start + range < 0 { 0 } else { start + range } } else { start }
+    loop {
+        let e = execute(r, s, s + at.to_u64(), s + n.to_u64(), count.to_u64(), m, eflags)
+        if e > 1 { answer = -2; break }
+        let from = Raw.ld32(m).to_i32()
+        if e == 0 && (if here || range < 0 { from == at } else { from - start <= range }) { answer = from; break }
+        if at <= last { break }
+        at -= 1
+    }
+    if answer >= 0 {
+        let end = Raw.ld32(m + 4).to_i32()
+        if regs != 0 && (bits & B_NO_GROUPS) == 0 {
+            let k = registers(r, regs, count)
+            for i in 0..k {
+                let there = i < count
+                Raw.st32(Raw.ld64(regs + 8) + i.to_u64() * 4, if there { Raw.ld32(m + i.to_u64() * 8) } else { 0xffffffff })
+                Raw.st32(Raw.ld64(regs + 16) + i.to_u64() * 4, if there { Raw.ld32(m + i.to_u64() * 8 + 4) } else { 0xffffffff })
+            }
+        }
+        if here { answer = end - answer }
+    }
+    if count > 32 { c_free(m) }
+    answer
+}
+@export("blc_re_search") pub fn c_re_search(r: u64, s: u64, n: i32, start: i32, range: i32, regs: u64) -> i32 needs { Raw } { gnu_search(r, s, n, start, range, regs, false) }
+@export("blc_re_match") pub fn c_re_match(r: u64, s: u64, n: i32, start: i32, regs: u64) -> i32 needs { Raw } { gnu_search(r, s, n, start, 0, regs, true) }
+/// The text comes in two pieces, and counts only up to `stop`.
+@overflow(wrap) fn gnu_two(r: u64, a: u64, an: i32, b: u64, bn: i32, start: i32, range: i32, regs: u64, stop: i32, here: bool) -> i32 needs { Raw } {
+    if an < 0 || bn < 0 || stop < 0 { return -2 }
+    let n = if stop < an + bn { stop } else { an + bn }
+    if an == 0 || bn == 0 { return gnu_search(r, if an == 0 { b } else { a }, n, start, range, regs, here) }
+    let t = c_malloc((an + bn).to_u64())
+    if t == 0 { return -2 }
+    let _ = copy(t, a, an.to_u64())
+    let _ = copy(t + an.to_u64(), b, bn.to_u64())
+    let e = gnu_search(r, t, n, start, range, regs, here)
+    c_free(t)
+    e
+}
+@export("blc_re_search_2") pub fn c_re_search_2(r: u64, a: u64, an: i32, b: u64, bn: i32, start: i32, range: i32, regs: u64, stop: i32) -> i32 needs { Raw } { gnu_two(r, a, an, b, bn, start, range, regs, stop, false) }
+@export("blc_re_match_2") pub fn c_re_match_2(r: u64, a: u64, an: i32, b: u64, bn: i32, start: i32, regs: u64, stop: i32) -> i32 needs { Raw } { gnu_two(r, a, an, b, bn, start, 0, regs, stop, true) }

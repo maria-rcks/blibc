@@ -44,7 +44,7 @@ priv const MS_STARTED: u64 = 2
 priv const MS_PROGRAM: u64 = 4
 priv const MS_SELF: u64 = 8
 priv const MS_GLOBAL: u64 = 16
-priv const MS_SEEN: u64 = 32
+priv const MS_LATE: u64 = 32        // brought by dlopen
 
 // places in M_WANT
 priv const D_GOT: u64 = 3
@@ -175,6 +175,7 @@ priv const RESERVE: u64 = 1081344
 
 /// Says what is wrong, as glibc does, and ends.
 @inline(never) @overflow(wrap) fn cannot_start(a: u64, b: u64, c: u64, d: u64) needs { Raw } {
+    dl_catches(a, b, c, d)
     let room: [u8; 2048] = [0u8; 2048]
     let p = Raw.addr(mut room)
     let name = Raw.ld64(Raw.g_progfull())
@@ -357,6 +358,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     c_place_images(Raw.tp())
     Raw.st64(g + G_PLACE_IMAGES, Raw.place_images_at())
     Raw.st64(g + G_START_LOADED, Raw.start_loaded_at())
+    Raw.st64(g + G_THREAD_LEAVES, Raw.thread_leaves_at())
     run_words(program, D_PREINIT_ARRAY, D_PREINIT_ARRAYSZ)
     start_module(own)
     for i in 1..n { start_module(Raw.ld64(scope + i * 8)) }
@@ -535,7 +537,8 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             // where the program headers ended up
             if Raw.ld64(m + M_PHDR) == 0 && Raw.ld64(p + 8) <= ph && ph + n * 56 <= Raw.ld64(p + 8) + file { Raw.st64(m + M_PHDR, base + v + ph - Raw.ld64(p + 8)) }
         }
-        if Raw.ld32(p) == 2 || Raw.ld32(p) == 7 || Raw.ld32(p) == 0x6474e552 { if v < low || v + mem > high { return bad } }
+        // of thread-local variables only the first values are in memory
+        if Raw.ld32(p) == 2 || Raw.ld32(p) == 7 || Raw.ld32(p) == 0x6474e552 { if v < low || v + (if Raw.ld32(p) == 7 { file } else { mem }) > high { return bad } }
     }
     if Raw.ld64(m + M_PHDR) == 0 { return Raw.at("its program headers are not in memory\0") }
     Raw.st64(m + M_PHNUM, n)
@@ -967,6 +970,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     cannot_find(m, text_of(m, Raw.ld32(want(m, D_SYM) + s * 24).to_u64()), if v > 1 && v < Raw.ld64(m + M_VERSIONS_N) { Raw.ld64(Raw.ld64(m + M_VERSIONS) + v * 8) } else { 0 })
 }
 @inline(never) @overflow(wrap) fn cannot_find(m: u64, name: u64, version: u64) needs { Raw } {
+    dl_catches(Raw.ld64(m + M_NAME), Raw.at(": undefined symbol: \0"), name, 0)
     let room: [u8; 2048] = [0u8; 2048]
     let p = Raw.addr(mut room)
     let prog = Raw.ld64(Raw.g_progfull())
@@ -1011,6 +1015,9 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     if used > RESERVE - 2 * T_SIZE - 8192 { cannot_start(Raw.at("more than a megabyte of thread-local variables\0"), 0, 0, 0) }
     Raw.st64(g + G_TLS_COUNT, n)
+    // a reserve for libraries that come later and insist on a fixed place
+    Raw.st64(g + G_TLS_USED, used)
+    used = (used + 1664 + 63) & 0xffffffffffffffc0
     // for new threads: src/thread.blood takes this much room, and place_images fills it
     Raw.st64(g + G_TLS_MEMSZ, used)
     Raw.st64(g + G_TLS_ALIGN, most)
@@ -1031,7 +1038,11 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let i = Raw.ld64(p)
     if i == 0 || i > Raw.ld64(g + G_TLS_COUNT) { c_abort() }
     let m = Raw.ld64(Raw.ld64(g + G_TLS_TABLE) + (i - 1) * 8)
-    Raw.tp() - Raw.ld64(m + M_TLS_BELOW) + Raw.ld64(p + 8)
+    let below = Raw.ld64(m + M_TLS_BELOW)
+    if below != 0 { return Raw.tp() - below + Raw.ld64(p + 8) }
+    let list = Raw.ld64(Raw.tp() + 8)
+    if list != 0 && i <= Raw.ld64(list) && Raw.ld64(list + i * 8) != 0 { return Raw.ld64(list + i * 8) + Raw.ld64(p + 8) }
+    late_variables(i, m) + Raw.ld64(p + 8)
 }
 
 // --- constructors and destructors
@@ -1088,10 +1099,3 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     c_exit(Raw.call3(main, argc, argv, envp).to_i32())
 }
-
-// --- what programs call. In a static program there are no libraries to look in
-
-@export("blc_dlsym") pub fn c_dlsym(h: u64, name: u64) -> u64 needs { Raw } { 0 }
-@export("blc_dlopen") pub fn c_dlopen(name: u64, how: i32) -> u64 needs { Raw } { 0 }
-@export("blc_dlclose") pub fn c_dlclose(h: u64) -> i32 needs { Raw } { -1 }
-@export("blc_dlerror") pub fn c_dlerror() -> u64 needs { Raw } { Raw.at("this program can't load libraries\0") }

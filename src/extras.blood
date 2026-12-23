@@ -37,6 +37,16 @@ namespace libc;
 @export("blc_gnu_get_libc_release") pub fn c_gnu_get_libc_release() -> u64 needs { Raw } { Raw.at("stable\0") }
 @export("blc___register_atfork") pub fn c_register_atfork(before: u64, parent: u64, child: u64, lib: u64) -> i32 needs { Raw } { c_pthread_atfork(before, parent, child) }
 
+@export("blc_epoll_pwait2") pub fn c_epoll_pwait2(fd: u64, to: u64, n: u64, wait: u64, mask: u64) -> i32 needs { Raw } { ret32(cancellable(441, fd, to, n & 0xffffffff, wait, mask, 8)) }
+// the newer way to mount
+@export("blc_open_tree") pub fn c_open_tree(dir: u64, path: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys3(428, dir, path, flags & 0xffffffff)) }
+@export("blc_move_mount") pub fn c_move_mount(a: u64, from: u64, b: u64, to: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys5(429, a, from, b, to, flags & 0xffffffff)) }
+@export("blc_fsopen") pub fn c_fsopen(name: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys2(430, name, flags & 0xffffffff)) }
+@export("blc_fsconfig") pub fn c_fsconfig(fd: u64, what: u64, key: u64, value: u64, more: u64) -> i32 needs { Raw } { ret32(Raw.sys5(431, fd, what & 0xffffffff, key, value, more)) }
+@export("blc_fsmount") pub fn c_fsmount(fd: u64, flags: u64, bits: u64) -> i32 needs { Raw } { ret32(Raw.sys3(432, fd, flags & 0xffffffff, bits & 0xffffffff)) }
+@export("blc_fspick") pub fn c_fspick(dir: u64, path: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys3(433, dir, path, flags & 0xffffffff)) }
+@export("blc_mount_setattr") pub fn c_mount_setattr(dir: u64, path: u64, flags: u64, attr: u64, n: u64) -> i32 needs { Raw } { ret32(Raw.sys5(442, dir, path, flags & 0xffffffff, attr, n)) }
+
 /// The quotient and the rest as C returns them, in two registers.
 @repr(C) @derive(Copy) pub struct Division { q: i64, r: i64 }
 @export("blc_ldiv") pub fn c_ldiv(a: i64, b: i64) -> Division needs { Raw } { Division { q: a / b, r: a % b } }
@@ -129,6 +139,19 @@ fn c_dprintf_text(fd: u64, s: str) -> i64 needs { Raw } { Raw.say(s); 0 }
     Raw.st64(h + O_NEXT, at + size)
     Raw.st32(h + O_BITS, Raw.ld32(h + O_BITS) & 1)
 }
+/// Adds formatted text to the object being built.
+@export("blc_obstack_vprintf") @overflow(wrap) pub fn c_obstack_vprintf(h: u64, form: u64, va: u64) -> i32 needs { Raw } {
+    let t: [u64; 1] = [0]
+    let p = Raw.at_u64(mut t)
+    let n = c_vasprintf(p, form, va)
+    if n < 0 { return n }
+    if Raw.ld64(h + O_LIMIT) - Raw.ld64(h + O_NEXT) < n.to_u64() { c_obstack_newchunk(h, n) }
+    let _ = copy(Raw.ld64(h + O_NEXT), Raw.ld64(p), n.to_u64())
+    Raw.st64(h + O_NEXT, Raw.ld64(h + O_NEXT) + n.to_u64())
+    Raw.pub_free(Raw.ld64(p))
+    n
+}
+@export("blc___obstack_vprintf_chk") pub fn c_obstack_vprintf_chk(h: u64, how: i32, form: u64, va: u64) -> i32 needs { Raw } { c_obstack_vprintf(h, form, va) }
 /// Frees an object and all that came after it, or everything when it is 0.
 @export("blc_obstack_free") @overflow(wrap) pub fn c_obstack_free(h: u64, object: u64) needs { Raw } {
     let c = Raw.ld64(h + O_CHUNK)
@@ -137,3 +160,64 @@ fn c_dprintf_text(fd: u64, s: str) -> i64 needs { Raw } { Raw.say(s); 0 }
     if c != 0 { Raw.st64(h + O_BASE, object); Raw.st64(h + O_NEXT, object); Raw.st64(h + O_LIMIT, Raw.ld64(c)) } else if object != 0 { c_abort() }
 }
 @export("blc__obstack_memory_used") @overflow(wrap) pub fn c_obstack_memory_used(h: u64) -> i32 needs { Raw } { let n: u64 = 0; let c = Raw.ld64(h + O_CHUNK); while c != 0 { n += Raw.ld64(c) - c; c = Raw.ld64(c + 8) }; n.to_i32() }
+
+// --- BSD's masks of signals, and names of errors and signals
+
+@overflow(wrap) fn old_mask(how: u64, mask: i32) -> i32 needs { Raw } { let w: [u64; 2] = [mask.to_u32().to_u64(), 0]; let p = Raw.at_u64(mut w); if Raw.sys4(14, how, p, p + 8, 8) < 0 { return -1 }; Raw.ld32(p + 8).to_i32() }
+@export("blc_sigblock") pub fn c_sigblock(mask: i32) -> i32 needs { Raw } { old_mask(0, mask) }
+@export("blc_sigsetmask") pub fn c_sigsetmask(mask: i32) -> i32 needs { Raw } { old_mask(2, mask) }
+@export("blc_siggetmask") pub fn c_siggetmask() -> i32 needs { Raw } { old_mask(0, 0) }
+/// The mode of a link itself, which Linux can't change.
+@export("blc_lchmod") pub fn c_lchmod(path: u64, mode: u64) -> i32 needs { Raw } { let r = Raw.sys4(452, 0xffffffffffffff9c, path, mode, 0x100); ret32(if r == -38 || r == -22 { -95 } else { r }) }
+/// The names of the constants, as glibc 2.39 answered.
+@export("blc_strerrorname_np") pub fn c_strerrorname_np(e: i32) -> u64 needs { Raw } { if e == 0 { return Raw.at("0\0") }; if e < 0 || e > 133 { return 0 }; let t = nth("0\0EPERM\0ENOENT\0ESRCH\0EINTR\0EIO\0ENXIO\0E2BIG\0ENOEXEC\0EBADF\0ECHILD\0EAGAIN\0ENOMEM\0EACCES\0EFAULT\0ENOTBLK\0EBUSY\0EEXIST\0EXDEV\0ENODEV\0ENOTDIR\0EISDIR\0EINVAL\0ENFILE\0EMFILE\0ENOTTY\0ETXTBSY\0EFBIG\0ENOSPC\0ESPIPE\0EROFS\0EMLINK\0EPIPE\0EDOM\0ERANGE\0EDEADLK\0ENAMETOOLONG\0ENOLCK\0ENOSYS\0ENOTEMPTY\0ELOOP\0\0ENOMSG\0EIDRM\0ECHRNG\0EL2NSYNC\0EL3HLT\0EL3RST\0ELNRNG\0EUNATCH\0ENOCSI\0EL2HLT\0EBADE\0EBADR\0EXFULL\0ENOANO\0EBADRQC\0EBADSLT\0\0EBFONT\0ENOSTR\0ENODATA\0ETIME\0ENOSR\0ENONET\0ENOPKG\0EREMOTE\0ENOLINK\0EADV\0ESRMNT\0ECOMM\0EPROTO\0EMULTIHOP\0EDOTDOT\0EBADMSG\0EOVERFLOW\0ENOTUNIQ\0EBADFD\0EREMCHG\0ELIBACC\0ELIBBAD\0ELIBSCN\0ELIBMAX\0ELIBEXEC\0EILSEQ\0ERESTART\0ESTRPIPE\0EUSERS\0ENOTSOCK\0EDESTADDRREQ\0EMSGSIZE\0EPROTOTYPE\0ENOPROTOOPT\0EPROTONOSUPPORT\0ESOCKTNOSUPPORT\0EOPNOTSUPP\0EPFNOSUPPORT\0EAFNOSUPPORT\0EADDRINUSE\0EADDRNOTAVAIL\0ENETDOWN\0ENETUNREACH\0ENETRESET\0ECONNABORTED\0ECONNRESET\0ENOBUFS\0EISCONN\0ENOTCONN\0ESHUTDOWN\0ETOOMANYREFS\0ETIMEDOUT\0ECONNREFUSED\0EHOSTDOWN\0EHOSTUNREACH\0EALREADY\0EINPROGRESS\0ESTALE\0EUCLEAN\0ENOTNAM\0ENAVAIL\0EISNAM\0EREMOTEIO\0EDQUOT\0ENOMEDIUM\0EMEDIUMTYPE\0ECANCELED\0ENOKEY\0EKEYEXPIRED\0EKEYREVOKED\0EKEYREJECTED\0EOWNERDEAD\0ENOTRECOVERABLE\0ERFKILL\0EHWPOISON\0", e, 134); if t == 0 || Raw.ld8(t) == 0 { 0 } else { t } }
+@export("blc_strerrordesc_np") pub fn c_strerrordesc_np(e: i32) -> u64 needs { Raw } { if e == 0 || c_strerrorname_np(e) != 0 { c_strerror(e) } else { 0 } }
+@export("blc_sigabbrev_np") pub fn c_sigabbrev_np(n: i32) -> u64 needs { Raw } { if n < 1 || n > 31 { return 0 }; nth("\0HUP\0INT\0QUIT\0ILL\0TRAP\0ABRT\0BUS\0FPE\0KILL\0USR1\0SEGV\0USR2\0PIPE\0ALRM\0TERM\0STKFLT\0CHLD\0CONT\0STOP\0TSTP\0TTIN\0TTOU\0URG\0XCPU\0XFSZ\0VTALRM\0PROF\0WINCH\0POLL\0PWR\0SYS\0", n, 32) }
+@export("blc_sigdescr_np") pub fn c_sigdescr_np(n: i32) -> u64 needs { Raw } { if n < 1 || n > 31 { 0 } else { c_strsignal(n) } }
+/// 1 for yes, 0 for no, -1 for neither, in the words of this library's locales.
+@export("blc_rpmatch") pub fn c_rpmatch(s: u64) -> i32 needs { Raw } { match Raw.ld8(s) { 0x79 | 0x59 => 1, 0x6e | 0x4e => 0, _ => -1 } }
+/// Linux has no /etc/ttys.
+@export("blc_getttynam") pub fn c_getttynam(name: u64) -> u64 needs { Raw } { 0 }
+@export("blc_getttyent") pub fn c_getttyent() -> u64 needs { Raw } { 0 }
+@export("blc_setttyent") pub fn c_setttyent() -> i32 needs { Raw } { 0 }
+@export("blc_endttyent") pub fn c_endttyent() -> i32 needs { Raw } { 1 }
+/// The kinds of arguments a format of printf takes, by <printf.h>. Numbered arguments aren't followed.
+@export("blc_parse_printf_format") @overflow(wrap) pub fn c_parse_printf_format(f: u64, room: u64, kinds: u64) -> u64 needs { Raw } {
+    let p = f
+    let n: u64 = 0
+    loop {
+        let c = Raw.ld8(p)
+        if c == 0 { return n }
+        p += 1
+        if c != 0x25 { continue }
+        if Raw.ld8(p) == 0x25 { p += 1; continue }
+        let size: u32 = 0
+        loop {
+            let k = Raw.ld8(p)
+            if k == 0x2a { if n < room { Raw.st32(kinds + n * 4, 0) }; n += 1 }
+            else if k == 0x68 { size = if size == 0x400 { 1 } else { 0x400 } }
+            else if k == 0x6c { size = if size == 0x200 { 0x100 } else { 0x200 } }
+            else if k == 0x4c || k == 0x71 { size = 0x100 }
+            else if k == 0x7a || k == 0x74 || k == 0x6a || k == 0x5a { size = 0x200 }
+            else if !(k == 0x2d || k == 0x2b || k == 0x20 || k == 0x23 || k == 0x27 || k == 0x49 || k == 0x2e || k == 0x24 || (k >= 0x30 && k <= 0x39)) { break }
+            p += 1
+        }
+        let k = Raw.ld8(p)
+        if k == 0 { return n }
+        p += 1
+        let kind: u32 = match k {
+            0x64 | 0x69 | 0x6f | 0x75 | 0x78 | 0x58 | 0x62 | 0x42 => if size == 1 { 1 } else { size }
+            0x63 => if size == 0x200 { 2 } else { 1 }
+            0x43 => 2
+            0x73 => if size == 0x200 { 4 } else { 3 }
+            0x53 => 4
+            0x70 => 5
+            0x6e => 0x800 | (if size == 1 { 1 } else { size })
+            0x65 | 0x45 | 0x66 | 0x46 | 0x67 | 0x47 | 0x61 | 0x41 => 7 | (size & 0x100)
+            _ => 0xffffffff
+        }
+        if k == 0x6d { continue }
+        if n < room { Raw.st32(kinds + n * 4, kind) }
+        n += 1
+    }
+}

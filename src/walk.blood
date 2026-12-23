@@ -1,0 +1,216 @@
+/// Walks through folders: fts_open and its relatives, by the layout of <fts.h> and the man page fts(3) of the BSDs.
+/// The walk never changes the current folder: every path stays valid from where the program was.
+namespace libc;
+
+// FTSENT
+priv const W_CYCLE: u64 = 0
+priv const W_PARENT: u64 = 8
+priv const W_LINK: u64 = 16
+priv const W_ACCESS: u64 = 40
+priv const W_PATH: u64 = 48
+priv const W_ERRNO: u64 = 56
+priv const W_PATH_LENGTH: u64 = 64
+priv const W_NAME_LENGTH: u64 = 66
+priv const W_INO: u64 = 72
+priv const W_DEV: u64 = 80
+priv const W_NLINK: u64 = 88
+priv const W_LEVEL: u64 = 96
+priv const W_INFO: u64 = 98
+priv const W_TODO: u64 = 102
+priv const W_STAT: u64 = 104
+priv const W_NAME: u64 = 112
+// FTS: the first two and the options are where <fts.h> has them, the rest is ours
+priv const Y_NOW: u64 = 0
+priv const Y_CHILD: u64 = 8
+priv const Y_DEV: u64 = 24
+priv const Y_OPTIONS: u64 = 64
+priv const Y_ORDER: u64 = 72
+priv const Y_TOP: u64 = 80
+priv const Y_FRESH: u64 = 88
+
+/// A node: the entry, its name, what stat says, its path.
+@overflow(wrap) fn walk_node(folder: u64, name: u64, level: i32, parent: u64) -> u64 needs { Raw } {
+    let k = length(name)
+    let l = if folder == 0 { 0 } else { length(folder) }
+    let at = (W_NAME + k + 8) & 0xfffffffffffffff8
+    let e = c_calloc(1, at + 144 + l + k + 2)
+    if e == 0 { return 0 }
+    let path = at + 144 + e
+    if l != 0 {
+        let _ = copy(path, folder, l)
+        if Raw.ld8(folder + l - 1) != 0x2f { Raw.st8(path + l, 0x2f); l += 1 }
+    }
+    let _ = copy(path + l, name, k + 1)
+    let _ = copy(e + W_NAME, name, k + 1)
+    Raw.st64(e + W_STAT, e + at)
+    Raw.st64(e + W_PATH, path)
+    Raw.st64(e + W_ACCESS, path)
+    Raw.st16(e + W_PATH_LENGTH, (l + k).to_u16())
+    Raw.st16(e + W_NAME_LENGTH, k.to_u16())
+    Raw.st16(e + W_LEVEL, (level.to_u32() & 0xffff).to_u16())
+    Raw.st16(e + W_TODO, 3)
+    Raw.st64(e + W_PARENT, parent)
+    e
+}
+@inline(always) @overflow(wrap) fn walk_level(e: u64) -> i32 needs { Raw } { let v = Raw.ld16(e + W_LEVEL).to_i32(); if v > 0x7fff { v - 0x10000 } else { v } }
+/// What kind of entry it is: one of FTS_*.
+@overflow(wrap) fn walk_look(y: u64, e: u64, follow: bool) -> u16 needs { Raw } {
+    let options = Raw.ld32(y + Y_OPTIONS)
+    let st = Raw.ld64(e + W_STAT)
+    let path = Raw.ld64(e + W_ACCESS)
+    if (options & 2) != 0 || follow {
+        if c_stat(path, st) != 0 {
+            let why = errno()
+            if c_lstat(path, st) == 0 { set_errno(0); return 13 }
+            Raw.st32(e + W_ERRNO, why.to_u32())
+            let _ = fill(st, 0, 144)
+            return 10
+        }
+    } else if c_lstat(path, st) != 0 { Raw.st32(e + W_ERRNO, errno().to_u32()); let _ = fill(st, 0, 144); return 10 }
+    Raw.st64(e + W_DEV, Raw.ld64(st))
+    Raw.st64(e + W_INO, Raw.ld64(st + 8))
+    Raw.st64(e + W_NLINK, Raw.ld64(st + 16))
+    match Raw.ld32(st + 24) & 0xf000 {
+        0x4000 => {
+            let n = e + W_NAME
+            if walk_level(e) > 0 && Raw.ld8(n) == 0x2e && (Raw.ld8(n + 1) == 0 || (Raw.ld8(n + 1) == 0x2e && Raw.ld8(n + 2) == 0)) { return 5 }
+            // a folder above it with the same number is a circle
+            let p = Raw.ld64(e + W_PARENT)
+            while p != 0 && walk_level(p) >= 0 { if Raw.ld64(p + W_INO) == Raw.ld64(e + W_INO) && Raw.ld64(p + W_DEV) == Raw.ld64(e + W_DEV) { Raw.st64(e + W_CYCLE, p); return 2 }; p = Raw.ld64(p + W_PARENT) }
+            1
+        }
+        0xa000 => 12
+        0x8000 => 8
+        _ => 3
+    }
+}
+/// Puts a list of n entries into the program's order.
+@overflow(wrap) fn walk_sort(y: u64, list: u64, n: u64) -> u64 needs { Raw } {
+    let order = Raw.ld64(y + Y_ORDER)
+    if order == 0 || n < 2 { return list }
+    let a = c_malloc(n * 8)
+    if a == 0 { return list }
+    let e = list
+    for i in 0..n { Raw.st64(a + i * 8, e); e = Raw.ld64(e + W_LINK) }
+    c_qsort(a, n, 8, order)
+    for i in 0..n { Raw.st64(Raw.ld64(a + i * 8) + W_LINK, if i + 1 < n { Raw.ld64(a + i * 8 + 8) } else { 0 }) }
+    let first = Raw.ld64(a)
+    c_free(a)
+    first
+}
+/// The entries of a folder, in a list, or 0 with an error number.
+@overflow(wrap) fn walk_children(y: u64, p: u64) -> u64 needs { Raw } {
+    let options = Raw.ld32(y + Y_OPTIONS)
+    set_errno(0)
+    let d = c_opendir(Raw.ld64(p + W_ACCESS))
+    if d == 0 { return 0 }
+    let first: u64 = 0
+    let last: u64 = 0
+    let n: u64 = 0
+    loop {
+        let r = c_readdir(d)
+        if r == 0 { break }
+        let name = r + 19
+        if (options & 0x20) == 0 && Raw.ld8(name) == 0x2e && (Raw.ld8(name + 1) == 0 || (Raw.ld8(name + 1) == 0x2e && Raw.ld8(name + 2) == 0)) { continue }
+        let e = walk_node(Raw.ld64(p + W_PATH), name, walk_level(p) + 1, p)
+        if e == 0 { break }
+        let kind = Raw.ld8(r + 18)
+        // without FTS_NOSTAT, or when it may be a folder, the kernel is asked
+        if (options & 8) != 0 && (options & 2) == 0 && kind != 0 && kind != 4 { Raw.st16(e + W_INFO, 11); Raw.st64(e + W_INO, Raw.ld64(r)) } else { Raw.st16(e + W_INFO, walk_look(y, e, false)) }
+        if last == 0 { first = e } else { Raw.st64(last + W_LINK, e) }
+        last = e
+        n += 1
+    }
+    let _ = c_closedir(d)
+    set_errno(0)
+    walk_sort(y, first, n)
+}
+@overflow(wrap) fn walk_free(list: u64) needs { Raw } { let e = list; while e != 0 { let n = Raw.ld64(e + W_LINK); c_free(e); e = n } }
+
+@export("blc_fts64_open") @overflow(wrap) pub fn c_fts_open(paths: u64, options: i32, order: u64) -> u64 needs { Raw } {
+    if (options & -256) != 0 || (options & 0x12) == 0 { set_errno(EINVAL); return 0 }
+    let y = c_calloc(1, 128)
+    let top = walk_node(0, Raw.at("\0"), -1, 0)
+    if y == 0 || top == 0 { c_free(y); c_free(top); return 0 }
+    Raw.st32(y + Y_OPTIONS, options.to_u32())
+    Raw.st64(y + Y_ORDER, order)
+    Raw.st64(y + Y_TOP, top)
+    let first: u64 = 0
+    let last: u64 = 0
+    let n: u64 = 0
+    let i = paths
+    while Raw.ld64(i) != 0 {
+        let e = walk_node(0, Raw.ld64(i), 0, top)
+        if e == 0 { break }
+        Raw.st16(e + W_INFO, walk_look(y, e, (options & 1) != 0))
+        if Raw.ld16(e + W_INFO) == 5 { Raw.st16(e + W_INFO, 1) }
+        if last == 0 { first = e } else { Raw.st64(last + W_LINK, e) }
+        last = e
+        n += 1
+        i += 8
+    }
+    Raw.st64(y + Y_CHILD, walk_sort(y, first, n))
+    Raw.st32(y + Y_FRESH, 1)
+    y
+}
+@export("blc_fts64_read") @overflow(wrap) pub fn c_fts_read(y: u64) -> u64 needs { Raw } {
+    let e = Raw.ld64(y + Y_NOW)
+    if Raw.ld32(y + Y_FRESH) != 0 { Raw.st32(y + Y_FRESH, 0); e = Raw.ld64(y + Y_CHILD); Raw.st64(y + Y_CHILD, 0) } else {
+        if e == 0 { return 0 }
+        let todo = Raw.ld16(e + W_TODO)
+        Raw.st16(e + W_TODO, 3)
+        let info = Raw.ld16(e + W_INFO)
+        if todo == 1 { Raw.st16(e + W_INFO, walk_look(y, e, false)); return e }
+        if todo == 2 && (info == 12 || info == 13) { Raw.st16(e + W_INFO, walk_look(y, e, true)); return e }
+        if info == 1 {
+            let c = Raw.ld64(y + Y_CHILD)
+            Raw.st64(y + Y_CHILD, 0)
+            if todo == 4 || ((Raw.ld32(y + Y_OPTIONS) & 0x40) != 0 && Raw.ld64(e + W_DEV) != Raw.ld64(y + Y_DEV)) { walk_free(c); Raw.st16(e + W_INFO, 6); return e }
+            if c == 0 { c = walk_children(y, e) }
+            if c == 0 {
+                if errno() != 0 { Raw.st32(e + W_ERRNO, errno().to_u32()); Raw.st16(e + W_INFO, 4) } else { Raw.st16(e + W_INFO, 6) }
+                return e
+            }
+            e = c
+            return walk_give(y, e)
+        }
+        e = walk_after(y, e)
+    }
+    walk_give(y, e)
+}
+/// The next entry in the list, or the folder itself once more, for its end.
+@overflow(wrap) fn walk_after(y: u64, e: u64) -> u64 needs { Raw } {
+    let next = Raw.ld64(e + W_LINK)
+    let up = Raw.ld64(e + W_PARENT)
+    c_free(e)
+    if next != 0 { return next }
+    if walk_level(up) < 0 { return 0 }
+    Raw.st16(up + W_INFO, 6)
+    up
+}
+@overflow(wrap) fn walk_give(y: u64, e0: u64) -> u64 needs { Raw } {
+    let e = e0
+    // entries the program said to leave out while it looked at the list
+    while e != 0 && Raw.ld16(e + W_TODO) == 4 && Raw.ld16(e + W_INFO) != 6 { e = walk_after(y, e) }
+    Raw.st64(y + Y_NOW, e)
+    if e == 0 { set_errno(0); return 0 }
+    if walk_level(e) == 0 && Raw.ld16(e + W_INFO) != 6 { Raw.st64(y + Y_DEV, Raw.ld64(e + W_DEV)) }
+    e
+}
+@export("blc_fts64_children") @overflow(wrap) pub fn c_fts_children(y: u64, how: i32) -> u64 needs { Raw } {
+    if Raw.ld32(y + Y_FRESH) != 0 { return Raw.ld64(y + Y_CHILD) }
+    let e = Raw.ld64(y + Y_NOW)
+    set_errno(0)
+    if e == 0 || Raw.ld16(e + W_INFO) != 1 { return 0 }
+    if Raw.ld64(y + Y_CHILD) == 0 { Raw.st64(y + Y_CHILD, walk_children(y, e)) }
+    Raw.ld64(y + Y_CHILD)
+}
+@export("blc_fts64_set") @overflow(wrap) pub fn c_fts_set(y: u64, e: u64, what: i32) -> i32 needs { Raw } { if what < 0 || what > 4 { set_errno(EINVAL); return 1 }; Raw.st16(e + W_TODO, if what == 0 { 3 } else { what.to_u16() }); 0 }
+@export("blc_fts64_close") @overflow(wrap) pub fn c_fts_close(y: u64) -> i32 needs { Raw } {
+    walk_free(Raw.ld64(y + Y_CHILD))
+    let e = Raw.ld64(y + Y_NOW)
+    while e != 0 && walk_level(e) >= 0 { let up = Raw.ld64(e + W_PARENT); walk_free(e); e = up }
+    c_free(Raw.ld64(y + Y_TOP))
+    c_free(y)
+    0
+}

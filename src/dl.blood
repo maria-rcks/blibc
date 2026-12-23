@@ -1,0 +1,434 @@
+/// Libraries that a running program asks for: dlopen and its relatives, by dlopen(3), dlinfo(3), dl_iterate_phdr(3) and
+/// _dl_find_object's description in the manual. A library stays in memory once it is there: dlclose counts, and the
+/// destructors run at the end. That is what musl does too, and it can't leave a pointer into nothing behind.
+namespace libc;
+
+/// One thread at a time changes the list of modules. A constructor may call dlopen itself.
+@overflow(wrap) fn loader_hold() needs { Raw } {
+    let g = Raw.g()
+    let me = Raw.tp()
+    if Raw.ald64(g + G_LOADER_OWNER) != me { take_lock(g + G_LOADER_LOCK); Raw.ast64(g + G_LOADER_OWNER, me) }
+    Raw.st32(g + G_LOADER_LOCK + 4, Raw.ld32(g + G_LOADER_LOCK + 4) + 1)
+}
+@overflow(wrap) fn loader_release() needs { Raw } {
+    let g = Raw.g()
+    let n = Raw.ld32(g + G_LOADER_LOCK + 4) - 1
+    Raw.st32(g + G_LOADER_LOCK + 4, n)
+    if n == 0 { Raw.ast64(g + G_LOADER_OWNER, 0); give_lock(g + G_LOADER_LOCK) }
+}
+/// Keeps words for dlerror, in this thread.
+@overflow(wrap) fn dl_wrong(a: u64, b: u64, c: u64, d: u64) needs { Raw } {
+    let room: [u8; 2048] = [0u8; 2048]
+    let p = Raw.addr(mut room)
+    for t in [a, b, c, d] { if t != 0 { let _ = c_strlcat(p, t, 2040) } }
+    let at = Raw.tp() + T_DLERROR
+    c_free(Raw.ld64(at))
+    Raw.st64(at, c_strdup(p))
+}
+/// In a call of dlopen, an error ends that call and not the program.
+@overflow(wrap) pub fn dl_catches(a: u64, b: u64, c: u64, d: u64) needs { Raw } {
+    let room = Raw.ld64(Raw.g() + G_LOADER_CATCH)
+    if room == 0 { return }
+    Raw.st64(Raw.g() + G_LOADER_CATCH, 0)
+    dl_wrong(a, b, c, d)
+    Raw.throw(room)
+}
+@export("blc_dlerror") @overflow(wrap) pub fn c_dlerror() -> u64 needs { Raw } {
+    // the last text stays until the next call, as a second word beside it
+    let at = Raw.tp() + T_DLERROR
+    let now = Raw.ld64(at)
+    c_free(Raw.ld64(at + 8))
+    Raw.st64(at + 8, now)
+    Raw.st64(at, 0)
+    now
+}
+
+/// Whether h is a record of ours, and not whatever a program passes.
+@overflow(wrap) fn is_module(h: u64) -> bool needs { Raw } { let m = Raw.ld64(Raw.g() + G_MODULES); while m != 0 { if m == h { return true }; m = Raw.ld64(m + M_NEXT) }; false }
+/// The module an address lies in.
+@overflow(wrap) fn module_at(at: u64) -> u64 needs { Raw } { let m = Raw.ld64(Raw.g() + G_MODULES); while m != 0 { if at >= Raw.ld64(m + M_LOW) && at < Raw.ld64(m + M_HIGH) && in_segment(m, at) { return m }; m = Raw.ld64(m + M_NEXT) }; 0 }
+@overflow(wrap) fn in_segment(m: u64, at: u64) -> bool needs { Raw } {
+    for i in 0..Raw.ld64(m + M_PHNUM) { let ph = Raw.ld64(m + M_PHDR) + i * 56; if Raw.ld32(ph) == 1 { let v = Raw.ld64(m + M_ADDR) + Raw.ld64(ph + 16); if at >= v && at < v + Raw.ld64(ph + 40) { return true } } }
+    false
+}
+
+/// A module and all it needs, breadth first, each once: where its names are looked up after the program's own.
+@overflow(wrap) fn make_scope(m: u64) needs { Raw } {
+    if Raw.ld64(m + M_SCOPE) != 0 { return }
+    let cap = Raw.ld64(Raw.g() + G_LOADS) + 1
+    let list = c_malloc(cap * 8)
+    if list == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
+    Raw.st64(list, m)
+    let n: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        let d = Raw.ld64(list + i * 8)
+        for k in 0..Raw.ld64(d + M_DEPS_N) {
+            let x = Raw.ld64(Raw.ld64(d + M_DEPS) + k * 8)
+            let there = false
+            for j in 0..n { if Raw.ld64(list + j * 8) == x { there = true; break } }
+            if !there && n < cap { Raw.st64(list + n * 8, x); n += 1 }
+        }
+        i += 1
+    }
+    Raw.st64(m + M_SCOPE, list)
+    Raw.st64(m + M_SCOPE_N, n)
+}
+/// What m brings joins the names everybody sees.
+@overflow(wrap) fn make_global(m: u64) needs { Raw } {
+    let g = Raw.g()
+    let n = Raw.ld64(g + G_SCOPE_COUNT)
+    let more = c_malloc((n + Raw.ld64(m + M_SCOPE_N)) * 8)
+    if more == 0 { return }
+    let _ = copy(more, Raw.ld64(g + G_SCOPE), n * 8)
+    for i in 0..Raw.ld64(m + M_SCOPE_N) { let x = Raw.ld64(Raw.ld64(m + M_SCOPE) + i * 8); if !has(x, MS_GLOBAL) { set_state(x, MS_GLOBAL); Raw.st64(more + n * 8, x); n += 1 } }
+    // the old list stays: another thread may be reading it
+    Raw.ast64(g + G_SCOPE, more)
+    Raw.ast64(g + G_SCOPE_COUNT, n)
+}
+/// Numbers for the thread-local variables of new modules. They get their memory in each thread at first use; only what
+/// insists on a fixed place takes some of the reserve that every thread has.
+@overflow(wrap) fn add_thread_variables(first: u64) needs { Raw } {
+    let g = Raw.g()
+    let m = first
+    while m != 0 {
+        let size = Raw.ld64(m + M_TLS_SIZE)
+        if size != 0 {
+            let align = Raw.ld64(m + M_TLS_ALIGN)
+            if align == 0 { align = 1 }
+            if (align & (align - 1)) != 0 || align > 4096 { cannot_start(Raw.ld64(m + M_NAME), Raw.at(": its thread-local variables want an alignment that isn't possible\0"), 0, 0) }
+            let n = Raw.ld64(g + G_TLS_COUNT)
+            let table = c_malloc((n + 1) * 8)
+            if table == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
+            let _ = copy(table, Raw.ld64(g + G_TLS_TABLE), n * 8)
+            Raw.st64(table + n * 8, m)
+            Raw.st64(m + M_TLS_ID, n + 1)
+            if (want(m, D_FLAGS) & 16) != 0 {
+                let step = (0 - Raw.ld64(m + M_TLS_IMAGE)) & (align - 1)
+                let used = ((Raw.ld64(g + G_TLS_USED) + size - step + align - 1) & (0 - align)) + step
+                if used <= Raw.ld64(g + G_TLS_MEMSZ) && align <= Raw.ld64(g + G_TLS_ALIGN) {
+                    Raw.st64(g + G_TLS_USED, used)
+                    Raw.st64(m + M_TLS_BELOW, used)
+                    // the threads that are there already
+                    take_lock(g + G_THREADS_LOCK)
+                    let me = Raw.tp()
+                    let t = me
+                    loop { let _ = copy(t - used, Raw.ld64(m + M_TLS_IMAGE), Raw.ld64(m + M_TLS_FILE)); t = Raw.ld64(t + T_NEXT); if t == 0 || t == me { break } }
+                    give_lock(g + G_THREADS_LOCK)
+                }
+            }
+            Raw.ast64(g + G_TLS_TABLE, table)
+            Raw.ast64(g + G_TLS_COUNT, n + 1)
+        }
+        m = Raw.ld64(m + M_NEXT)
+    }
+}
+/// A late module's variables in this thread: memory of its own, listed behind the thread's second word.
+@inline(never) @overflow(wrap) pub fn late_variables(i: u64, m: u64) -> u64 needs { Raw } {
+    let tp = Raw.tp()
+    let list = Raw.ld64(tp + 8)
+    let cap = if list == 0 { 0 } else { Raw.ld64(list) }
+    if i > cap {
+        let more = c_calloc(i + 8, 8)
+        if more == 0 { die("cannot allocate memory for thread-local data\n") }
+        if list != 0 { let _ = copy(more + 8, list + 8, cap * 8) }
+        Raw.st64(more, i + 7)
+        Raw.st64(tp + 8, more)
+        c_free(list)
+        list = more
+    }
+    let p = Raw.ld64(list + i * 8)
+    if p != 0 { return p }
+    let align = Raw.ld64(m + M_TLS_ALIGN)
+    let step = Raw.ld64(m + M_TLS_IMAGE) & (if align == 0 { 0 } else { align - 1 })
+    let size = Raw.ld64(m + M_TLS_SIZE) + step
+    p = c_memalign(if align < 16 { 16 } else { align }, size)
+    if p == 0 { die("cannot allocate memory for thread-local data\n") }
+    let _ = fill(p, 0, size)
+    let _ = copy(p + step, Raw.ld64(m + M_TLS_IMAGE), Raw.ld64(m + M_TLS_FILE))
+    // a program may free only what it got: the start of the block, and not the start of the variables
+    Raw.st64(list + i * 8, p + step)
+    p + step
+}
+/// A thread is over: its late variables and its last words go.
+@export("blc_thread_leaves") @overflow(wrap) pub fn c_thread_leaves(tp: u64) needs { Raw } {
+    let list = Raw.ld64(tp + 8)
+    if list != 0 {
+        let table = Raw.ld64(Raw.g() + G_TLS_TABLE)
+        for i in 1..Raw.ld64(list) + 1 {
+            let p = Raw.ld64(list + i * 8)
+            if p != 0 { let m = Raw.ld64(table + (i - 1) * 8); let align = Raw.ld64(m + M_TLS_ALIGN); c_free(p - (Raw.ld64(m + M_TLS_IMAGE) & (if align == 0 { 0 } else { align - 1 }))) }
+        }
+        Raw.st64(tp + 8, 0)
+        c_free(list)
+    }
+    c_free(Raw.ld64(tp + T_DLERROR))
+    c_free(Raw.ld64(tp + T_DLERROR + 8))
+}
+
+/// The part of dlopen that may fail: `job` has the name, the flags and the caller's module, and gets the record.
+@export("blc_open_job") @overflow(wrap) pub fn c_open_job(job: u64) needs { Raw } {
+    let g = Raw.g()
+    let name = Raw.ld64(job)
+    let before = Raw.ld64(g + G_MODULES_LAST)
+    let (m, e, why) = load_library(name, Raw.ld64(job + 16))
+    if m == 0 { cannot_start(name, Raw.at(": \0"), why, if e != 0 { file_error(e) } else { 0 }) }
+    let first = Raw.ld64(before + M_NEXT)
+    let x = first
+    while x != 0 { load_needs(x); x = Raw.ld64(x + M_NEXT) }
+    x = first
+    while x != 0 { set_state(x, MS_LATE); x = Raw.ld64(x + M_NEXT) }
+    x = first
+    while x != 0 { check_versions(x); x = Raw.ld64(x + M_NEXT) }
+    make_scope(m)
+    x = first
+    while x != 0 { if Raw.ld64(x + M_SCOPE) == 0 { Raw.st64(x + M_SCOPE, Raw.ld64(m + M_SCOPE)); Raw.st64(x + M_SCOPE_N, Raw.ld64(m + M_SCOPE_N)) }; x = Raw.ld64(x + M_NEXT) }
+    add_thread_variables(first)
+    // what others need comes first
+    x = Raw.ld64(g + G_MODULES_LAST)
+    while x != 0 && x != before { bind(x, Raw.ld64(g + G_SCOPE), Raw.ld64(g + G_SCOPE_COUNT)); x = Raw.ld64(x + M_PREV) }
+    if (Raw.ld64(job + 8) & 0x100) != 0 { make_global(m) }
+    Raw.st64(job + 24, m)
+}
+/// A failed dlopen leaves nothing behind.
+@overflow(wrap) fn forget_after(before: u64) needs { Raw } {
+    let g = Raw.g()
+    let x = Raw.ld64(before + M_NEXT)
+    Raw.st64(before + M_NEXT, 0)
+    Raw.st64(g + G_MODULES_LAST, before)
+    let table = Raw.ld64(g + G_TLS_TABLE)
+    while x != 0 {
+        let next = Raw.ld64(x + M_NEXT)
+        if has(x, MS_SELF) { Raw.st64(x + M_NEXT, 0) } else {
+            // its number stays taken, with nothing behind it
+            if Raw.ld64(x + M_TLS_ID) == Raw.ld64(g + G_TLS_COUNT) && Raw.ld64(x + M_TLS_ID) != 0 { Raw.st64(g + G_TLS_COUNT, Raw.ld64(g + G_TLS_COUNT) - 1) }
+            let _ = Raw.sys2(11, Raw.ld64(x + M_LOW), Raw.ld64(x + M_HIGH) - Raw.ld64(x + M_LOW))
+        }
+        x = next
+    }
+}
+@export("blc_dlopen_from") @overflow(wrap) pub fn c_dlopen_from(name: u64, how: i32, from: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld64(g + G_MODULES) == 0 { return 0 }
+    if (how & 3) == 0 { dl_wrong(Raw.at("invalid mode for dlopen(): Invalid argument\0"), 0, 0, 0); return 0 }
+    if name == 0 || Raw.ld8(name) == 0 { return Raw.ld64(g + G_MODULES) }
+    loader_hold()
+    let m: u64 = 0
+    if (how & 4) != 0 {
+        m = known_module(name)
+        if m == 0 { loader_release(); return 0 }
+        make_scope(m)
+        if (how & 0x100) != 0 { make_global(m) }
+    } else {
+        let before = Raw.ld64(g + G_MODULES_LAST)
+        let by = module_at(from)
+        let job: [u64; 4] = [name, how.to_u32().to_u64(), if by == 0 { Raw.ld64(g + G_MODULES) } else { by }, 0]
+        let regs: [u64; 8] = [0; 8]
+        let room = Raw.at_u64(mut regs)
+        let old = Raw.ld64(g + G_LOADER_CATCH)
+        Raw.st64(g + G_LOADER_CATCH, room)
+        let failed = Raw.attempt(Raw.open_job_at(), Raw.at_u64(mut job), room)
+        Raw.st64(g + G_LOADER_CATCH, old)
+        if failed != 0 { forget_after(before); loader_release(); return 0 }
+        m = job[3]
+        // constructors run outside of all that: an error in one of them is the program's own
+        Raw.st64(g + G_LOADER_CATCH, 0)
+        for i in 0..Raw.ld64(m + M_SCOPE_N) { start_module(Raw.ld64(Raw.ld64(m + M_SCOPE) + i * 8)) }
+        Raw.st64(g + G_LOADER_CATCH, old)
+    }
+    Raw.st64(m + M_USERS, Raw.ld64(m + M_USERS) + 1)
+    loader_release()
+    m
+}
+@export("blc_dlclose") @overflow(wrap) pub fn c_dlclose(h: u64) -> i32 needs { Raw } {
+    if Raw.ld64(Raw.g() + G_MODULES) == 0 { return -1 }
+    if !is_module(h) { dl_wrong(Raw.at("shared object not open\0"), 0, 0, 0); return -1 }
+    loader_hold()
+    if Raw.ld64(h + M_USERS) != 0 { Raw.st64(h + M_USERS, Raw.ld64(h + M_USERS) - 1) }
+    loader_release()
+    0
+}
+
+/// The address behind a symbol, for this thread if it is a thread-local one.
+@overflow(wrap) fn symbol_value(s: u64, m: u64) -> u64 needs { Raw } {
+    let kind = Raw.ld8(s + 4) & 15
+    if kind == 6 { let w: [u64; 2] = [Raw.ld64(m + M_TLS_ID), Raw.ld64(s + 8)]; return c_tls_get_addr(Raw.at_u64(mut w)) }
+    let v = if Raw.ld16(s + 6) == 0xfff1 { Raw.ld64(s + 8) } else { Raw.ld64(m + M_ADDR) + Raw.ld64(s + 8) }
+    if kind == 10 { Raw.call0(v) } else { v }
+}
+@export("blc_dlsym_from") @overflow(wrap) pub fn c_dlsym_from(h: u64, name: u64, version: u64, from: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld64(g + G_MODULES) == 0 { return 0 }
+    loader_hold()
+    let by = module_at(from)
+    let s: u64 = 0
+    let m: u64 = 0
+    let scope = Raw.ld64(g + G_SCOPE)
+    let n = Raw.ld64(g + G_SCOPE_COUNT)
+    if h == std.u64.MAX {
+        // the next one after the caller's own: for a library of dlopen among what came with it, else among all
+        let late = by != 0 && has(by, MS_LATE)
+        let l = if late { Raw.ld64(by + M_SCOPE) } else { scope }
+        let k = if late { Raw.ld64(by + M_SCOPE_N) } else { n }
+        let i: u64 = 0
+        while i < k && Raw.ld64(l + i * 8) != by { i += 1 }
+        if i < k { let (a, b) = find_name(name, version, l + (i + 1) * 8, k - i - 1, 0); s = a; m = b }
+    } else if h == 0 || h == Raw.ld64(g + G_MODULES) {
+        let (a, b) = find_name(name, version, scope, n, 0)
+        s = a
+        m = b
+        if s == 0 && h == 0 && by != 0 && Raw.ld64(by + M_SCOPE) != 0 { let (c, d) = find_name(name, version, Raw.ld64(by + M_SCOPE), Raw.ld64(by + M_SCOPE_N), 0); s = c; m = d }
+    } else if is_module(h) {
+        make_scope(h)
+        let (a, b) = find_name(name, version, Raw.ld64(h + M_SCOPE), Raw.ld64(h + M_SCOPE_N), 0)
+        s = a
+        m = b
+    } else { dl_wrong(Raw.at("invalid handle\0"), 0, 0, 0); loader_release(); return 0 }
+    // this library has each name once, whatever the version: but the version must be one of glibc's
+    if s != 0 && version != 0 && has(m, MS_SELF) && !defines_version(m, version) { s = 0 }
+    if s == 0 {
+        let who = if h != 0 && h != std.u64.MAX { h } else { by }
+        let file = if who == 0 || Raw.ld8(Raw.ld64(who + M_NAME)) == 0 { Raw.ld64(Raw.g_progfull()) } else { Raw.ld64(who + M_NAME) }
+        if version == 0 { dl_wrong(file, Raw.at(": undefined symbol: \0"), name, 0) } else { dl_wrong(file, Raw.at(": undefined symbol with that version: \0"), name, 0) }
+        loader_release()
+        return 0
+    }
+    loader_release()
+    symbol_value(s, m)
+}
+
+/// The nearest symbol at or before an address.
+@overflow(wrap) fn nearest(m: u64, at: u64) -> u64 needs { Raw } {
+    let best: u64 = 0
+    let sym = want(m, D_SYM)
+    let t = want(m, D_GNU_HASH)
+    if t == 0 || Raw.ld64(m + M_LD) == 0 { return 0 }
+    let buckets = Raw.ld32(t).to_u64()
+    let first = Raw.ld32(t + 4).to_u64()
+    let b = t + 16 + Raw.ld32(t + 8).to_u64() * 8
+    if !inside(m, b, buckets * 4) { return 0 }
+    for i in 0..buckets {
+        let k = Raw.ld32(b + i * 4).to_u64()
+        if k < first { continue }
+        loop {
+            let c = b + buckets * 4 + (k - first) * 4
+            let s = sym + k * 24
+            if !inside(m, c, 4) || !inside(m, s, 24) { break }
+            let kind = Raw.ld8(s + 4) & 15
+            let v = Raw.ld64(m + M_ADDR) + Raw.ld64(s + 8)
+            if Raw.ld16(s + 6) != 0 && kind != 6 && v <= at && (at < v + Raw.ld64(s + 16) || (Raw.ld64(s + 16) == 0 && v == at)) && (best == 0 || Raw.ld64(best + 8) < Raw.ld64(s + 8)) { best = s }
+            if (Raw.ld32(c) & 1) != 0 { break }
+            k += 1
+        }
+    }
+    best
+}
+@overflow(wrap) fn address_info(at: u64, info: u64) -> (u64, u64) needs { Raw } {
+    let m = module_at(at)
+    if m == 0 { return (0, 0) }
+    let own = Raw.ld64(m + M_NAME)
+    Raw.st64(info, if Raw.ld8(own) == 0 { Raw.ld64(Raw.g_progfull()) } else { own })
+    Raw.st64(info + 8, Raw.ld64(m + M_LOW))
+    let s = nearest(m, at)
+    Raw.st64(info + 16, if s == 0 { 0 } else { text_of(m, Raw.ld32(s).to_u64()) })
+    Raw.st64(info + 24, if s == 0 { 0 } else { Raw.ld64(m + M_ADDR) + Raw.ld64(s + 8) })
+    (m, s)
+}
+@export("blc_dladdr") pub fn c_dladdr(at: u64, info: u64) -> i32 needs { Raw } { let (m, _) = address_info(at, info); if m == 0 { 0 } else { 1 } }
+@export("blc_dladdr1") pub fn c_dladdr1(at: u64, info: u64, more: u64, what: i32) -> i32 needs { Raw } { let (m, s) = address_info(at, info); if m == 0 { return 0 }; if what == 1 { Raw.st64(more, s) } else if what == 2 { Raw.st64(more, m) }; 1 }
+
+/// struct dl_phdr_info for each module, until the program's function answers something else than 0.
+@export("blc_dl_iterate_phdr") @overflow(wrap) pub fn c_dl_iterate_phdr(f: u64, arg: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    let info: [u64; 8] = [0; 8]
+    let p = Raw.at_u64(mut info)
+    let m = Raw.ld64(g + G_MODULES)
+    if m == 0 {
+        // a static program is one module
+        let ph = c_getauxval(3)
+        for i in 0..c_getauxval(5) { if Raw.ld32(ph + i * 56) == 6 { Raw.st64(p, ph - Raw.ld64(ph + i * 56 + 16)) } }
+        Raw.st64(p + 8, Raw.at("\0"))
+        Raw.st64(p + 16, ph)
+        Raw.st64(p + 24, c_getauxval(5))
+        Raw.st64(p + 32, 1)
+        return Raw.call3(f, p, 64, arg).to_i32()
+    }
+    while m != 0 {
+        Raw.st64(p, Raw.ld64(m + M_ADDR))
+        Raw.st64(p + 8, Raw.ld64(m + M_NAME))
+        Raw.st64(p + 16, Raw.ld64(m + M_PHDR))
+        Raw.st64(p + 24, Raw.ld64(m + M_PHNUM))
+        Raw.st64(p + 32, Raw.ld64(g + G_LOADS))
+        Raw.st64(p + 40, 0)
+        Raw.st64(p + 48, Raw.ld64(m + M_TLS_ID))
+        let i = Raw.ld64(m + M_TLS_ID)
+        let list = Raw.ld64(Raw.tp() + 8)
+        Raw.st64(p + 56, if i == 0 { 0 } else if Raw.ld64(m + M_TLS_BELOW) != 0 { Raw.tp() - Raw.ld64(m + M_TLS_BELOW) } else if list != 0 && i <= Raw.ld64(list) { Raw.ld64(list + i * 8) } else { 0 })
+        let r = Raw.call3(f, p, 64, arg).to_i32()
+        if r != 0 { return r }
+        m = Raw.ld64(m + M_NEXT)
+    }
+    0
+}
+/// Where the tables for unwinding are, for libgcc.
+@export("blc__dl_find_object") @overflow(wrap) pub fn c_dl_find_object(at: u64, out: u64) -> i32 needs { Raw } {
+    let m = if Raw.ld64(Raw.g() + G_MODULES) == 0 { 0 } else { module_at(at) }
+    let ph = if m == 0 { c_getauxval(3) } else { Raw.ld64(m + M_PHDR) }
+    let n = if m == 0 { c_getauxval(5) } else { Raw.ld64(m + M_PHNUM) }
+    let bias = if m == 0 { 0 } else { Raw.ld64(m + M_ADDR) }
+    let low: u64 = std.u64.MAX
+    let high: u64 = 0
+    let table: u64 = 0
+    for i in 0..n {
+        let p = ph + i * 56
+        let v = Raw.ld64(p + 16)
+        match Raw.ld32(p) {
+            1 => { if v < low { low = v }; if v + Raw.ld64(p + 40) > high { high = v + Raw.ld64(p + 40) } }
+            2 => { if m == 0 { let b = moved_by(ph, p); if b != 0 { bias = b } } }
+            0x6474e550 => { table = v }
+            _ => {}
+        }
+    }
+    if table == 0 || at < low + bias || at >= high + bias { return -1 }
+    let _ = fill(out, 0, 96)
+    Raw.st64(out + 8, low + bias)
+    Raw.st64(out + 16, high + bias)
+    Raw.st64(out + 24, m)
+    Raw.st64(out + 32, table + bias)
+    0
+}
+@export("blc_dlinfo") @overflow(wrap) pub fn c_dlinfo(h: u64, what: i32, out: u64) -> i32 needs { Raw } {
+    if !is_module(h) { dl_wrong(Raw.at("invalid handle\0"), 0, 0, 0); return -1 }
+    match what {
+        1 => { Raw.st64(out, 0) }
+        2 => { Raw.st64(out, h) }
+        6 => { let f = folder_of(h); if f == 0 { dl_wrong(Raw.at("its folder isn't known\0"), 0, 0, 0); return -1 }; let _ = c_strcpy(out, f) }
+        9 => { Raw.st64(out, Raw.ld64(h + M_TLS_ID)) }
+        10 => { if Raw.ld64(h + M_TLS_ID) == 0 { Raw.st64(out, 0) } else { let w: [u64; 2] = [Raw.ld64(h + M_TLS_ID), 0]; Raw.st64(out, c_tls_get_addr(Raw.at_u64(mut w))) } }
+        11 => { Raw.st64(out, Raw.ld64(h + M_PHDR)); return Raw.ld64(h + M_PHNUM).to_i32() }
+        _ => { dl_wrong(Raw.at("unsupported dlinfo request\0"), 0, 0, 0); return -1 }
+    }
+    0
+}
+
+// --- backtrace, with the unwinder of libgcc_s, which the program may not have loaded
+
+@export("blc_backtrace_step") @overflow(wrap) pub fn c_backtrace_step(frame: u64, w: u64) -> i32 needs { Raw } {
+    // w: the list, how many are in it, how many fit, _Unwind_GetIP. The first frame is ours
+    let n = Raw.ld64(w + 8)
+    if n != std.u64.MAX { if n >= Raw.ld64(w + 16) { return 5 }; Raw.st64(Raw.ld64(w) + n * 8, Raw.call1(Raw.ld64(w + 24), frame)) }
+    Raw.st64(w + 8, n + 1)
+    0
+}
+@export("blc_backtrace_late") @overflow(wrap) pub fn c_backtrace_late(list: u64, most: i32) -> i32 needs { Raw } {
+    let h = c_dlopen_from(Raw.at("libgcc_s.so.1\0"), 2, 0)
+    if h == 0 || most <= 0 { return 0 }
+    let walk = c_dlsym_from(h, Raw.at("_Unwind_Backtrace\0"), 0, 0)
+    let ip = c_dlsym_from(h, Raw.at("_Unwind_GetIP\0"), 0, 0)
+    if walk == 0 || ip == 0 { return 0 }
+    let w: [u64; 4] = [list, std.u64.MAX, most.to_u64(), ip]
+    let p = Raw.at_u64(mut w)
+    let _ = Raw.call2(walk, Raw.backtrace_step_at(), p)
+    let n = Raw.ld64(p + 8)
+    if n == std.u64.MAX { 0 } else { n.to_i32() }
+}

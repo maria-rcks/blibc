@@ -1,0 +1,30 @@
+# Debian's own programs: PACKAGE, a tab, and what is tried with it. check/debian.sh runs each line on glibc and on blibc and
+# compares output and exit code, so nothing here may depend on time, process numbers or addresses.
+coreutils	/bin/true; /bin/false; echo $?; /bin/echo hi there; cat /etc/hostname | wc -l; printf '%05d %s\n' 42 x
+coreutils	ls -la /etc/passwd /etc/alternatives | cut -c1-60; ls -R /usr/share/doc/coreutils; stat -c '%s %a %U' /bin/ls; du -s /etc/apt; df --output=target / | tail -1
+coreutils	sort -k3 -t: -n /etc/passwd | head -5; sort -R --random-source=/etc/passwd /etc/group | md5sum; tac /etc/passwd | sha256sum; seq 1 1000 | shuf --random-source=/bin/ls | md5sum; factor 1234567890123
+coreutils	mkdir -p a/b/c && echo x >a/b/f && cp -a a z && mv z/b z/d && rm -r a && ls -R z && chmod -R go-w z && chown -R root:root z && rm -r z; id; date -u -d @0; env -i A=1 env; nproc >/dev/null; expr 6 \* 7; numfmt --to=iec 1234567
+bash	bash --version | head -1; bash -c 'echo $((6*7)) $(echo sub) | cat; for i in 1 2 3; do printf %s, $i; done; echo; a=(x y z); echo ${a[@]: -1} ${#a[@]}; [[ abc =~ b(.) ]] && echo ${BASH_REMATCH[1]}'
+bash	bash -c 'f() { local x=$1; [ $x -le 1 ] && echo 1 || echo $((x * $(f $((x-1))))); }; f 10; trap "echo bye" EXIT; (exit 3); echo $?; kill -TERM $BASHPID 2>/dev/null & wait $!; echo $?; read -r l </etc/passwd; echo $l; exec 5<>p; echo hey >&5; cat p'
+bash	LC_ALL=C.UTF-8 bash -c 'x=äöü; echo ${#x} ${x:1:1} ${x^^}; printf "%q\n" "a b"; echo {1..5} {a..e}; shopt -s globstar; cd /etc/apt; echo **; ulimit -n >/dev/null; type cd; diff <(echo a) <(echo b)'
+grep	grep -rc root /etc/passwd /etc/group; grep -E '^(root|daemon):' /etc/passwd; echo 'foo bar' | grep -oP '\w+$'; grep -v nologin /etc/passwd | wc -l
+sed	sed -n '1p;$p' /etc/passwd; echo abc | sed -E 's/(a)(b)/\2\1/;y/c/C/'; sed --version | head -1
+mawk	awk -F: '{n[$NF]++} END {for (k in n) print n[k], k}' /etc/passwd | sort; awk 'BEGIN {printf "%.3f %s %d\n", sin(1), toupper("x"), 2^31}'
+findutils	find /etc/apt -type f | sort; find /usr/share/doc -maxdepth 1 -name 'b*' -print0 | sort -z | xargs -0 -n1 basename
+tar	tar czf t.tgz -C /etc apt passwd && tar tzf t.tgz | sort | head -5 && mkdir -p x && tar xzf t.tgz -C x && diff -r /etc/apt x/apt && echo same; gzip -dc t.tgz | wc -c >/dev/null
+perl-base	perl -e 'print 6*7, "\n"; my %h = (a => 1, b => 2); print join(",", map { "$_=$h{$_}" } sort keys %h), "\n"; $_ = "x1y22"; print "$1\n" while /(\d+)/g; printf "%.4f %s\n", atan2(1,1)*4, uc "abc"; print scalar(getpwnam "root"), "\n"; my @s = getservbyname "ssh", "tcp"; print "$s[2]\n"'
+perl	perl -MPOSIX -MList::Util=sum -MData::Dumper -e 'print floor(2.7), sum(1..10), "\n"; local $Data::Dumper::Sortkeys = 1; print Dumper({a => [1, 2]}); print strftime("%Y", gmtime 0), "\n"'
+git	export HOME=$PWD GIT_PAGER=cat GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_DATE='@0 +0000'; git init -q r 2>/dev/null; cd r && echo a >f && git add f && git -c user.name=t -c user.email=t@t commit -qm first && git log --format='%H %s' && echo b >>f && git diff && git checkout -q -b x && git branch && git fsck && git --version
+git	export HOME=$PWD; git init -q --bare s.git 2>/dev/null; git clone -q s.git c 2>/dev/null; cd c && seq 1 5000 >n && git add . && git -c user.name=t -c user.email=t@t commit -qm n && git push -q origin HEAD && git gc -q && git -C ../s.git rev-list --count --all; git grep -c 99; git blame -s -L1,1 n | cut -d')' -f2
+python3	python3 -c 'print(6*7); import json, re, hashlib, math, collections; print(json.dumps({"a": [1, 2.5]}), re.findall(r"\d+", "a1b22"), hashlib.sha256(b"x").hexdigest(), math.sin(1), collections.Counter("hello").most_common(1))'
+python3	python3 -c 'import threading, queue; q = queue.Queue(); t = [threading.Thread(target=lambda i=i: q.put(i * i)) for i in range(20)]; [x.start() for x in t]; [x.join() for x in t]; print(sorted(q.get() for _ in range(20)))'
+python3	python3 -c 'import subprocess, os, tempfile, pathlib; print(subprocess.run(["echo", "hi"], capture_output=True).stdout); d = tempfile.mkdtemp(); p = pathlib.Path(d, "ä"); p.write_text("ü"); print(p.read_text(), os.listdir(d), "%.17g" % 0.1, 2**100, float("1e-320"))'
+python3	python3 -c 'import ctypes, sqlite3, decimal, socket; print(ctypes.CDLL(None).abs(-3), sqlite3.connect(":memory:").execute("select 1+1").fetchall(), decimal.Decimal(2).sqrt(), socket.inet_aton("1.2.3.4"))'
+sqlite3	sqlite3 :memory: 'create table t(a, b); insert into t values (1, "x"), (2, "y"); select sum(a), group_concat(b) from t; select sqrt(2), upper("a"), printf("%.3f", 1.0005);'
+bc	echo 'scale=30; 4*a(1); 2^200' | bc -l
+file	file -b /etc/passwd; file -bL /bin/ls | cut -d, -f1-2
+procps	ps -o comm= -p 1 | wc -l; free | wc -l; uptime | grep -c load
+util-linux	echo 'a b' | column -t; lsblk --version | cut -d' ' -f1; uuidgen | wc -c; hexdump -C /etc/hostname | head -2; echo x | rev; mountpoint -q /; echo $?
+openssl	echo -n x | openssl dgst -sha256; openssl version | cut -d' ' -f1,2; openssl enc -aes-128-cbc -K 00 -iv 00 -in /etc/hostname 2>/dev/null | wc -c >/dev/null
+xz-utils	xz -9 </bin/ls | xz -d | cmp - /bin/ls && echo same; zstd -q </bin/ls 2>/dev/null | zstd -qd 2>/dev/null | cmp - /bin/ls && echo same
+binutils	readelf -h /bin/ls | grep Type; strings /bin/true | grep -c GLIBC; objdump -d /bin/true | wc -l

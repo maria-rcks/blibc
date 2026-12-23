@@ -97,7 +97,7 @@ A pattern becomes a small program. Its threads all run at once, and a table says
 
 ## The shared library and the loader
 
-Step 1 below is built, and most of step 2: `src/loader.blood`. The rest is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
+Steps 1 to 3 below are built, but not the checks of the protections: `src/loader.blood` and `src/dl.blood`. The rest is the plan. What it says about glibc was learned from its manual (`ld.so(8)`, `dlopen(3)`), the ELF gABI, the x86-64 psABI, U. Drepper's "ELF Handling For Thread-Local Storage", the symbol tables of Debian 13, and from watching glibc 2.41 run. Its source stays closed. musl's loader may be read, with credit.
 
 ### What Debian's programs ask for
 

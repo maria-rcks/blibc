@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is a first shared library, `out/lib/libc.so.6`, which is its own loader. Debian 13's `git` and `python3` run on it unchanged; its coreutils and `bash` don't start yet, because names are missing, and `dlopen` doesn't exist. **The loader is new: its protections are written and not yet checked. Use it only in a container.** A static program links only if blibc has everything it calls. busybox, Lua, SQLite, zstd and redis do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new, its protections are written and not yet checked, and it is only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -18,8 +18,8 @@ A static C library for Linux x86-64: 1,335 functions and 624 more names for them
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
-| Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `ld.so.cache`, preloading, copies, thread-local variables, constructors. Tried with two programs, no checks of its own yet |
-| **Missing** | `dlopen` and its relatives, lazy binding, message catalogs behind `gettext`, encodings with tables in `iconv`, complex and `_Float128` mathematics, what `libstdc++` needs, wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
+| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, complex and `_Float128` mathematics, wide `printf` and `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
@@ -41,7 +41,8 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
 | Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
-| Debian 13's own programs on the shared library, in a container | `git` makes, logs and checks a repository; `python3` runs with threads and its built-in modules. Tried by hand, not a suite yet |
+| Debian 13's own programs on the shared library, in a container (`check/debian.sh`) | 28 of 28 lines give the same output and exit code as on glibc |
+| Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:
 
@@ -63,6 +64,32 @@ Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused
 ### Memory that is given back
 
 What a program frees goes back to the kernel after about a second of rest. There is no helper thread. A later `malloc` or `free` does it, or the first call that waits: `poll`, `epoll_wait`, `read`, `accept`, `nanosleep`, a mutex or condition and others wait for half a second, give the memory back if nothing came, and go on waiting. That only happens when more than about 4 MiB is free. A program that frees and then computes without waiting or allocating keeps what it freed. `select` with a time limit, `clock_nanosleep` and `waitpid` don't give anything back that was freed in the last half second.
+
+## Debian programs that start
+
+Unchanged, from Debian 13, in a container where only glibc's files were replaced. `check/debian.sh` runs what is listed here and in `check/debian.list` on glibc too and compares. That they pass says that these uses work, not that all do. node has not been tried yet.
+
+| Package | Version | What was tried |
+|---|---|---|
+| coreutils | 9.7-3 | `ls`, `sort`, `cp`, `chmod`, `stat`, `du`, `date`, `id`, `factor` and others |
+| bash | 5.2.37-2+b10 | arithmetic, arrays, traps, jobs, process substitution, UTF-8 |
+| grep | 3.11-4 | basic, extended and Perl patterns |
+| sed | 4.9-2+deb13u1 | addresses, groups, `y` |
+| mawk | 1.3.4.20250131-1 | fields, arrays, `printf` |
+| findutils | 4.10.0-3 | `find`, `xargs` |
+| tar | 1.35+dfsg-3.1 | packs and unpacks, with gzip |
+| perl-base | 5.40.1-6+deb13u1 | hashes, patterns, users, services |
+| perl | 5.40.1-6+deb13u1 | modules in C: `POSIX`, `List::Util`, `Data::Dumper` |
+| git | 1:2.47.3-0+deb13u1 | init, commit, log, diff, clone, push, gc, blame, grep, fsck |
+| python3 | 3.13.5-1 | threads, processes, `json`, `re`, `hashlib`, `ctypes`, `sqlite3`, `decimal` |
+| sqlite3 | 3.46.1-7+deb13u2 | tables, sums, functions |
+| bc | 1.07.1-4 | 30 digits of pi |
+| file | 1:5.46-5 | text and ELF |
+| procps | 2:4.0.4-9 | `ps`, `free`, `uptime` |
+| util-linux | 2.41.5-0+deb13u1 | `column`, `lsblk`, `uuidgen`, `hexdump`, `mountpoint` |
+| openssl | 3.5.10-1~deb13u1 | a digest |
+| xz-utils | 5.8.1-1+deb13u2 | `xz` and `zstd`, there and back |
+| binutils | 2.44-3 | `readelf`, `strings`, `objdump` |
 
 ## Speed
 
