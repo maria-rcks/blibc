@@ -191,3 +191,14 @@ aio_return64 aio_return
 aio_suspend64 aio_suspend
 aio_cancel64 aio_cancel
 lio_listio64 lio_listio
+eaccess euidaccess
+__openat_2 __openat64_2
+preadv preadv64
+pwritev pwritev64
+preadv2 preadv64v2
+pwritev2 pwritev64v2
+lldiv ldiv
+imaxdiv ldiv
+__dcgettext dcgettext
+__dgettext dgettext
+_obstack_free obstack_free
