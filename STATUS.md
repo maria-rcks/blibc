@@ -54,7 +54,21 @@ Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused
 
 Same virtual machine. `check/start.sh`, `check/speed.sh` and `check/heapspeed.sh` repeat these. Ratios above 1 mean that blibc is faster than glibc.
 
-**Start-up**, microseconds from `vfork` to `waitpid` above an assembly program that only exits, median of 3,000: blibc 27, static musl 32, dynamic musl 147, static glibc 209, dynamic glibc 375. The machine was not quite quiet in this round; in a quieter one, with an earlier version, blibc took 10 and static musl 12 to 15.
+### Start-up
+
+Microseconds from `vfork` to `waitpid` above an assembly program that only exits. The program calls `malloc`, `snprintf` and `puts`. Median of 3,000 starts that alternate between the libraries on one core.
+
+| | Quiet machine, an earlier version | Busy machine, this version | System calls |
+|---|---|---|---|
+| **blibc, static** | **10** | **42** | 4 |
+| musl, static | 12 to 15 | 49 | 11 |
+| musl, dynamic | 80 to 91 | 204 | |
+| glibc, static | 122 to 142 | 297 | 18 |
+| glibc, dynamic | 202 to 215 | 522 | 36 |
+
+The virtual machine shares its hardware, and the second column was taken in a busy hour. Only numbers of the same column can be compared.
+
+### Allocator and functions
 
 **Allocator**, millions of operations a second, median of 2:
 
