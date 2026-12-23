@@ -30,15 +30,17 @@ progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=(); for l in $lib
 if has start; then ONE_CPU=$cpu "$B/spawn" $((N * 200)) "$b/none" "$b/hello.glibc-dynamic" | head -1 | cut -f2 | sed 's/^/an empty program\t/' | add start best glibc
   for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
   for l in $all glibc-dynamic musl-dynamic; do printf "$p/system-calls\t%s\n" "$(strace -o /dev/stdout "$b/$p.$l" 2>/dev/null | grep -c '^[a-z_0-9]*(')" | add start best $l; done; done; fi
+# one run of a program says little: with many threads some allocators need 0.2 s in one and 1.3 s in the next
+M=$((N * 3))
 if has heapprograms; then H=$O/mimalloc-bench/bench; mkdir -p "$B/data"; e=$H/espresso/largest.espresso
-  if [ "$S" = 1 ]; then progs heapprograms cfrac "$N" "$b/cfrac.@ 41757646344123832613190542166099121" "$heaps"; progs heapprograms espresso $((N / 2 + 1)) "$b/espresso.@ -s $e" "$heaps"; for t in 1 4 16; do progs heapprograms mstress/$t "$N" "$b/mstress.@ $t 50 8" "$heaps"; done
-  else progs heapprograms cfrac "$N" "$b/cfrac.@ 4175764634412486014593803028771" "$heaps"; for t in 1 4 8; do progs heapprograms mstress/$t "$N" "$b/mstress.@ $t 25 16" "$heaps"; done; fi
+  if [ "$S" = 1 ]; then progs heapprograms cfrac "$M" "$b/cfrac.@ 41757646344123832613190542166099121" "$heaps"; progs heapprograms espresso "$N" "$b/espresso.@ -s $e" "$heaps"; for t in 1 4 16; do progs heapprograms mstress/$t "$M" "$b/mstress.@ $t 50 8" "$heaps"; done
+  else progs heapprograms cfrac "$M" "$b/cfrac.@ 4175764634412486014593803028771" "$heaps"; for t in 1 4 8; do progs heapprograms mstress/$t "$M" "$b/mstress.@ $t 25 16" "$heaps"; done; fi
 fi
 if has programs; then d=$B/data; [ -s "$d/text" ] || cat "$O"/lua/*.[ch] "$O"/zstd/lib/*/*.[ch] | head -c 8000000 >"$d/text"; [ -s "$d/text.zst" ] || zstd -q -3 "$d/text" -o "$d/text.zst"; [ -s "$d/lines" ] || head -c 1500000 "$d/text" >"$d/lines"
   k=$([ "$S" = 1 ] && echo 1 || echo 2); w=$PWD/bench
-  progs programs lua/tables "$N" "$b/lua.@ $w/work.lua tables $((400000 / k))" "$all"; progs programs lua/strings "$N" "$b/lua.@ $w/work.lua strings $((120000 / k))" "$all"; progs programs lua/sort "$N" "$b/lua.@ $w/work.lua sort $((100000 / k))" "$all"
-  progs programs sqlite "$N" "$b/sqlite.@ :memory: <$w/work.sql" "$all"; progs programs zstd/pack "$N" "$b/zstd.@ -q -T1 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/pack-4-threads "$N" "$b/zstd.@ -q -T4 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/unpack "$((N * 3))" "$b/zstd.@ -q -d -c $d/text.zst" "$all"
-  progs programs busybox/sort "$N" "$b/busybox.@ sort $d/lines" "$all"; progs programs busybox/grep "$N" "$b/busybox.@ grep -E ^[a-z]+.*(size|len)[^a-z] $d/lines" "$all"; progs programs busybox/awk "$N" "$b/busybox.@ awk {n[\$1]++;s+=length(\$0)}END{print(length(n),s)} $d/lines" "$all"; progs programs busybox/sed "$N" "$b/busybox.@ sed s/[a-z]*_t/<&>/g $d/lines" "$all"; progs programs busybox/sha256sum "$N" "$b/busybox.@ sha256sum $d/text" "$all"; progs programs busybox/sh "$N" "$b/busybox.@ sh $w/work.sh $((20000 / k))" "$all"
+  progs programs lua/tables "$M" "$b/lua.@ $w/work.lua tables $((400000 / k))" "$all"; progs programs lua/strings "$M" "$b/lua.@ $w/work.lua strings $((120000 / k))" "$all"; progs programs lua/sort "$M" "$b/lua.@ $w/work.lua sort $((100000 / k))" "$all"
+  progs programs sqlite "$M" "$b/sqlite.@ :memory: <$w/work.sql" "$all"; progs programs zstd/pack "$M" "$b/zstd.@ -q -T1 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/pack-4-threads "$M" "$b/zstd.@ -q -T4 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/unpack "$M" "$b/zstd.@ -q -d -c $d/text.zst" "$all"
+  progs programs busybox/sort "$M" "$b/busybox.@ sort $d/lines" "$all"; progs programs busybox/grep "$M" "$b/busybox.@ grep -E ^[a-z]+.*(size|len)[^a-z] $d/lines" "$all"; progs programs busybox/awk "$M" "$b/busybox.@ awk {n[\$1]++;s+=length(\$0)}END{print(length(n),s)} $d/lines" "$all"; progs programs busybox/sed "$M" "$b/busybox.@ sed s/[a-z]*_t/<&>/g $d/lines" "$all"; progs programs busybox/sha256sum "$M" "$b/busybox.@ sha256sum $d/text" "$all"; progs programs busybox/sh "$M" "$b/busybox.@ sh $w/work.sh $((20000 / k))" "$all"
 fi
 # redis: ns a request, eight at a time from 50 connections
 if has programs; then for ((r = 0; r < N; r++)); do for l in $all; do [ -x "$b/redis.$l" ] || continue
