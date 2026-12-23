@@ -157,7 +157,7 @@ namespace libc;
 }
 fn log2_v3(x: f64) -> f64 needs { Raw } { log2_core(x, true) }
 fn log2_v1(x: f64) -> f64 needs { Raw } { log2_core(x, false) }
-@export("blc_log2") pub fn c_log2(x: f64) -> f64 needs { Raw } { if v3() { log2_v3(x) } else { log2_v1(x) } }
+@export("blc_log2") pub fn c_log2(x: f64) -> f64 needs { Raw } { if v3() || v3_after_all() { log2_v3(x) } else { log2_v1(x) } }
 
 @export("blc_log10") @overflow(wrap) pub fn c_log10(x0: f64) -> f64 needs { Raw } {
     let x = x0

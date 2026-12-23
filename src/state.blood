@@ -2,7 +2,7 @@
 /// which `Raw.tp()` points at. The first 64 bytes of the thread's block are the ABI's.
 namespace libc;
 
-pub const G_CPU: u64 = 0           // u64: CPU_* bits, 0 before start-up has looked
+pub const G_CPU: u64 = 0           // u64: CPU_* bits, 0 before anybody has asked
 pub const G_AUXV: u64 = 8
 pub const G_PAGE: u64 = 16
 pub const G_SECURE: u64 = 24       // u32: the program runs with more rights than its user
@@ -82,7 +82,9 @@ pub const T_LOCALE: u64 = 0x518    // this thread's own locale, or 0
 pub const T_H_ERRNO: u64 = 0x520   // u32
 pub const T_SIZE: u64 = 0x540
 
-/// Whether the processor has AVX2 and its companions.
+/// Whether nobody has asked the processor yet, and the answer is that it has AVX2 and its companions.
+@inline(always) pub fn v3_after_all() -> bool needs { Raw } { Raw.ld64(Raw.g()) == 0 && cpu_ask() }
+/// Whether the processor is known to have AVX2 and its companions.
 @inline(always) pub fn v3() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V3) != 0 }
 
 @inline(always) @overflow(wrap) pub fn set_errno(e: i32) needs { Raw } { Raw.st32(Raw.tp() + T_ERRNO, e.to_u32()) }

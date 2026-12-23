@@ -12,6 +12,9 @@ priv const PT_DYNAMIC: u32 = 2
 priv const PT_TLS: u32 = 7
 priv const PT_RELRO: u32 = 0x6474e552
 
+/// Asking the processor what it can do takes microseconds under a hypervisor, several times what the rest
+/// of the start takes. So nobody asks until there is work that repays it: a few hundred bytes, or mathematics.
+@inline(never) pub fn cpu_ask() -> bool needs { Raw } { Raw.st64(Raw.g() + G_CPU, cpu_look()); v3() }
 /// AVX2, FMA, BMI1, BMI2, MOVBE, F16C and LZCNT, and a kernel that saves the wide registers.
 @overflow(wrap) fn cpu_look() -> u64 needs { Raw } {
     let bits: u64 = CPU_READY
@@ -175,7 +178,6 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
         aux += 16
     }
     Raw.st64(g + G_PAGE, page)
-    Raw.st64(g + G_CPU, cpu_look())
     let bias: u64 = 0
     let fixed: u64 = 0
     let fixed_end: u64 = 0

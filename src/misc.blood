@@ -308,12 +308,13 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
     while n < most && is_digit(Raw.ld8(s)) { v = v * 10 + (Raw.ld8(s) - 0x30).to_i64(); s += 1; n += 1 }
     if v < lo || v > hi { -1 } else { v }
 }
-@overflow(wrap) fn time_name(mut s: u64, list: str, n: i32) -> i32 needs { Raw } {
+@overflow(wrap) fn time_name(mut s: u64, list: u64, n: i32) -> i32 needs { Raw } {
+    let w = list
     for i in 0i32..n {
-        let w = nth(list, i, n)
         let k = length(w)
         if c_strncasecmp(s, w, k) == 0 { s += k; return i }
         if c_strncasecmp(s, w, 3) == 0 { s += 3; return i }
+        w += k + 1
     }
     -1
 }
@@ -335,8 +336,8 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
         match c {
             0x25 => { if Raw.ld8(s) != 0x25 { return 0 }; s += 1 },
             0x6e | 0x74 => { while is_space(Raw.ld8(s)) { s += 1 } },
-            0x61 | 0x41 => { let i = time_name(mut s, DAYS, 7); if i < 0 { return 0 }; Raw.st32(tm + 24, i.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 16) },
-            0x62 | 0x42 | 0x68 => { let i = time_name(mut s, MONTHS, 12); if i < 0 { return 0 }; Raw.st32(tm + 16, i.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 2) },
+            0x61 | 0x41 => { let i = time_name(mut s, Raw.at(DAYS), 7); if i < 0 { return 0 }; Raw.st32(tm + 24, i.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 16) },
+            0x62 | 0x42 | 0x68 => { let i = time_name(mut s, Raw.at(MONTHS), 12); if i < 0 { return 0 }; Raw.st32(tm + 16, i.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 2) },
             0x64 | 0x65 => { v = time_digits(mut s, 1, 31, 2); if v < 0 { return 0 }; Raw.st32(tm + 12, v.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 1) },
             0x48 | 0x6b => { v = time_digits(mut s, 0, 23, 2); if v < 0 { return 0 }; Raw.st32(tm + 8, v.to_u32()); Raw.st32(w, 0) },
             0x49 | 0x6c => { v = time_digits(mut s, 1, 12, 2); if v < 0 { return 0 }; Raw.st32(tm + 8, (v % 12).to_u32()) },

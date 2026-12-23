@@ -33,6 +33,12 @@ namespace libc;
     let p = s & 0xfffffffffffffff0
     let m = Raw.eq16(p, 0) >> (s & 15).to_u32()
     if m != 0 { return std.u32.trailing_zeros(m).to_u64() }
+    for _ in 0..16 {
+        p += 16
+        m = Raw.eq16(p, 0)
+        if m != 0 { return p - s + std.u32.trailing_zeros(m).to_u64() }
+    }
+    if v3_after_all() { return p + 16 - s + length_v3(p + 16) }
     loop {
         p += 16
         m = Raw.eq16(p, 0)
@@ -60,6 +66,7 @@ namespace libc;
 }
 @overflow(wrap) fn find_v1(s: u64, c: u8, n: u64) -> u64 needs { Raw } {
     if n == 0 { return 0 }
+    if n >= 256 && n < 0x7fffffff && v3_after_all() { return find_v3(s, c, n) }
     let end = if s + n < s { std.u64.MAX } else { s + n }
     let p = s & 0xfffffffffffffff0
     let m = (Raw.eq16(p, c) >> (s & 15).to_u32()) << (s & 15).to_u32()
@@ -243,6 +250,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 @overflow(wrap) fn copy_v1(d: u64, s: u64, n: u64) needs { Raw } {
     if n < 16 { copy_small(d, s, n); return }
     if n <= 32 { Raw.cpe16(d, s, n); return }
+    if n >= 256 && v3_after_all() { copy_v3(d, s, n); return }
     if d - s >= n {
         let tail = Raw.ldv16(s + n - 16)
         let i: u64 = 0
@@ -295,6 +303,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 }
 @overflow(wrap) fn fill_v1(d: u64, c: u8, n: u64) needs { Raw } {
     if n < 32 { fill_small(d, c, n); return }
+    if n >= 256 && v3_after_all() { fill_v3(d, c, n); return }
     let i: u64 = 0
     while i + 16 <= n { Raw.set16(d + i, c); i += 16 }
     Raw.set16(d + n - 16, c)
@@ -409,6 +418,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     0
 }
 @overflow(wrap) fn compare_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if n >= 256 && v3_after_all() { return compare_v3(a, b, n) }
     let i: u64 = 0
     while i + 16 <= n {
         let m = Raw.ne16(a + i, b + i)

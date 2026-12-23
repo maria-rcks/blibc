@@ -118,7 +118,7 @@ priv const INF: u64 = 0x7ff0000000000000
 }
 fn log_v3(x: f64) -> f64 needs { Raw } { log_core(x, true) }
 fn log_v1(x: f64) -> f64 needs { Raw } { log_core(x, false) }
-@export("blc_log") pub fn c_log(x: f64) -> f64 needs { Raw } { if v3() { log_v3(x) } else { log_v1(x) } }
+@export("blc_log") pub fn c_log(x: f64) -> f64 needs { Raw } { if v3() || v3_after_all() { log_v3(x) } else { log_v1(x) } }
 
 /// 0 when the number isn't whole, 1 when it is odd, 2 when it is even.
 @overflow(wrap) fn whole_kind(iy: u64) -> u32 {
@@ -210,7 +210,7 @@ fn log_v1(x: f64) -> f64 needs { Raw } { log_core(x, false) }
 }
 fn pow_v3(x: f64, y: f64) -> f64 needs { Raw } { pow_core(x, y, true) }
 fn pow_v1(x: f64, y: f64) -> f64 needs { Raw } { pow_core(x, y, false) }
-@export("blc_pow") pub fn c_pow(x: f64, y: f64) -> f64 needs { Raw } { if v3() { pow_v3(x, y) } else { pow_v1(x, y) } }
+@export("blc_pow") pub fn c_pow(x: f64, y: f64) -> f64 needs { Raw } { if v3() || v3_after_all() { pow_v3(x, y) } else { pow_v1(x, y) } }
 
 // --- sine and cosine
 
