@@ -7,7 +7,7 @@ namespace libc;
 
 @export("blc_posix_spawnattr_init") pub fn c_spawnattr_init(a: u64) -> i32 needs { Raw } { let _ = fill(a, 0, 336); 0 }
 @export("blc_posix_spawnattr_destroy") pub fn c_spawnattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
-@export("blc_posix_spawnattr_setflags") pub fn c_spawnattr_setflags(a: u64, v: u32) -> i32 needs { Raw } { if (v & 0xff00) != 0 { return EINVAL }; Raw.st16(a, v.to_u16()); 0 }
+@export("blc_posix_spawnattr_setflags") pub fn c_spawnattr_setflags(a: u64, v: u32) -> i32 needs { Raw } { if (v & 0xfe00) != 0 { return EINVAL }; Raw.st16(a, v.to_u16()); 0 }
 @export("blc_posix_spawnattr_getflags") pub fn c_spawnattr_getflags(a: u64, o: u64) -> i32 needs { Raw } { Raw.st16(o, Raw.ld16(a)); 0 }
 @export("blc_posix_spawnattr_setpgroup") @overflow(wrap) pub fn c_spawnattr_setpgroup(a: u64, v: u32) -> i32 needs { Raw } { Raw.st32(a + 4, v); 0 }
 @export("blc_posix_spawnattr_getpgroup") @overflow(wrap) pub fn c_spawnattr_getpgroup(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + 4)); 0 }
@@ -25,7 +25,7 @@ namespace libc;
     Raw.pub_free(l)
     0
 }
-/// kind 1 close, 2 dup2, 3 open, 4 chdir, 5 fchdir
+/// kind 1 close, 2 dup2, 3 open, 4 chdir, 5 fchdir, 6 close from here on, 7 bring the group to the front of a terminal
 @overflow(wrap) fn action(a: u64, kind: u32, fd: u32, other: u32, path: u64, mode: u32) -> i32 needs { Raw } {
     if fd.to_i32() < 0 && kind != 4 { return EBADF }
     let n = Raw.ld32(a + 4)
@@ -52,6 +52,10 @@ namespace libc;
 @export("blc_posix_spawn_file_actions_addopen") pub fn c_actions_addopen(a: u64, fd: u32, path: u64, flags: u32, mode: u32) -> i32 needs { Raw } { action(a, 3, fd, flags, path, mode) }
 @export("blc_posix_spawn_file_actions_addchdir_np") pub fn c_actions_addchdir(a: u64, path: u64) -> i32 needs { Raw } { action(a, 4, 0, 0, path, 0) }
 @export("blc_posix_spawn_file_actions_addfchdir_np") pub fn c_actions_addfchdir(a: u64, fd: u32) -> i32 needs { Raw } { action(a, 5, fd, 0, 0, 0) }
+@export("blc_posix_spawn_file_actions_addclosefrom_np") pub fn c_actions_addclosefrom(a: u64, fd: u32) -> i32 needs { Raw } { action(a, 6, fd, 0, 0, 0) }
+@export("blc_posix_spawn_file_actions_addtcsetpgrp_np") pub fn c_actions_addtcsetpgrp(a: u64, fd: u32) -> i32 needs { Raw } { action(a, 7, fd, 0, 0, 0) }
+@export("blc_posix_spawnattr_setcgroup_np") @overflow(wrap) pub fn c_spawnattr_setcgroup(a: u64, fd: u32) -> i32 needs { Raw } { Raw.st32(a + 272, fd); 0 }
+@export("blc_posix_spawnattr_getcgroup_np") @overflow(wrap) pub fn c_spawnattr_getcgroup(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + 272)); 0 }
 
 /// The child's side: `w` is path, actions, attributes, argv, envp, whether to search PATH, the
 /// parent's mask, and a word for the error. It must change nothing else in memory.
@@ -69,7 +73,12 @@ namespace libc;
         if Raw.sys4(13, sig, 0, k + 32, 8) == 0 && (Raw.ld64(k + 32) > 1 || (force && Raw.ld64(k + 32) != 0)) { let _ = Raw.sys4(13, sig, k, 0, 8) }
         sig += 1
     }
-    if (flags & 0x80) != 0 { r = Raw.sys0(112) }
+    if (flags & 0x100) != 0 {
+        // into the control group before anything else: a 0 in its list stands for the one who writes
+        r = Raw.sys4(257, Raw.ld32(attr + 272).to_u64(), Raw.at("cgroup.procs\0"), 0x80001, 0)
+        if r >= 0 { let f = r.to_u64(); r = Raw.sys3(1, f, Raw.at("0\0"), 1); let _ = Raw.sys1(3, f) }
+    }
+    if r >= 0 && (flags & 0x80) != 0 { r = Raw.sys0(112) }
     if r >= 0 && (flags & 2) != 0 { r = Raw.sys2(109, 0, Raw.ld32(attr + 4).to_u64()) }
     if r >= 0 && (flags & 0x20) != 0 { r = Raw.sys3(144, 0, Raw.ld32(attr + 268).to_u64(), attr + 264) }
     else if r >= 0 && (flags & 0x10) != 0 { r = Raw.sys2(142, 0, attr + 264) }
@@ -88,6 +97,8 @@ namespace libc;
                 if r >= 0 && r.to_u64() != fd { let t = r.to_u64(); r = Raw.sys2(33, t, fd); let _ = Raw.sys1(3, t) }
             }
             else if kind == 4 { r = Raw.sys1(80, Raw.ld64(e + 16)) }
+            else if kind == 6 { r = Raw.sys3(436, fd, 0xffffffff, 0) }
+            else if kind == 7 { let group: [u64; 1] = [Raw.sys0(111).to_u64()]; r = Raw.sys3(16, fd, 0x5410, Raw.at_u64(mut group)) }
             else { r = Raw.sys1(81, fd) }
             if r < 0 { break }
         }

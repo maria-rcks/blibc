@@ -143,3 +143,62 @@ context_over:
 1:	xor %edi, %edi
 	call exit
 	hlt
+# clone(function, stack, flags, argument, parent's id, thread area, child's id): the child calls the function on the new
+# stack, and ends with its answer. By clone(2) and the psABI
+	fn clone
+	mov $-22, %rax
+	test %rdi, %rdi
+	jz 1f
+	test %rsi, %rsi
+	jz 1f
+	and $-16, %rsi
+	sub $16, %rsi
+	mov %rdi, (%rsi)
+	mov %rcx, 8(%rsi)
+	movslq %edx, %rdi
+	mov %r8, %rdx
+	mov %r9, %r8
+	mov 8(%rsp), %r10
+	mov $56, %eax
+	syscall
+	test %rax, %rax
+	js 1f
+	jz 2f
+	ret
+1:	neg %eax
+	push %rax
+	call __errno_location
+	pop %rcx
+	mov %ecx, (%rax)
+	mov $-1, %eax
+	ret
+2:	xor %ebp, %ebp
+	pop %rax
+	pop %rdi
+	call *%rax
+	mov %eax, %edi
+	mov $60, %eax
+	syscall
+	hlt
+	.weak __clone
+	.set __clone, clone
+# ns_msg_getflag(message, flag): the message comes by value, so it lies above the return address. By <arpa/nameser.h>
+	fn ns_msg_getflag
+	xor %eax, %eax
+	cmp $15, %edi
+	ja 1f
+	lea _ns_flagdata(%rip), %rdx
+	movzwl 26(%rsp), %eax
+	and (%rdx,%rdi,8), %eax
+	mov 4(%rdx,%rdi,8), %ecx
+	shr %cl, %eax
+1:	ret
+	.section .rodata
+	.weak _ns_flagdata
+	.type _ns_flagdata,@object
+	.size _ns_flagdata, 128
+	.balign 8
+_ns_flagdata:
+	.long 0x8000, 15, 0x7800, 11, 0x400, 10, 0x200, 9, 0x100, 8, 0x80, 7, 0x40, 6, 0x20, 5, 0x10, 4, 0xf, 0
+	.zero 48
+	.text

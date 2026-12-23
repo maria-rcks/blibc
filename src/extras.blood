@@ -296,6 +296,7 @@ fn c_dprintf_text(fd: u64, s: str) -> i64 needs { Raw } { Raw.say(s); 0 }
     let n: u64 = 0
     for i in 0..d.n { if Raw.ld16(w + i * 32) == 2 { let _ = copy(s + 20 + n * 16, w + i * 32, 16); n += 1 } }
     Raw.st32(s + 16, n.to_u32())
+    Raw.st8(s + 392, d.ndots.to_u8() & 15)
     0
 }
 @export("blc___res_nclose") pub fn c_res_nclose(s: u64) needs { Raw } { }
