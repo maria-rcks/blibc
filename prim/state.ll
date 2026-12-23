@@ -52,6 +52,8 @@ define i64 @blp_std_buf(i32 %i) alwaysinline nounwind {
   ret i64 %r
 }
 
+declare i32 @blc_form_loop(i64, i64, i64)
+define i64 @blp_form_loop() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_form_loop to i64) }
 declare void @blc_spawn_child(i64)
 define i64 @blp_spawn_child() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_spawn_child to i64) }
 

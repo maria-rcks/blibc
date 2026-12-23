@@ -416,7 +416,19 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
     say(mut o, p, end - p)
 }
 
-@overflow(wrap) fn format(mut o: Out, fmt: u64, va: u64) -> i32 needs { Raw } {
+/// A program with conversions of its own (src/hooks.blood) has another loop.
+@inline(always) @overflow(wrap) fn format(mut o: Out, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let t = Raw.ld64(Raw.g() + G_FORMS)
+    if t == 0 { return format_plain(mut o, fmt, va) }
+    let words: [u64; 5] = [o.f, o.p, o.end, o.total, 0]
+    let w = Raw.at_u64(mut words)
+    let r = Raw.call3(Raw.ld64(t), w, fmt, va).to_u32().to_i32()
+    o.p = Raw.ld64(w + 8)
+    o.total = Raw.ld64(w + 24)
+    o.bad = Raw.ld64(w + 32) != 0
+    r
+}
+@overflow(wrap) fn format_plain(mut o: Out, fmt: u64, va: u64) -> i32 needs { Raw } {
     let first = errno()
     let a = Args { va: va, table: 0, next: 0 }
     let table: u64 = 0

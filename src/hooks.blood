@@ -1,0 +1,211 @@
+/// printf with conversions, lengths and types of the program's own, by <printf.h> and the GNU C Library's manual,
+/// "Customizing printf". A program that registers none has nothing of this in it: src/print.blood calls it by an address.
+namespace libc;
+
+// The table: where the loop is, a function and one that tells its arguments for each letter, 16 lengths, and the types
+priv const HOOK_LETTERS: u64 = 64
+priv const HOOK_LENGTHS: u64 = 4160
+priv const HOOK_TYPES: u64 = 4288
+priv const HOOK_SIZE: u64 = 4800
+@overflow(wrap) fn hooks_table() -> u64 needs { Raw } {
+    let at = Raw.g() + G_FORMS
+    let t = Raw.ald64(at)
+    if t != 0 { return t }
+    let n = c_calloc(1, HOOK_SIZE)
+    if n == 0 { return 0 }
+    Raw.st64(n, Raw.form_loop())
+    Raw.ast64(at, n)
+    n
+}
+@export("blc_register_printf_specifier") @overflow(wrap) pub fn c_register_printf_specifier(letter: i32, f: u64, info: u64) -> i32 needs { Raw } {
+    if letter < 0 || letter > 255 { set_errno(EINVAL); return -1 }
+    let t = hooks_table()
+    if t == 0 { return -1 }
+    let e = t + HOOK_LETTERS + letter.to_u64() * 16
+    Raw.st64(e + 8, info)
+    Raw.st64(e, if info == 0 { 0 } else { f })
+    0
+}
+/// The answer is a bit in the program's part of struct printf_info.
+@export("blc_register_printf_modifier") @overflow(wrap) pub fn c_register_printf_modifier(s: u64) -> i32 needs { Raw } {
+    let n = c_wcslen(s)
+    if n == 0 { set_errno(EINVAL); return -1 }
+    for i in 0..n { if Raw.ld32(s + i * 4) > 255 { set_errno(EINVAL); return -1 } }
+    let t = hooks_table()
+    if t == 0 { return -1 }
+    for i in 0..16 {
+        let e = t + HOOK_LENGTHS + i * 8
+        if Raw.ld64(e) != 0 { continue }
+        let c = c_malloc(n + 1)
+        if c == 0 { return -1 }
+        for k in 0..=n { Raw.st8(c + k, Raw.ld32(s + k * 4).to_u8()) }
+        Raw.st64(e, c)
+        return 1i32 << i.to_i32()
+    }
+    set_errno(28)
+    -1
+}
+@export("blc_register_printf_type") @overflow(wrap) pub fn c_register_printf_type(f: u64) -> i32 needs { Raw } {
+    let t = hooks_table()
+    if t == 0 { return -1 }
+    let n = Raw.ld64(t + HOOK_TYPES)
+    if n >= 60 { set_errno(28); return -1 }
+    Raw.st64(t + HOOK_TYPES + 8 + n * 8, f)
+    Raw.st64(t + HOOK_TYPES, n + 1)
+    // the first eight are the header's
+    8 + n.to_i32()
+}
+/// Where the length stands in a conversion: behind flags, width and precision.
+@overflow(wrap) fn length_at(p0: u64) -> u64 needs { Raw } {
+    let p = p0
+    loop { let c = Raw.ld8(p); if c == 0x2d || c == 0x2b || c == 0x20 || c == 0x23 || c == 0x30 || c == 0x27 || c == 0x49 { p += 1 } else { break } }
+    for turn in 0..2 {
+        if Raw.ld8(p) == 0x2a { p += 1 } else { if turn == 1 && Raw.ld8(p) == 0x2d { p += 1 }; while Raw.ld8(p) >= 0x30 && Raw.ld8(p) <= 0x39 { p += 1 } }
+        if turn == 0 { if Raw.ld8(p) != 0x2e { break }; p += 1 }
+    }
+    p
+}
+@overflow(wrap) fn put_plain(end: u64, v: i64) -> u64 needs { Raw } { if v == 0 { Raw.st8(end - 1, 0x30); end - 1 } else { put_digits(end, v.to_u64(), 10, false) } }
+/// A conversion in letters again, with its width and precision as numbers. `tail` is length and letter.
+@overflow(wrap) fn spell(b: u64, flags: u32, width: i64, prec: i64, tail: u64) needs { Raw } {
+    let w = b
+    let t: [u8; 24] = [0u8; 24]
+    let e = Raw.addr(mut t) + 24
+    Raw.st8(w, 0x25)
+    w += 1
+    for i in 0..7 { if ((flags >> i.to_u32()) & 1) != 0 { Raw.st8(w, Raw.ld8(Raw.at("-+ #0'I\0") + i)); w += 1 } }
+    if width > 0 { let q = put_plain(e, width); let _ = copy(w, q, e - q); w += e - q }
+    if prec >= 0 { let q = put_plain(e, prec); Raw.st8(w, 0x2e); let _ = copy(w + 1, q, e - q); w += 1 + (e - q) }
+    let _ = c_strcpy(w, tail)
+}
+/// Fetches the arguments and calls the program's function. It writes to a stream in memory, whose text then goes where all goes.
+@overflow(wrap) fn hook_call(mut o: Out, t: u64, f: u64, ip: u64, kp: u64, zp: u64, count: u64, va: u64) -> i32 needs { Raw } {
+    // each argument in a place of its own, and a list of the places
+    let need: u64 = 0
+    for i in 0..count { need += ((if (Raw.ld32(kp + i * 4) & 0xff) >= 8 { Raw.ld32(zp + i * 4).to_u64() } else { 0 }) + 47) & 0xfffffffffffffff0 }
+    let room = c_calloc(1, need + 144)
+    if room == 0 { return -1 }
+    let at = room + 128
+    for i in 0..count {
+        let kind = Raw.ld32(kp + i * 4)
+        let base = (kind & 0xff).to_u64()
+        Raw.st64(room + i * 8, at)
+        if (kind & 0x800) != 0 || base < 6 { Raw.st64(at, va_word(va)) }
+        else if base < 8 {
+            if (kind & 0x100) != 0 { let (x, y) = va_long_double(va); Raw.st64(at, x); Raw.st64(at + 8, y) }
+            else if base == 7 { Raw.st64(at, va_double(va)) } else { Raw.st32(at, real(va_double(va)).to_f32().to_bits()) }
+        } else if base - 8 < Raw.ld64(t + HOOK_TYPES) {
+            // for these the list leads to a pointer, and that to the argument
+            Raw.st64(at, at + 16)
+            let _ = Raw.call2(Raw.ld64(t + HOOK_TYPES + 8 + (base - 8) * 8), at + 16, va)
+        }
+        at += ((if base >= 8 { Raw.ld32(zp + i * 4).to_u64() } else { 0 }) + 47) & 0xfffffffffffffff0
+    }
+    let text: [u64; 2] = [0, 0]
+    let tp = Raw.at_u64(mut text)
+    let g = c_open_memstream(tp, tp + 8)
+    if g == 0 { c_free(room); return -1 }
+    let k = Raw.call3(f, g, ip, room).to_u32().to_i32()
+    let _ = c_fclose(g)
+    if k >= 0 { say(mut o, Raw.ld64(tp), Raw.ld64(tp + 8)) }
+    Raw.pub_free(Raw.ld64(tp))
+    c_free(room)
+    k
+}
+/// One text of a format after the other. `w` is an Out in five words, and `format` calls this in place of its own loop.
+@export("blc_form_loop") @overflow(wrap) pub fn c_form_loop(w: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let t = Raw.ld64(Raw.g() + G_FORMS)
+    let first = errno()
+    let o = Out { f: Raw.ld64(w), p: Raw.ld64(w + 8), end: Raw.ld64(w + 16), total: Raw.ld64(w + 24), bad: false }
+    let r: i32 = 0
+    let p = fmt
+    while r == 0 {
+        let q = find_or_end(p, 0x25)
+        if q != p { say(mut o, p, q - p) }
+        if Raw.ld8(q) == 0 { break }
+        p = q + 1
+        if Raw.ld8(p) == 0x25 { say(mut o, p, 1); p += 1; continue }
+        // formats that number their arguments have only the usual conversions
+        let m = length_at(p)
+        if Raw.ld8(m) == 0x24 { set_errno(first); if format_plain(mut o, q, va) < 0 { r = -1 }; break }
+        let user: u32 = 0
+        let skip: u64 = 0
+        for i in 0..16 {
+            let l = Raw.ld64(t + HOOK_LENGTHS + i * 8)
+            if l == 0 { break }
+            let k = length(l)
+            if k > skip && compare_text(m, l, k) == 0 { skip = k; user = 1u32 << i.to_u32() }
+        }
+        // the conversion without the program's own length
+        let one: [u8; 128] = [0u8; 128]
+        let b = Raw.addr(mut one)
+        let tail: [u8; 16] = [0u8; 16]
+        let e = Raw.addr(mut tail)
+        let n: u64 = 0
+        let z = m + skip
+        while skip == 0 && n < 8 { let c = Raw.ld8(z + n); if c == 0x68 || c == 0x6c || c == 0x71 || c == 0x6a || c == 0x7a || c == 0x74 || c == 0x5a || c == 0x4c { Raw.st8(e + n, c); n += 1 } else { break } }
+        let conv = Raw.ld8(z + n)
+        if conv == 0 || m - p > 60 { set_errno(EINVAL); r = -1; break }
+        Raw.st8(e + n, conv)
+        let _ = copy(b, p, m - p)
+        let _ = c_strcpy(b + (m - p), e)
+        let s = parse_spec(b)
+        p = z + n + 1
+        let f = Raw.ld64(t + HOOK_LETTERS + conv.to_u64() * 16)
+        // struct printf_info: precision, width, letter, a row of bits, the program's bits, what fills
+        let info: [u8; 24] = [0u8; 24]
+        let ip = Raw.addr(mut info)
+        let count: i32 = -1
+        let kinds: [u64; 8] = [0; 8]
+        let sizes: [u64; 8] = [0; 8]
+        let kp = Raw.at_u64(mut kinds)
+        let zp = Raw.at_u64(mut sizes)
+        if f != 0 {
+            let c = if n == 0 { 0 } else { Raw.ld8(e) }
+            let twice = n > 1 && Raw.ld8(e + 1) == c
+            let long = c == 0x6c || c == 0x7a || c == 0x5a || c == 0x6a || c == 0x74
+            let bits: u32 = (if c == 0x4c || c == 0x71 || (c == 0x6c && twice) { 1 } else { 0 }) | (if c == 0x68 && !twice { 2 } else { 0 }) | (if long { 4 } else { 0 }) | (if (s.flags & L_ALT) != 0 { 8 } else { 0 }) | (if (s.flags & L_SPACE) != 0 { 16 } else { 0 })
+                | (if (s.flags & L_LEFT) != 0 { 32 } else { 0 }) | (if (s.flags & L_PLUS) != 0 { 64 } else { 0 }) | (if (s.flags & L_GROUP) != 0 { 128 } else { 0 }) | (if c == 0x68 && twice { 512 } else { 0 }) | (if (s.flags & 64) != 0 { 2048 } else { 0 })
+            // -2^31 stands for a number that comes as an argument
+            Raw.st32(ip, if s.prec == -2 { 0x80000000 } else { s.prec.to_i32().to_u32() })
+            Raw.st32(ip + 4, if s.width == -2 { 0x80000000 } else { s.width.to_u32() })
+            Raw.st32(ip + 8, conv.to_u32())
+            Raw.st32(ip + 12, bits | (user << 16))
+            Raw.st32(ip + 16, if (s.flags & L_ZERO) != 0 && (s.flags & L_LEFT) == 0 { 0x30 } else { 0x20 })
+            count = Raw.call4(Raw.ld64(t + HOOK_LETTERS + conv.to_u64() * 16 + 8), ip, 16, kp, zp).to_u32().to_i32()
+            if count > 16 { set_errno(EINVAL); r = -1; break }
+        }
+        let flags = s.flags
+        let width = s.width
+        let prec = s.prec
+        if width == -2 { width = va_word(va).to_u32().to_i32().to_i64(); if width < 0 { flags = flags | L_LEFT; width = 0 - width } }
+        if prec == -2 { prec = va_word(va).to_u32().to_i32().to_i64(); if prec < 0 { prec = -1 } }
+        // a function may leave this one to the usual conversion, by answering -2: then the arguments are taken once more
+        let before: [u64; 3] = [0, 0, 0]
+        let bp = Raw.at_u64(mut before)
+        let _ = copy(bp, va, 24)
+        let usual = f == 0
+        if !usual && count < 0 { Raw.st32(kp, if is_float(conv) { if s.size == 5 || s.size == 4 { 0x107 } else { 7 } } else { 0x200 }); count = 1 }
+        let k: i32 = 0
+        if !usual {
+            Raw.st32(ip, prec.to_i32().to_u32())
+            Raw.st32(ip + 4, width.to_u32())
+            if s.width == -2 && (flags & L_LEFT) != 0 { Raw.st32(ip + 12, Raw.ld32(ip + 12) | 32) }
+            k = hook_call(mut o, t, f, ip, kp, zp, count.to_u64(), va)
+            if k == -2 { let _ = copy(va, bp, 24); usual = true }
+        }
+        if usual {
+            spell(b, flags, width, prec, e)
+            set_errno(first)
+            if width >= 0x7fffffff || prec >= 0x7fffffff { set_errno(EOVERFLOW); r = -1 } else if format_plain(mut o, b, va) < 0 { r = -1 }
+            continue
+        }
+        if k < 0 { r = -1 }
+    }
+    Raw.st64(w + 8, o.p)
+    Raw.st64(w + 24, o.total)
+    Raw.st64(w + 32, if o.bad { 1 } else { 0 })
+    if r < 0 || o.bad { return -1 }
+    if o.total > 0x7fffffff { set_errno(EOVERFLOW); return -1 }
+    o.total.to_i32()
+}
