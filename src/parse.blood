@@ -1,0 +1,302 @@
+/// Reading numbers from text.
+namespace libc;
+
+@inline(always) @overflow(wrap) pub fn is_space(c: u8) -> bool { c == 32 || c.wrapping_sub(9) < 5 }
+@inline(always) @overflow(wrap) pub fn is_digit(c: u8) -> bool { c.wrapping_sub(0x30) < 10 }
+/// A letter or digit as a number up to 35, or 99.
+@inline(always) @overflow(wrap) fn digit_value(c: u8) -> u64 {
+    if is_digit(c) { return (c - 0x30).to_u64() }
+    let l = c | 32
+    if l.wrapping_sub(0x61) < 26 { (l - 0x57).to_u64() } else { 99 }
+}
+
+/// The size of the number, its sign, whether it went over 2^64, and where it ended (`s` if there is none).
+struct Whole { v: u64, neg: bool, over: bool, end: u64 }
+@overflow(wrap) fn read_whole(s: u64, base0: i32, binary: bool) -> Whole needs { Raw } {
+    let p = s
+    while is_space(Raw.ld8(p)) { p += 1 }
+    let neg = Raw.ld8(p) == 0x2d
+    if neg || Raw.ld8(p) == 0x2b { p += 1 }
+    let base = base0.to_i64().to_u64()
+    if Raw.ld8(p) == 0x30 {
+        let x = Raw.ld8(p + 1) | 32
+        if (base == 0 || base == 16) && x == 0x78 && digit_value(Raw.ld8(p + 2)) < 16 { p += 2; base = 16 }
+        else if binary && (base == 0 || base == 2) && x == 0x62 && digit_value(Raw.ld8(p + 2)) < 2 { p += 2; base = 2 }
+        else if base == 0 { base = 8 }
+    }
+    if base == 0 { base = 10 }
+    let start = p
+    let v: u64 = 0
+    let over = false
+    loop {
+        let d = digit_value(Raw.ld8(p))
+        if d >= base { break }
+        if std.u64.mul_hi(v, base) != 0 || v * base + d < d { over = true }
+        v = v * base + d
+        p += 1
+    }
+    Whole { v: v, neg: neg, over: over, end: if p == start { s } else { p } }
+}
+@overflow(wrap) fn to_signed(s: u64, end: u64, base: i32, binary: bool) -> i64 needs { Raw } {
+    if base < 0 || base == 1 || base > 36 { set_errno(EINVAL); return 0 }
+    let w = read_whole(s, base, binary)
+    if end != 0 { Raw.st64(end, w.end) }
+    if w.end == s { return 0 }
+    let top: u64 = if w.neg { 0x8000000000000000 } else { 0x7fffffffffffffff }
+    if w.over || w.v > top { set_errno(ERANGE); return top.to_i64() }
+    if w.neg { (0 - w.v).to_i64() } else { w.v.to_i64() }
+}
+@overflow(wrap) fn to_unsigned(s: u64, end: u64, base: i32, binary: bool) -> u64 needs { Raw } {
+    if base < 0 || base == 1 || base > 36 { set_errno(EINVAL); return 0 }
+    let w = read_whole(s, base, binary)
+    if end != 0 { Raw.st64(end, w.end) }
+    if w.end == s { return 0 }
+    if w.over { set_errno(ERANGE); return std.u64.MAX }
+    if w.neg { 0 - w.v } else { w.v }
+}
+// programs built against glibc 2.38 or newer ask for the forms that know 0b1010
+@export("blc_strtol") pub fn c_strtol(s: u64, end: u64, base: i32) -> i64 needs { Raw } { to_signed(s, end, base, false) }
+@export("blc_strtoul") pub fn c_strtoul(s: u64, end: u64, base: i32) -> u64 needs { Raw } { to_unsigned(s, end, base, false) }
+@export("blc___isoc23_strtol") pub fn c_isoc23_strtol(s: u64, end: u64, base: i32) -> i64 needs { Raw } { to_signed(s, end, base, true) }
+@export("blc___isoc23_strtoul") pub fn c_isoc23_strtoul(s: u64, end: u64, base: i32) -> u64 needs { Raw } { to_unsigned(s, end, base, true) }
+@export("blc_atoi") pub fn c_atoi(s: u64) -> i32 needs { Raw } { to_signed(s, 0, 10, false).to_i32() }
+@export("blc_atol") pub fn c_atol(s: u64) -> i64 needs { Raw } { to_signed(s, 0, 10, false) }
+
+// --- floating point
+
+/// What a text says: kind 0 is a number, 1 infinity, 2 not a number, 3 nothing at all. A number is
+/// `m` (64 bits, the top one set, or 0) times 2 to the power `e`, and `more` says bits were cut off: less
+/// than half of the last one (`half` 0), exactly half (1) or more (2).
+struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: u64 }
+
+@overflow(wrap) fn same_word(p: u64, w: str, n: u64) -> bool needs { Raw } { c_strncasecmp(p, Raw.at(w), n) == 0 }
+
+@overflow(wrap) fn read_float(s: u64) -> Read needs { Raw } {
+    let r = Read { kind: 3, neg: false, m: 0, e: 0, more: false, half: 0, end: s }
+    let p = s
+    while is_space(Raw.ld8(p)) { p += 1 }
+    if Raw.ld8(p) == 0x2d { r.neg = true; p += 1 } else if Raw.ld8(p) == 0x2b { p += 1 }
+    if same_word(p, "inf", 3) { r.kind = 1; r.end = p + (if same_word(p, "infinity", 8) { 8 } else { 3 }); return r }
+    if same_word(p, "nan", 3) {
+        r.kind = 2
+        r.end = p + 3
+        if Raw.ld8(p + 3) == 0x28 {
+            let q = p + 4
+            while digit_value(Raw.ld8(q)) < 36 || Raw.ld8(q) == 0x5f { q += 1 }
+            if Raw.ld8(q) == 0x29 { r.end = q + 1 }
+        }
+        return r
+    }
+    if Raw.ld8(p) == 0x30 && (Raw.ld8(p + 1) | 32) == 0x78 && (digit_value(Raw.ld8(p + 2)) < 16 || (Raw.ld8(p + 2) == 0x2e && digit_value(Raw.ld8(p + 3)) < 16)) {
+        read_hex(p + 2, mut r)
+        return r
+    }
+    read_decimal(p, mut r)
+    r
+}
+/// An exponent after `e` or `p`, held within a range that no digit count can bring back.
+@overflow(wrap) fn read_exp(at: u64, letter: u8) -> (i64, u64) needs { Raw } {
+    if (Raw.ld8(at) | 32) != letter { return (0, at) }
+    let p = at + 1
+    let neg = Raw.ld8(p) == 0x2d
+    if neg || Raw.ld8(p) == 0x2b { p += 1 }
+    if !is_digit(Raw.ld8(p)) { return (0, at) }
+    let v: i64 = 0
+    while is_digit(Raw.ld8(p)) { if v < 100000000000 { v = v * 10 + (Raw.ld8(p) - 0x30).to_i64() }; p += 1 }
+    (if neg { 0 - v } else { v }, p)
+}
+@inline(always) fn clip(e: i64) -> i32 { if e > 1000000 { 1000000 } else if e < -1000000 { -1000000 } else { e.to_i32() } }
+
+@overflow(wrap) fn read_hex(at: u64, mut r: Read) needs { Raw } {
+    let p = at
+    let m: u64 = 0
+    let e: i64 = 0
+    let dot = false
+    let cut = false
+    r.kind = 0
+    loop {
+        let c = Raw.ld8(p)
+        if c == 0x2e && !dot { dot = true; p += 1; continue }
+        let d = digit_value(c)
+        if d > 15 { break }
+        if (m >> 60) == 0 { m = m << 4 | d; if dot { e -= 4 } } else { if !cut { cut = true; r.half = if d > 8 { 2 } else if d == 8 { 1 } else { 0 } } else if d != 0 && r.half == 1 { r.half = 2 }; if d != 0 { r.more = true }; if !dot { e += 4 } }
+        p += 1
+    }
+    let (x, end) = read_exp(p, 0x70)
+    r.end = end
+    if m == 0 { return }
+    let z = std.u64.leading_zeros(m)
+    r.m = m << z
+    r.e = clip(e + x - z.to_i64())
+}
+
+@overflow(wrap) fn read_decimal(at: u64, mut r: Read) needs { Raw } {
+    // find the digits that count: from the first that isn't 0, and where the point is among them
+    let p = at
+    let any = false
+    let dot = false
+    let point: i64 = 0
+    let first: u64 = 0
+    let last: u64 = 0
+    let count: i64 = 0
+    let v: u64 = 0
+    loop {
+        let c = Raw.ld8(p)
+        if c == 0x2e && !dot { dot = true; p += 1; continue }
+        if !is_digit(c) { break }
+        any = true
+        if c != 0x30 || first != 0 {
+            if first == 0 { first = p }
+            if c != 0x30 { last = p }
+            count += 1
+            if count <= 19 { v = v * 10 + (c - 0x30).to_u64() }
+            if !dot { point += 1 }
+        } else if dot { point -= 1 }
+        p += 1
+    }
+    if !any { return }
+    let (x, end) = read_exp(p, 0x65)
+    r.kind = 0
+    r.end = end
+    if first == 0 { return }
+    // the value is 0.DIGITS times 10 to the power `e10`
+    let e10 = point + x
+    if e10 > 5000 { r.m = 1u64 << 63; r.e = 1000000; return }
+    if e10 < -5100 { r.m = 1u64 << 63; r.e = -1000000; r.more = true; return }
+    let b: [u8; 1600] = [0u8; 1600]
+    if e10 < 400 && e10 > -420 { decimal_bits(Raw.addr(mut b), 50, 200, first, last, e10, mut r); return }
+    let big = c_malloc(16384)
+    if big == 0 { r.m = 0; return }
+    decimal_bits(big, 600, 1800, first, last, e10, mut r)
+    c_free(big)
+}
+/// Lays the digits out in a row of words with the units in word `unit`, and turns them into 64 bits.
+/// Digits past word `limit` can't decide a rounding by their value, only by being there.
+@overflow(wrap) fn decimal_bits(at: u64, unit: u64, limit: u64, first: u64, last: u64, e10: i64, mut r: Read) needs { Raw } {
+    // digit number i (from 0) stands at place i - e10 + 1, where place 0 is the units
+    let place = 1 - e10
+    let low = place + 8 + 9 * 100000
+    let w = (unit.to_i64() + low / 9 - 100000).to_u64()
+    let a = if w < unit { w } else { unit }
+    let i = a
+    while i <= w { dec_set(Dec { at: at, a: a, z: a, r: unit }, i, 0); i += 1 }
+    let slot = low % 9
+    let word: u64 = 0
+    let p = first
+    let rest = false
+    while p <= last {
+        let c = Raw.ld8(p)
+        p += 1
+        if c == 0x2e { continue }
+        if w >= limit { if c != 0x30 { rest = true; break }; continue }
+        word = word * 10 + (c - 0x30).to_u64()
+        slot += 1
+        if slot == 9 { Raw.st32(at + w * 4, word.to_u32()); word = 0; slot = 0; w += 1 }
+    }
+    if slot != 0 && w < limit { Raw.st32(at + w * 4, (word * pow10((9 - slot).to_u64())).to_u32()); w += 1 }
+    while w <= unit { Raw.st32(at + w * 4, 0); w += 1 }
+    if rest { Raw.st32(at + w * 4, 1); w += 1 }
+    let d = Dec { at: at, a: a, z: w, r: unit }
+    // bring the whole part to exactly 64 bits
+    let e: i32 = 0
+    loop {
+        let (v, fits) = dec_whole(d)
+        if !fits {
+            let words = unit - d.a
+            let n: u64 = if words > 2 { 9 } else { 1 }
+            d = dec_down(d, n)
+            e += n.to_i32()
+            continue
+        }
+        if (v >> 63) != 0 { r.m = v; r.e = e; r.more = dec_has_fraction(d); r.half = half_of(d); return }
+        let n = if v == 0 { 29 } else { std.u64.leading_zeros(v) }
+        if n > 29 { n = 29 }
+        d = dec_up(d, n)
+        e -= n.to_i32()
+    }
+}
+
+/// How the fraction compares with a half: 0 less, 1 equal, 2 more.
+@overflow(wrap) fn half_of(d: Dec) -> u32 needs { Raw } {
+    let v = dec_word(d, d.r + 1)
+    if v != 500000000 { return if v > 500000000 { 2 } else { 0 } }
+    let i = d.r + 2
+    while i < d.z { if Raw.ld32(d.at + i * 4) != 0 { return 2 }; i += 1 }
+    1
+}
+
+/// Rounds to `bits` of precision with the smallest exponent `low`. Answers the bits, the exponent of
+/// the last one, and whether something was lost.
+@overflow(wrap) fn round_to(r: Read, bits: i32, low: i32) -> (u64, i32, bool) {
+    let drop = 64 - bits
+    if r.e + drop < low { drop = low - r.e }
+    if drop <= 0 {
+        let up = r.half == 2 || (r.half == 1 && (r.m & 1) != 0)
+        let v = if up { r.m + 1 } else { r.m }
+        return if up && v == 0 { (1u64 << 63, r.e + 1, true) } else { (v, r.e, r.more) }
+    }
+    if drop > 64 { return (0, low, true) }
+    let n = drop.to_u64()
+    let kept = if n == 64 { 0 } else { r.m >> n }
+    let rest = if n == 64 { r.m } else { r.m & ((1u64 << n) - 1) }
+    let half = 1u64 << (n - 1)
+    if rest > half || (rest == half && (r.more || (kept & 1) != 0)) { kept += 1 }
+    (kept, r.e + drop, r.more || rest != 0)
+}
+@overflow(wrap) fn double_bits(r: Read) -> u64 needs { Raw } {
+    let sign: u64 = if r.neg { 0x8000000000000000 } else { 0 }
+    if r.kind == 1 { return sign | 0x7ff0000000000000 }
+    if r.kind == 2 { return sign | 0x7ff8000000000000 }
+    if r.m == 0 { return sign }
+    let (m, e, lost) = round_to(r, 53, -1074)
+    if m == 0x20000000000000 { m = 0x10000000000000; e += 1 }
+    if e > 971 { set_errno(ERANGE); return sign | 0x7ff0000000000000 }
+    if m < 0x10000000000000 { if lost { set_errno(ERANGE) }; return sign | m }
+    sign | (m & 0xfffffffffffff) | ((e + 1075).to_u64() << 52)
+}
+@overflow(wrap) fn float_bits(r: Read) -> u32 needs { Raw } {
+    let sign: u32 = if r.neg { 0x80000000 } else { 0 }
+    if r.kind == 1 { return sign | 0x7f800000 }
+    if r.kind == 2 { return sign | 0x7fc00000 }
+    if r.m == 0 { return sign }
+    let (m, e, lost) = round_to(r, 24, -149)
+    if m == 0x1000000 { m = 0x800000; e += 1 }
+    if e > 104 { set_errno(ERANGE); return sign | 0x7f800000 }
+    if m < 0x800000 { if lost { set_errno(ERANGE) }; return sign | m.to_u32() }
+    sign | (m.to_u32() & 0x7fffff) | ((e + 150).to_u32() << 23)
+}
+
+@export("blc_strtod") @overflow(wrap) pub fn c_strtod(s: u64, end: u64) -> f64 needs { Raw } {
+    let r = read_float(s)
+    if end != 0 { Raw.st64(end, r.end) }
+    if r.kind == 3 { return 0.0 }
+    std.f64.from_bits(double_bits(r))
+}
+@export("blc_strtof") @overflow(wrap) pub fn c_strtof(s: u64, end: u64) -> f32 needs { Raw } {
+    let r = read_float(s)
+    if end != 0 { Raw.st64(end, r.end) }
+    if r.kind == 3 { return 0.0 }
+    std.f32.from_bits(float_bits(r))
+}
+@export("blc_atof") pub fn c_atof(s: u64) -> f64 needs { Raw } { c_strtod(s, 0) }
+/// The 80-bit form, written to memory: Blood has no type for it. `strtold` in prim/varargs.ll loads it.
+@export("blc_strtold_to") @overflow(wrap) pub fn c_strtold_to(s: u64, end: u64, to: u64) needs { Raw } {
+    let r = read_float(s)
+    if end != 0 { Raw.st64(end, r.end) }
+    let sign: u32 = if r.neg { 0x8000 } else { 0 }
+    let m: u64 = 0
+    let se: u32 = 0
+    if r.kind == 1 { m = 1u64 << 63; se = 0x7fff }
+    else if r.kind == 2 { m = 3u64 << 62; se = 0x7fff }
+    else if r.kind == 0 && r.m != 0 {
+        let (v, e, lost) = round_to(r, 64, -16445)
+        if e > 16320 { set_errno(ERANGE); m = 1u64 << 63; se = 0x7fff }
+        else {
+            m = v
+            se = if (v >> 63) != 0 { (e + 16446).to_u32() } else { 0 }
+            if se == 0 && lost { set_errno(ERANGE) }
+        }
+    }
+    Raw.st64(to, m)
+    Raw.st16(to + 8, (se | (if r.kind == 3 { 0 } else { sign })).to_u16())
+}

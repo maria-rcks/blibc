@@ -1,0 +1,583 @@
+/// `printf`: one engine for streams, buffers and descriptors.
+namespace libc;
+
+/// Where the text goes: a stream, or memory from `p` to `end`. `total` counts what there was to say.
+struct Out { f: u64, p: u64, end: u64, total: u64, bad: bool }
+
+@inline(always) @overflow(wrap) fn say(mut o: Out, p: u64, n: u64) needs { Raw } {
+    o.total += n
+    if o.f != 0 { if put(o.f, p, n) != n { o.bad = true } }
+    else if o.p < o.end {
+        let k = if n < o.end - o.p { n } else { o.end - o.p }
+        let _ = copy(o.p, p, k)
+        o.p += k
+    }
+}
+@overflow(wrap) fn pad(mut o: Out, c: u8, n: i64) needs { Raw } {
+    if n <= 0 { return }
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    let _ = fill(p, c, 64)
+    let left = n.to_u64()
+    while left > 0 {
+        let k = if left < 64 { left } else { 64 }
+        say(mut o, p, k)
+        left -= k
+    }
+}
+
+// --- arguments: a va_list, or a table of 16 bytes for each when the format numbers them
+
+struct Args { va: u64, table: u64, next: u64 }
+
+@overflow(wrap) fn va_word(va: u64) -> u64 needs { Raw } {
+    let at = Raw.ld32(va)
+    if at < 48 { Raw.st32(va, at + 8); return Raw.ld64(Raw.ld64(va + 16) + at.to_u64()) }
+    let m = Raw.ld64(va + 8)
+    Raw.st64(va + 8, m + 8)
+    Raw.ld64(m)
+}
+@overflow(wrap) fn va_double(va: u64) -> u64 needs { Raw } {
+    let at = Raw.ld32(va + 4)
+    if at < 176 { Raw.st32(va + 4, at + 16); return Raw.ld64(Raw.ld64(va + 16) + at.to_u64()) }
+    let m = Raw.ld64(va + 8)
+    Raw.st64(va + 8, m + 8)
+    Raw.ld64(m)
+}
+@overflow(wrap) fn va_long_double(va: u64) -> (u64, u64) needs { Raw } {
+    let m = (Raw.ld64(va + 8) + 15) & 0xfffffffffffffff0
+    Raw.st64(va + 8, m + 16)
+    (Raw.ld64(m), Raw.ld64(m + 8))
+}
+/// Argument `pos` (from 1), or the next when it is 0.
+@overflow(wrap) fn arg_word(mut a: Args, pos: u64) -> u64 needs { Raw } { if a.table != 0 { Raw.ld64(a.table + (pos - 1) * 16) } else { va_word(a.va) } }
+
+priv const L_LEFT: u32 = 1
+priv const L_PLUS: u32 = 2
+priv const L_SPACE: u32 = 4
+priv const L_ALT: u32 = 8
+priv const L_ZERO: u32 = 16
+priv const L_GROUP: u32 = 32
+
+// lengths: 0 int, 1 hh, 2 h, 3 l, 4 ll q j z t, 5 L
+struct Spec { flags: u32, width: i64, prec: i64, size: u32, conv: u8, pos: u64, wpos: u64, ppos: u64, len: u64 }
+
+@overflow(wrap) fn number(mut p: u64) -> i64 needs { Raw } {
+    let v: i64 = 0
+    loop {
+        let c = Raw.ld8(p)
+        if c < 0x30 || c > 0x39 { return v }
+        if v < 0x7fffffff { v = v * 10 + (c - 0x30).to_i64() }
+        p += 1
+    }
+}
+/// Reads one conversion from after its `%`. A width or precision of -2 comes from the arguments.
+@overflow(wrap) fn parse_spec(at: u64) -> Spec needs { Raw } {
+    let s = Spec { flags: 0, width: 0, prec: -1, size: 0, conv: 0, pos: 0, wpos: 0, ppos: 0, len: 0 }
+    let p = at
+    if Raw.ld8(p) >= 0x31 && Raw.ld8(p) <= 0x39 {
+        let q = p
+        let n = number(mut q)
+        if Raw.ld8(q) == 0x24 { s.pos = n.to_u64(); p = q + 1 }
+    }
+    loop {
+        let c = Raw.ld8(p)
+        let f: u32 = if c == 0x2d { L_LEFT } else if c == 0x2b { L_PLUS } else if c == 0x20 { L_SPACE } else if c == 0x23 { L_ALT } else if c == 0x30 { L_ZERO } else if c == 0x27 { L_GROUP } else if c == 0x49 { 64 } else { 0 }
+        if f == 0 { break }
+        s.flags = s.flags | f
+        p += 1
+    }
+    if Raw.ld8(p) == 0x2a {
+        p += 1
+        s.width = -2
+        let q = p
+        let n = number(mut q)
+        if n > 0 && Raw.ld8(q) == 0x24 { s.wpos = n.to_u64(); p = q + 1 }
+    } else { s.width = number(mut p) }
+    if Raw.ld8(p) == 0x2e {
+        p += 1
+        if Raw.ld8(p) == 0x2a {
+            p += 1
+            s.prec = -2
+            let q = p
+            let n = number(mut q)
+            if n > 0 && Raw.ld8(q) == 0x24 { s.ppos = n.to_u64(); p = q + 1 }
+        } else if Raw.ld8(p) == 0x2d { p += 1; let _ = number(mut p) } else { s.prec = number(mut p) }
+    }
+    loop {
+        let c = Raw.ld8(p)
+        if c == 0x68 { s.size = if s.size == 2 { 1 } else { 2 } }
+        else if c == 0x6c { s.size = if s.size == 3 { 4 } else { 3 } }
+        else if c == 0x71 || c == 0x6a || c == 0x7a || c == 0x74 || c == 0x5a { s.size = 4 }
+        else if c == 0x4c { s.size = 5 }
+        else { break }
+        p += 1
+    }
+    s.conv = Raw.ld8(p)
+    s.len = p - at + (if s.conv == 0 { 0 } else { 1 })
+    s
+}
+@inline(always) fn is_float(c: u8) -> bool { let l = c | 32; l >= 0x65 && l <= 0x67 || l == 0x61 }
+
+/// A format that numbers its arguments is read twice: first to learn their kinds, in order.
+@overflow(wrap) fn number_args(fmt: u64, va: u64, table: u64) -> bool needs { Raw } {
+    let kinds: [u8; 128] = [0u8; 128]
+    let max: u64 = 0
+    let p = fmt
+    loop {
+        p = find_or_end(p, 0x25)
+        if Raw.ld8(p) == 0 { break }
+        let s = parse_spec(p + 1)
+        p += 1 + s.len
+        if s.conv == 0x25 || s.conv == 0x6d { continue }
+        if s.pos == 0 || s.pos > 127 || s.wpos > 127 || s.ppos > 127 { return false }
+        kinds[s.pos] = if is_float(s.conv) { if s.size == 5 { 3 } else { 2 } } else { 1 }
+        if s.wpos != 0 { kinds[s.wpos] = 1 }
+        if s.ppos != 0 { kinds[s.ppos] = 1 }
+        for n in [s.pos, s.wpos, s.ppos] { if n > max { max = n } }
+    }
+    for i in 1..=max {
+        let t = table + (i - 1) * 16
+        if kinds[i] == 3 { let (a, b) = va_long_double(va); Raw.st64(t, a); Raw.st64(t + 8, b) }
+        else { Raw.st64(t, if kinds[i] == 2 { va_double(va) } else { va_word(va) }) }
+    }
+    true
+}
+
+/// Writes `v` before `end`, and answers where it starts.
+@overflow(wrap) pub fn put_digits(end: u64, v: u64, base: u64, caps: bool) -> u64 needs { Raw } {
+    let p = end
+    let x = v
+    if base == 10 { while x != 0 { p -= 1; Raw.st8(p, (x % 10).to_u8() + 0x30); x = x / 10 }; return p }
+    let shift: u64 = if base == 16 { 4 } else if base == 8 { 3 } else { 1 }
+    let ten: u8 = if caps { 0x37 } else { 0x57 }
+    while x != 0 {
+        p -= 1
+        let d = (x & (base - 1)).to_u8()
+        Raw.st8(p, if d < 10 { d + 0x30 } else { d + ten })
+        x = x >> shift
+    }
+    p
+}
+
+/// A sign or prefix, zeros, and text, in a field of `width`.
+@overflow(wrap) fn field(mut o: Out, flags: u32, width: i64, head: u64, headn: u64, zeros: i64, text: u64, n: u64) needs { Raw } {
+    let z = if zeros > 0 { zeros } else { 0 }
+    let gap = width - headn.to_i64() - z - n.to_i64()
+    if (flags & (L_LEFT | L_ZERO)) == 0 { pad(mut o, 0x20, gap) }
+    say(mut o, head, headn)
+    if (flags & (L_LEFT | L_ZERO)) == L_ZERO { pad(mut o, 0x30, gap) }
+    pad(mut o, 0x30, z)
+    say(mut o, text, n)
+    if (flags & L_LEFT) != 0 { pad(mut o, 0x20, gap) }
+}
+
+@overflow(wrap) fn print_int(mut o: Out, s: Spec, flags: u32, width: i64, prec: i64, raw: u64) needs { Raw } {
+    let b: [u8; 88] = [0u8; 88]
+    let at = Raw.addr(mut b)
+    let head: u64 = 0
+    let c = s.conv
+    let v = raw
+    if c == 0x64 || c == 0x69 {
+        let x = if s.size == 0 { raw.to_i32().to_i64() } else if s.size == 1 { raw.to_i8().to_i64() } else if s.size == 2 { raw.to_i16().to_i64() } else { raw.to_i64() }
+        v = x.to_u64()
+        if x < 0 { v = 0 - v; Raw.st8(at, 0x2d); head = 1 }
+        else if (flags & L_PLUS) != 0 { Raw.st8(at, 0x2b); head = 1 }
+        else if (flags & L_SPACE) != 0 { Raw.st8(at, 0x20); head = 1 }
+    } else if c != 0x70 { v = if s.size == 0 { raw & 0xffffffff } else if s.size == 1 { raw & 255 } else if s.size == 2 { raw & 65535 } else { raw } }
+    let base: u64 = if c == 0x6f { 8 } else if c == 0x78 || c == 0x58 || c == 0x70 { 16 } else if (c | 32) == 0x62 { 2 } else { 10 }
+    let end = at + 88
+    let p = put_digits(end, v, base, c == 0x58)
+    let n = end - p
+    let least = if prec < 0 { 1 } else { prec }
+    if (flags & L_ALT) != 0 && base == 8 && least <= n.to_i64() { least = n.to_i64() + 1 }
+    if (flags & L_ALT) != 0 && base != 8 && base != 10 && v != 0 || c == 0x70 { Raw.st8(at, 0x30); Raw.st8(at + 1, if c == 0x70 { 0x78 } else { c }); head = 2 }
+    // a precision turns the 0 flag off
+    field(mut o, if prec >= 0 { flags & (L_ZERO ^ 0xffffffff) } else { flags }, width, at, head, least - n.to_i64(), p, n)
+}
+
+// --- floating point
+
+/// A number taken apart: `m` times 2 to the power `e`. Kind 0 is finite, 1 infinite, 2 not a number.
+struct Float { neg: bool, kind: u32, m: u64, e: i32 }
+
+@overflow(wrap) fn float_of(bits: u64) -> Float {
+    let e = ((bits >> 52) & 2047).to_i32()
+    let m = bits & 0xfffffffffffff
+    if e == 2047 { return Float { neg: (bits >> 63) != 0, kind: if m == 0 { 1 } else { 2 }, m: 0, e: 0 } }
+    if e == 0 { Float { neg: (bits >> 63) != 0, kind: 0, m: m, e: -1074 } }
+    else { Float { neg: (bits >> 63) != 0, kind: 0, m: m | 0x10000000000000, e: e - 1075 } }
+}
+@overflow(wrap) fn float_of_long(m: u64, se: u64) -> Float {
+    let e = (se & 0x7fff).to_i32()
+    let neg = (se & 0x8000) != 0
+    if e == 0x7fff { return Float { neg: neg, kind: if (m << 1) == 0 { 1 } else { 2 }, m: 0, e: 0 } }
+    Float { neg: neg, kind: 0, m: m, e: (if e == 0 { 1 } else { e }) - 16446 }
+}
+
+@overflow(wrap) fn print_float(mut o: Out, conv: u8, flags: u32, width: i64, prec: i64, x: Float, long: bool) needs { Raw } {
+    let sign: [u8; 8] = [0u8; 8]
+    let sp = Raw.addr(mut sign)
+    let sn: u64 = 0
+    let c: u8 = if x.neg { 0x2d } else if (flags & L_PLUS) != 0 { 0x2b } else if (flags & L_SPACE) != 0 { 0x20 } else { 0 }
+    if c != 0 { Raw.st8(sp, c); sn = 1 }
+    let caps = (conv & 32) == 0
+    if x.kind != 0 {
+        let t: [u8; 4] = if x.kind == 1 { [0x69, 0x6e, 0x66, 0] } else { [0x6e, 0x61, 0x6e, 0] }
+        let tp = Raw.addr(mut t)
+        if caps { Raw.st32(tp, Raw.ld32(tp) & 0xffdfdfdf) }
+        field(mut o, flags & (L_ZERO ^ 0xffffffff), width, sp, sn, 0, tp, 3)
+        return
+    }
+    if (conv | 32) == 0x61 { print_hex(mut o, conv, flags, width, prec, x, long, sp, sn); return }
+    // the double's room is small enough to clear each time; the long double's comes from the heap
+    if !long && x.e > -1075 {
+        let b: [u8; 704] = [0u8; 704]
+        print_decimal(mut o, conv, flags, width, prec, dec_from(Raw.addr(mut b), 38, x.m, x.e), sp, sn)
+    } else {
+        let b = c_malloc(10000)
+        if b == 0 { o.bad = true; return }
+        print_decimal(mut o, conv, flags, width, prec, dec_from(b, 560, x.m, x.e), sp, sn)
+        c_free(b)
+    }
+}
+
+@overflow(wrap) fn print_decimal(mut o: Out, conv: u8, flags: u32, width: i64, prec: i64, num: Dec, sp: u64, sn: u64) needs { Raw } {
+    let d = num
+    let kind = conv | 32
+    let p = if prec < 0 { 6 } else { prec }
+    let e = dec_exp(d)
+    let style = kind
+    if kind == 0x67 {
+        // the shorter of the two forms, with p significant digits
+        if p == 0 { p = 1 }
+        d = dec_round(d, p - 1 - e)
+        e = dec_exp(d)
+        if e < -4 || e >= p { style = 0x65; p -= 1 } else { style = 0x66; p = p - 1 - e }
+        if (flags & L_ALT) == 0 {
+            // digits after the point end at the last that isn't 0
+            let z = d.z
+            while z > d.r + 1 && Raw.ld32(d.at + z * 4 - 4) == 0 { z -= 1 }
+            let last: i64 = 0
+            let low = z - 1
+            let i = z
+            let found = false
+            while i > d.a { i -= 1; if Raw.ld32(d.at + i * 4) != 0 { low = i; found = true; break } }
+            if found {
+                let v = Raw.ld32(d.at + low * 4).to_u64()
+                let zeros: i64 = 0
+                while v % 10 == 0 { v = v / 10; zeros += 1 }
+                last = (low.to_i64() - d.r.to_i64()) * 9 - zeros
+            }
+            let need = if style == 0x65 { last + e } else { last }
+            if need < 0 { need = 0 }
+            if p > need { p = need }
+        }
+    } else if kind == 0x65 { d = dec_round(d, p - e); e = dec_exp(d) }
+    else { d = dec_round(d, p); e = dec_exp(d) }
+
+    let dot = p > 0 || (flags & L_ALT) != 0
+    let b: [u8; 24] = [0u8; 24]
+    let bp = Raw.addr(mut b)
+    if style == 0x65 {
+        // d.ddde+dd
+        let t: [u8; 24] = [0u8; 24]
+        let tp = Raw.addr(mut t)
+        let ae = if e < 0 { 0 - e } else { e }
+        let q = put_digits(tp + 24, ae.to_u64(), 10, false)
+        while tp + 24 - q < 2 { q -= 1; Raw.st8(q, 0x30) }
+        q -= 1
+        Raw.st8(q, if e < 0 { 0x2d } else { 0x2b })
+        q -= 1
+        Raw.st8(q, 0x45 | (conv & 32))
+        let en = tp + 24 - q
+        let n = 1 + (if dot { 1 } else { 0 }) + p + en.to_i64()
+        let gap = width - n - sn.to_i64()
+        lead(mut o, flags, gap, sp, sn)
+        dec_say(mut o, d, 0 - e, 1 - e, bp)
+        if dot { dot_say(mut o) }
+        dec_say(mut o, d, 1 - e, 1 - e + p, bp)
+        say(mut o, q, en)
+        if (flags & L_LEFT) != 0 { pad(mut o, 0x20, gap) }
+        return
+    }
+    let whole = if e > 0 { e + 1 } else { 1 }
+    let gap = width - whole - (if dot { 1 } else { 0 }) - p - sn.to_i64()
+    lead(mut o, flags, gap, sp, sn)
+    dec_say(mut o, d, 1 - whole, 1, bp)
+    if dot { dot_say(mut o) }
+    dec_say(mut o, d, 1, 1 + p, bp)
+    if (flags & L_LEFT) != 0 { pad(mut o, 0x20, gap) }
+}
+@overflow(wrap) fn dot_say(mut o: Out) needs { Raw } { let b: [u8; 1] = [0x2e]; say(mut o, Raw.addr(mut b), 1) }
+@overflow(wrap) fn lead(mut o: Out, flags: u32, gap: i64, sp: u64, sn: u64) needs { Raw } {
+    if (flags & (L_LEFT | L_ZERO)) == 0 { pad(mut o, 0x20, gap) }
+    say(mut o, sp, sn)
+    if (flags & (L_LEFT | L_ZERO)) == L_ZERO { pad(mut o, 0x30, gap) }
+}
+/// Says the digits at places `from` to `to` (not included): place 0 is the units, 1 the tenths.
+@overflow(wrap) fn dec_say(mut o: Out, d: Dec, from: i64, to: i64, b: u64) needs { Raw } {
+    let i = from
+    while i < to {
+        let q = i + 8 + 9 * 100000
+        let w = d.r.to_i64() + q / 9 - 100000
+        let skip = q % 9
+        if w >= d.z.to_i64() { pad(mut o, 0x30, to - i); return }
+        let v = if w < d.a.to_i64() { 0 } else { Raw.ld32(d.at + w.to_u64() * 4).to_u64() }
+        let k: u64 = 9
+        while k > 0 { k -= 1; Raw.st8(b + k, (v % 10).to_u8() + 0x30); v = v / 10 }
+        let n = 9 - skip
+        if n > to - i { n = to - i }
+        say(mut o, b + skip.to_u64(), n.to_u64())
+        i += n
+    }
+}
+
+@overflow(wrap) fn print_hex(mut o: Out, conv: u8, flags: u32, width: i64, prec: i64, x: Float, long: bool, sp: u64, sn: u64) needs { Raw } {
+    // the leading digit is 1 for a double, and the top four bits of a long double
+    let m = x.m
+    let e = x.e
+    let lead_digit: u64 = 0
+    if long {
+        e = if m == 0 { 0 } else { e + 60 }
+        lead_digit = m >> 60
+        m = m << 4
+    } else {
+        e = if m == 0 { 0 } else { e + 52 }
+        lead_digit = m >> 52
+        m = m << 12
+    }
+    if prec >= 0 && prec < 15 {
+        let drop = (64 - prec * 4).to_u64()
+        let rest = if drop == 64 { m } else { m & ((1u64 << drop) - 1) }
+        let half = 1u64 << (drop - 1)
+        let kept = if drop == 64 { 0 } else { m >> drop }
+        let odd = if drop == 64 { (lead_digit & 1) != 0 } else { (kept & 1) != 0 }
+        if rest > half || (rest == half && odd) {
+            if drop == 64 { lead_digit += 1 } else { kept += 1; if (kept >> (64 - drop)) != 0 { kept = 0; lead_digit += 1 } }
+            if long && lead_digit == 16 { lead_digit = 1; e += 4 }
+        }
+        m = if drop == 64 { 0 } else { kept << drop }
+    }
+    let b: [u8; 48] = [0u8; 48]
+    let p = Raw.addr(mut b)
+    let caps = (conv & 32) == 0
+    let letter: u8 = if caps { 0x37 } else { 0x57 }
+    Raw.st8(sp + sn, 0x30)
+    Raw.st8(sp + sn + 1, 0x58 | (conv & 32))
+    let ld = lead_digit.to_u8()
+    Raw.st8(p, if ld < 10 { ld + 0x30 } else { ld + letter })
+    let n: u64 = 1
+    if m != 0 || prec > 0 || (flags & L_ALT) != 0 { Raw.st8(p + 1, 0x2e); n = 2 }
+    let k: i64 = 0
+    while m != 0 && (prec < 0 || k < prec) {
+        let h = (m >> 60).to_u8()
+        Raw.st8(p + n, if h < 10 { h + 0x30 } else { h + letter })
+        m = m << 4
+        n += 1
+        k += 1
+    }
+    let zeros = if prec > k { prec - k } else { 0 }
+    let t: [u8; 16] = [0u8; 16]
+    let tp = Raw.addr(mut t)
+    let ae = if e < 0 { 0 - e } else { e }
+    let q = put_digits(tp + 16, ae.to_u64(), 10, false)
+    if ae == 0 { q -= 1; Raw.st8(q, 0x30) }
+    q -= 1
+    Raw.st8(q, if e < 0 { 0x2d } else { 0x2b })
+    q -= 1
+    Raw.st8(q, 0x50 | (conv & 32))
+    let gap = width - (sn + 2 + n + tp + 16 - q).to_i64() - zeros
+    lead(mut o, flags, gap, sp, sn + 2)
+    say(mut o, p, n)
+    pad(mut o, 0x30, zeros)
+    say(mut o, q, tp + 16 - q)
+    if (flags & L_LEFT) != 0 { pad(mut o, 0x20, gap) }
+}
+
+// --- the loop
+
+@overflow(wrap) fn format(mut o: Out, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let first = errno()
+    let a = Args { va: va, table: 0, next: 0 }
+    let table: u64 = 0
+    let p = fmt
+    loop {
+        let q = find_or_end(p, 0x25)
+        if q != p { say(mut o, p, q - p) }
+        if Raw.ld8(q) == 0 { break }
+        p = q + 1
+        if Raw.ld8(p) == 0x25 { say(mut o, p, 1); p += 1; continue }
+        let s = parse_spec(p)
+        if s.pos != 0 && table == 0 {
+            table = c_malloc(2048)
+            if table == 0 || !number_args(fmt, va, table) { c_free(table); set_errno(EINVAL); return -1 }
+            a.table = table
+        }
+        if s.conv == 0 { set_errno(EINVAL); o.bad = true; break }
+        p += s.len
+        let flags = s.flags
+        let width = s.width
+        if width == -2 {
+            width = arg_word(mut a, s.wpos).to_i32().to_i64()
+            if width < 0 { flags = flags | L_LEFT; width = 0 - width }
+        }
+        let prec = s.prec
+        if prec == -2 { prec = arg_word(mut a, s.ppos).to_i32().to_i64(); if prec < 0 { prec = -1 } }
+        if width >= 0x7fffffff || prec >= 0x7fffffff { set_errno(EOVERFLOW); c_free(table); return -1 }
+        let c = s.conv
+        if c == 0x73 && s.size < 3 || c == 0x6d {
+            let t = if c == 0x6d { c_strerror(first) } else { arg_word(mut a, s.pos) }
+            if t == 0 { t = if prec < 0 || prec >= 6 { Raw.at("(null)\0") } else { Raw.at("\0") } }
+            let n = if prec < 0 { length(t) } else { c_strnlen(t, prec.to_u64()) }
+            field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, t, n)
+        } else if c == 0x64 || c == 0x69 || c == 0x75 || c == 0x78 || c == 0x58 || c == 0x6f || (c | 32) == 0x62 {
+            print_int(mut o, s, flags, width, prec, arg_word(mut a, s.pos))
+        } else if c == 0x70 {
+            let v = arg_word(mut a, s.pos)
+            if v == 0 { field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.at("(nil)"), 5) } else { print_int(mut o, s, flags, width, prec, v) }
+        } else if c == 0x63 && s.size < 3 {
+            let b: [u8; 1] = [arg_word(mut a, s.pos).to_u8()]
+            field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.addr(mut b), 1)
+        } else if is_float(c) {
+            if s.size == 5 {
+                let (m, se) = if a.table != 0 { (Raw.ld64(a.table + (s.pos - 1) * 16), Raw.ld64(a.table + (s.pos - 1) * 16 + 8)) } else { va_long_double(va) }
+                print_float(mut o, c, flags, width, prec, float_of_long(m, se), true)
+            } else {
+                let v = if a.table != 0 { Raw.ld64(a.table + (s.pos - 1) * 16) } else { va_double(va) }
+                print_float(mut o, c, flags, width, prec, float_of(v), false)
+            }
+        } else if c == 0x6e {
+            let at = arg_word(mut a, s.pos)
+            if s.size == 1 { Raw.st8(at, o.total.to_u8()) } else if s.size == 2 { Raw.st16(at, o.total.to_u16()) } else if s.size == 0 { Raw.st32(at, o.total.to_u32()) } else { Raw.st64(at, o.total) }
+        } else if c == 0x73 || c == 0x53 {
+            print_wide(mut o, flags, width, prec, arg_word(mut a, s.pos))
+        } else if c == 0x63 || c == 0x43 {
+            let w: [u8; 8] = [0u8; 8]
+            let wp = Raw.addr(mut w)
+            Raw.st32(wp, arg_word(mut a, s.pos).to_u32())
+            let b: [u8; 4] = [0u8; 4]
+            let n = put_utf8(Raw.addr(mut b), Raw.ld32(wp))
+            field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.addr(mut b), n)
+        } else {
+            // not a conversion: glibc shows it as it was written
+            say(mut o, q, p - q)
+        }
+    }
+    if table != 0 { c_free(table) }
+    if o.bad { return -1 }
+    if o.total > 0x7fffffff { set_errno(EOVERFLOW); return -1 }
+    o.total.to_i32()
+}
+/// UTF-8 for one character, and its length.
+@overflow(wrap) pub fn put_utf8(p: u64, c: u32) -> u64 needs { Raw } {
+    if c < 0x80 { Raw.st8(p, c.to_u8()); return 1 }
+    if c < 0x800 { Raw.st8(p, (c >> 6).to_u8() | 0xc0); Raw.st8(p + 1, (c & 63).to_u8() | 0x80); return 2 }
+    if c < 0x10000 { Raw.st8(p, (c >> 12).to_u8() | 0xe0); Raw.st8(p + 1, ((c >> 6) & 63).to_u8() | 0x80); Raw.st8(p + 2, (c & 63).to_u8() | 0x80); return 3 }
+    Raw.st8(p, (c >> 18).to_u8() | 0xf0)
+    Raw.st8(p + 1, ((c >> 12) & 63).to_u8() | 0x80)
+    Raw.st8(p + 2, ((c >> 6) & 63).to_u8() | 0x80)
+    Raw.st8(p + 3, (c & 63).to_u8() | 0x80)
+    4
+}
+@overflow(wrap) fn print_wide(mut o: Out, flags: u32, width: i64, prec: i64, at: u64) needs { Raw } {
+    if at == 0 { field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.at("(null)\0"), 6); return }
+    let b: [u8; 4] = [0u8; 4]
+    let bp = Raw.addr(mut b)
+    let n: u64 = 0
+    let i = at
+    while Raw.ld32(i) != 0 {
+        let k = put_utf8(bp, Raw.ld32(i))
+        if prec >= 0 && (n + k).to_i64() > prec { break }
+        n += k
+        i += 4
+    }
+    let gap = width - n.to_i64()
+    if (flags & L_LEFT) == 0 { pad(mut o, 0x20, gap) }
+    let j = at
+    while j < i { let k = put_utf8(bp, Raw.ld32(j)); say(mut o, bp, k); j += 4 }
+    if (flags & L_LEFT) != 0 { pad(mut o, 0x20, gap) }
+}
+
+@export("blc_vfprintf") @overflow(wrap) pub fn c_vfprintf(f: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
+    hold(f)
+    let r: i32 = 0
+    if (Raw.ld32(f + F_MODE) & (FM_NONE | FM_COOKIE)) == FM_NONE && (Raw.ld32(f + F_MODE) & FM_WRITE) != 0 {
+        // a stream without a buffer borrows one, so that a message is one write
+        let b: [u8; 1024] = [0u8; 1024]
+        let p = Raw.addr(mut b)
+        let _ = flush(f)
+        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_NONE ^ 0xffffffff)) | FM_WRITING)
+        Raw.st64(f + F_BUF, p)
+        Raw.st64(f + F_BUF_END, p + 1024)
+        Raw.st64(f + F_WBASE, p)
+        Raw.st64(f + F_WPTR, p)
+        Raw.st64(f + F_WEND, p)
+        let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
+        r = format(mut o, fmt, va)
+        if flush(f) < 0 { r = -1 }
+        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_WRITING ^ 0xffffffff)) | FM_NONE)
+        for w in [F_BUF, F_BUF_END, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + w, 0) }
+    } else {
+        let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
+        r = format(mut o, fmt, va)
+    }
+    release(f)
+    r
+}
+@export("blc_vprintf") pub fn c_vprintf(fmt: u64, va: u64) -> i32 needs { Raw } { c_vfprintf(Raw.ld64(Raw.v_stdout()), fmt, va) }
+@export("blc_vsnprintf") @overflow(wrap) pub fn c_vsnprintf(p: u64, size: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let end = if size == 0 { p } else if p + (size - 1) < p { std.u64.MAX } else { p + size - 1 }
+    let o = Out { f: 0, p: p, end: end, total: 0, bad: false }
+    let r = format(mut o, fmt, va)
+    if size != 0 { Raw.st8(o.p, 0) }
+    r
+}
+@export("blc_vsprintf") pub fn c_vsprintf(p: u64, fmt: u64, va: u64) -> i32 needs { Raw } { c_vsnprintf(p, std.u64.MAX, fmt, va) }
+@export("blc_vasprintf") @overflow(wrap) pub fn c_vasprintf(at: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
+    // most results fit in the first try
+    let keep: [u8; 24] = [0u8; 24]
+    let k = Raw.addr(mut keep)
+    let _ = copy(k, va, 24)
+    let p = Raw.pub_malloc(128)
+    if p == 0 { return -1 }
+    let r = c_vsnprintf(p, 128, fmt, va)
+    if r >= 128 {
+        let q = Raw.pub_realloc(p, r.to_u64() + 1)
+        if q == 0 { Raw.pub_free(p); return -1 }
+        p = q
+        r = c_vsnprintf(p, r.to_u64() + 1, fmt, k)
+    }
+    if r < 0 { Raw.pub_free(p); return -1 }
+    Raw.st64(at, p)
+    r
+}
+@export("blc_vdprintf") @overflow(wrap) pub fn c_vdprintf(fd: i32, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let s: [u8; 256] = [0u8; 256]
+    let f = Raw.addr(mut s)
+    Raw.st32(f + F_FLAGS, 0xfbad0000)
+    Raw.st32(f + F_FD, fd.to_u32())
+    Raw.st32(f + F_MODE, FM_WRITE | FM_NONE | FM_SET)
+    c_vfprintf(f, fmt, va)
+}
+@export("blc___vsnprintf_chk") pub fn c_vsnprintf_chk(p: u64, size: u64, how: i32, room: u64, fmt: u64, va: u64) -> i32 needs { Raw } { if size > room { c_chk_fail() }; c_vsnprintf(p, size, fmt, va) }
+@export("blc___vsprintf_chk") @overflow(wrap) pub fn c_vsprintf_chk(p: u64, how: i32, room: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
+    let r = c_vsnprintf(p, room, fmt, va)
+    if r >= 0 && r.to_u64() >= room { c_chk_fail() }
+    r
+}
+@export("blc___vfprintf_chk") pub fn c_vfprintf_chk(f: u64, how: i32, fmt: u64, va: u64) -> i32 needs { Raw } { c_vfprintf(f, fmt, va) }
+@export("blc___vprintf_chk") pub fn c_vprintf_chk(how: i32, fmt: u64, va: u64) -> i32 needs { Raw } { c_vprintf(fmt, va) }
+@export("blc___vasprintf_chk") pub fn c_vasprintf_chk(at: u64, how: i32, fmt: u64, va: u64) -> i32 needs { Raw } { c_vasprintf(at, fmt, va) }
+@export("blc___vdprintf_chk") pub fn c_vdprintf_chk(fd: i32, how: i32, fmt: u64, va: u64) -> i32 needs { Raw } { c_vdprintf(fd, fmt, va) }
+
+@export("blc_perror") @overflow(wrap) pub fn c_perror(s: u64) needs { Raw } {
+    let t = c_strerror(errno())
+    let b: [u8; 512] = [0u8; 512]
+    let p = Raw.addr(mut b)
+    let o = Out { f: 0, p: p, end: p + 511, total: 0, bad: false }
+    if s != 0 && Raw.ld8(s) != 0 { say(mut o, s, length(s)); pad(mut o, 0x3a, 1); pad(mut o, 0x20, 1) }
+    say(mut o, t, length(t))
+    pad(mut o, 10, 1)
+    let _ = c_fwrite(p, 1, o.p - p, Raw.ld64(Raw.v_stderr()))
+}

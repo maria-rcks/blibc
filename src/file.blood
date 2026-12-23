@@ -369,6 +369,8 @@ priv const BUF: u64 = 16384
 @export("blc_getdelim") @overflow(wrap) pub fn c_getdelim(line: u64, size: u64, stop: i32, f: u64) -> i64 needs { Raw } {
     if line == 0 || size == 0 { set_errno(EINVAL); return -1 }
     hold(f)
+    // like glibc, nothing is read once the stream has failed
+    if (Raw.ld32(f + F_FLAGS) & 0x20) != 0 { release(f); return -1 }
     let i: u64 = 0
     loop {
         let r = Raw.ld64(f + F_RPTR)
@@ -438,7 +440,9 @@ priv const BUF: u64 = 16384
     let fd = c_open3(path, flags.to_i64().to_u64(), 438)
     if fd < 0 { return 0 }
     let f = file_new(fd, flags)
-    if f == 0 { let _ = c_close(fd.to_u64()) }
+    if f == 0 { let _ = c_close(fd.to_u64()); return 0 }
+    // `ftell` on a stream that only appends starts at the end
+    if (flags & 0x403) == 0x401 { let _ = Raw.sys3(8, fd.to_u64(), 0, 2) }
     f
 }
 @export("blc_fdopen") @overflow(wrap) pub fn c_fdopen(fd: i32, how: u64) -> u64 needs { Raw } {

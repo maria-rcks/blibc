@@ -1,0 +1,137 @@
+/// Exact decimal arithmetic for printing and reading floating-point numbers: a number is a row of
+/// 32-bit words of nine decimal digits each, with word `r` holding the units. Doubling and halving
+/// such a row is exact, so the digits that come out are the true ones, however many are asked for.
+/// (The same representation as in musl, by Rich Felker; this code is our own.)
+namespace libc;
+
+/// Words `a` to `z` (not included) are in use, at 4 bytes each from `at`.
+@derive(Copy) pub struct Dec { at: u64, a: u64, z: u64, r: u64 }
+
+priv const E9: u64 = 1000000000
+
+@inline(always) @overflow(wrap) pub fn dec_word(d: Dec, i: u64) -> u64 needs { Raw } { if i >= d.a && i < d.z { Raw.ld32(d.at + i * 4).to_u64() } else { 0 } }
+@inline(always) @overflow(wrap) pub fn dec_set(d: Dec, i: u64, v: u64) needs { Raw } { Raw.st32(d.at + i * 4, v.to_u32()) }
+
+/// Times 2 to the power `n`, for `n` up to 29.
+@overflow(wrap) pub fn dec_up(d: Dec, n: u64) -> Dec needs { Raw } {
+    let carry: u64 = 0
+    let i = d.z
+    while i > d.a {
+        i -= 1
+        let v = (Raw.ld32(d.at + i * 4).to_u64() << n) + carry
+        carry = v / E9
+        dec_set(d, i, v - carry * E9)
+    }
+    let a = d.a
+    if carry != 0 { a -= 1; dec_set(d, a, carry) }
+    let z = d.z
+    while z > a && z > d.r + 1 && Raw.ld32(d.at + z * 4 - 4) == 0 { z -= 1 }
+    Dec { at: d.at, a: a, z: z, r: d.r }
+}
+/// Divided by 2 to the power `n`, for `n` up to 9: one more word holds the rest exactly.
+@overflow(wrap) pub fn dec_down(d: Dec, n: u64) -> Dec needs { Raw } {
+    let carry: u64 = 0
+    let i = d.a
+    let low = (1u64 << n) - 1
+    let unit = E9 >> n
+    while i < d.z {
+        let v = Raw.ld32(d.at + i * 4).to_u64()
+        dec_set(d, i, (v >> n) + carry)
+        carry = unit * (v & low)
+        i += 1
+    }
+    let z = d.z
+    if carry != 0 { dec_set(d, z, carry); z += 1 }
+    let a = d.a
+    while a < z && a < d.r && Raw.ld32(d.at + a * 4) == 0 { a += 1 }
+    Dec { at: d.at, a: a, z: z, r: d.r }
+}
+
+/// `m` times 2 to the power `e`, in the room at `at`, with the units in word `r`.
+@overflow(wrap) pub fn dec_from(at: u64, r: u64, m: u64, e: i32) -> Dec needs { Raw } {
+    let d = Dec { at: at, a: r, z: r + 1, r: r }
+    dec_set(d, r, m % E9)
+    let rest = m / E9
+    let a = r
+    while rest != 0 { a -= 1; Raw.st32(at + a * 4, (rest % E9).to_u32()); rest = rest / E9 }
+    d = Dec { at: at, a: a, z: r + 1, r: r }
+    let k = e
+    while k > 0 { let n = if k > 29 { 29 } else { k }; d = dec_up(d, n.to_u64()); k -= n }
+    while k < 0 { let n = if k < -9 { 9 } else { 0 - k }; d = dec_down(d, n.to_u64()); k += n }
+    d
+}
+
+@overflow(wrap) pub fn pow10(n: u64) -> u64 {
+    let v: u64 = 1
+    for _ in 0..n { v = v * 10 }
+    v
+}
+@overflow(wrap) pub fn digits_of(v: u64) -> i64 {
+    let n: i64 = 1
+    let x = v
+    while x >= 10 { x = x / 10; n += 1 }
+    n
+}
+
+/// The power of ten of the first digit that isn't 0; 0 for zero itself.
+@overflow(wrap) pub fn dec_exp(d: Dec) -> i64 needs { Raw } {
+    let i = d.a
+    while i < d.z && Raw.ld32(d.at + i * 4) == 0 { i += 1 }
+    if i >= d.z { return 0 }
+    (d.r.to_i64() - i.to_i64()) * 9 + digits_of(Raw.ld32(d.at + i * 4).to_u64()) - 1
+}
+
+/// Keeps `n` digits after the point (fewer than none cuts into the whole part), rounding a tie to
+/// the even digit.
+@overflow(wrap) pub fn dec_round(d: Dec, n: i64) -> Dec needs { Raw } {
+    let q = n + 9 * 1000000
+    let w = (d.r.to_i64() + 1 + q / 9 - 1000000).to_u64()
+    if w.to_i64() >= d.z.to_i64() { return d }
+    let a = d.a
+    if w.to_i64() < 1 { return Dec { at: d.at, a: d.r, z: d.r, r: d.r } }
+    while a > w { a -= 1; dec_set(d, a, 0) }
+    let unit = pow10((9 - q % 9).to_u64())
+    let v = Raw.ld32(d.at + w * 4).to_u64()
+    let rem = v % unit
+    let more = false
+    let i = w + 1
+    while i < d.z { if Raw.ld32(d.at + i * 4) != 0 { more = true; break }; i += 1 }
+    let odd = if unit == E9 { w > a && (Raw.ld32(d.at + w * 4 - 4) & 1) != 0 } else { ((v / unit) & 1) != 0 }
+    let half = unit / 2
+    let up = rem > half || (rem == half && (more || odd))
+    v -= rem
+    if up {
+        v += unit
+        let k = w
+        while v >= E9 {
+            dec_set(d, k, v - E9)
+            k -= 1
+            if k < a { a = k; dec_set(d, k, 0) }
+            v = Raw.ld32(d.at + k * 4).to_u64() + 1
+        }
+        dec_set(d, k, v)
+    } else { dec_set(d, w, v) }
+    i = w + 1
+    while i <= d.r { dec_set(d, i, 0); i += 1 }
+    Dec { at: d.at, a: a, z: if w + 1 > d.r { w + 1 } else { d.r + 1 }, r: d.r }
+}
+
+/// The whole part when it is below 2^64, and whether it is.
+@overflow(wrap) pub fn dec_whole(d: Dec) -> (u64, bool) needs { Raw } {
+    let i = d.a
+    let v: u64 = 0
+    while i <= d.r {
+        let w = dec_word(d, i)
+        let hi = std.u64.mul_hi(v, E9)
+        let lo = v * E9
+        if hi != 0 || lo + w < lo { return (0, false) }
+        v = lo + w
+        i += 1
+    }
+    (v, true)
+}
+@overflow(wrap) pub fn dec_has_fraction(d: Dec) -> bool needs { Raw } {
+    let i = d.r + 1
+    while i < d.z { if Raw.ld32(d.at + i * 4) != 0 { return true }; i += 1 }
+    false
+}

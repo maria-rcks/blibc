@@ -46,6 +46,7 @@ define i64 @blp_stdout() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stdo
 define i64 @blp_stderr() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stderr to i64) }
 define i64 @blp_vstdin() alwaysinline nounwind { ret i64 ptrtoint (ptr @stdin to i64) }
 define i64 @blp_vstdout() alwaysinline nounwind { ret i64 ptrtoint (ptr @stdout to i64) }
+define i64 @blp_vstderr() alwaysinline nounwind { ret i64 ptrtoint (ptr @stderr to i64) }
 @blc_stdbuf = internal global [2 x [16384 x i8]] zeroinitializer, align 4096
 define i64 @blp_std_buf(i32 %i) alwaysinline nounwind {
   %p = getelementptr [16384 x i8], ptr @blc_stdbuf, i32 %i

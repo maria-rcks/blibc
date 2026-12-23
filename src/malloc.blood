@@ -174,6 +174,8 @@ priv const BIG_MAX: u64 = 67108864
     Raw.st32(s + S_FRESH, left - 1)
     Raw.st64(s + S_END, at + Raw.ld32(s + S_SIZE).to_u64())
     Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
+    // a slab in its second life may still say that this block was freed
+    Raw.st64(at + 8, 0)
     at
 }
 
@@ -226,11 +228,11 @@ priv const BIG_MAX: u64 = 67108864
 @inline(never) @overflow(wrap) fn big(n: u64, align: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     if n > 0x7fffffffffff0000 { set_errno(ENOMEM); return 0 }
-    let lead = if align <= 64 { 64 } else { align }
-    let size = (n + lead + 4095) & 0xfffffffffffff000
+    let lead = if align <= 128 { 128 } else { align }
+    let size = (n + lead + (if lead > 128 { 128 } else { 0 }) + 4095) & 0xfffffffffffff000
     if lead > SLAB / 2 { size = (n + align + 2 * SLAB + 4095) & 0xfffffffffffff000 }
     let m: u64 = 0
-    if lead <= 64 {
+    if lead <= 128 {
         // one that was freed a moment ago, if it isn't much too big
         lock(g + M_LOCK)
         for i in 0..32 {
@@ -252,10 +254,9 @@ priv const BIG_MAX: u64 = 67108864
     let flags: u32 = 0
     if m == 0 { m = map(size); flags = 2 }
     if m == 0 { set_errno(ENOMEM); return 0 }
-    let p = (m + 64 + lead - 1) & (0 - lead)
+    let p = (m + 128 + lead - 1) & (0 - lead)
     // the head is where `head_of` looks for it: at the slab's start, or just before the block
     let h = if (p & (SLAB - 1)) == 0 { p - 128 } else { p & (0 - SLAB) }
-    if lead <= 64 { h = m; p = m + 64 + 32 }
     Raw.st64(h + S_MAGIC, mark(h))
     Raw.st64(h + S_OWNER, 0)
     Raw.st32(h + S_SIZE, 0)
@@ -402,7 +403,8 @@ priv const BIG_MAX: u64 = 67108864
 @overflow(wrap) fn aligned(align: u64, n: u64) -> u64 needs { Raw } {
     if align <= 16 { return take(n) }
     if n > SMALL_MAX || align > 2048 || n + align > SMALL_MAX { return big(n, align) }
-    let p = take(n + align - 16)
+    // at least one byte, or the address could be the next block's
+    let p = take((if n == 0 { 1 } else { n }) + align - 16)
     if p == 0 { return 0 }
     let s = head_of(p)
     let q = (p + align - 1) & (0 - align)

@@ -1,0 +1,290 @@
+/// Sorting, the environment, random numbers and the rest of <stdlib.h> and <ctype.h>.
+namespace libc;
+
+// --- sorting
+
+@overflow(wrap) fn ask(f: u64, a: u64, b: u64, arg: u64) -> i32 needs { Raw } { Raw.call3(f, a, b, arg).to_i32() }
+@inline(always) @overflow(wrap) fn move_one(d: u64, s: u64, size: u64) needs { Raw } {
+    if size == 8 { Raw.st64(d, Raw.ld64(s)) } else if size == 4 { Raw.st32(d, Raw.ld32(s)) } else { let _ = copy(d, s, size) }
+}
+/// Merge sort, as in glibc: equal elements keep their order, and programs came to rely on that.
+@export("blc_qsort_r") @overflow(wrap) pub fn c_qsort_r(base: u64, n: u64, size: u64, f: u64, arg: u64) needs { Raw } {
+    if n < 2 || size == 0 { return }
+    // big elements are sorted by their addresses, and moved once
+    let far = size > 32
+    let unit = if far { 8 } else { size }
+    let b: [u8; 1024] = [0u8; 1024]
+    let need = if far { n * 16 + size } else { n * size }
+    let room = if need <= 1024 { Raw.addr(mut b) } else { c_malloc(need) }
+    if room == 0 { heap_sort(base, n, size, f, arg); return }
+    if !far { merge(base, n, size, room, false, f, arg) } else {
+        let at = room + n * 8
+        for i in 0..n { Raw.st64(at + i * 8, base + i * size) }
+        merge(at, n, 8, room, true, f, arg)
+        let one = room + n * 16
+        // follow each cycle of the order
+        for i in 0..n {
+            let from = Raw.ld64(at + i * 8)
+            if from == base + i * size { continue }
+            let _ = copy(one, base + i * size, size)
+            let hole = i
+            while from != base + i * size {
+                let _ = copy(base + hole * size, from, size)
+                Raw.st64(at + hole * 8, base + hole * size)
+                hole = (from - base) / size
+                from = Raw.ld64(at + hole * 8)
+            }
+            let _ = copy(base + hole * size, one, size)
+            Raw.st64(at + hole * 8, base + hole * size)
+        }
+    }
+    let _ = unit
+    if need > 1024 { c_free(room) }
+}
+@overflow(wrap) fn merge(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    if n <= 6 {
+        let i: u64 = 1
+        while i < n {
+            let j = i
+            move_one(room, p + i * size, size)
+            while j > 0 {
+                let prev = p + (j - 1) * size
+                if (if far { ask(f, Raw.ld64(prev), Raw.ld64(room), arg) } else { ask(f, prev, room, arg) }) <= 0 { break }
+                move_one(p + j * size, prev, size)
+                j -= 1
+            }
+            if j != i { move_one(p + j * size, room, size) }
+            i += 1
+        }
+        return
+    }
+    let h = n / 2
+    merge(p, h, size, room, far, f, arg)
+    merge(p + h * size, n - h, size, room, far, f, arg)
+    // in order already: nothing to merge
+    let l = p + (h - 1) * size
+    let r = p + h * size
+    if (if far { ask(f, Raw.ld64(l), Raw.ld64(r), arg) } else { ask(f, l, r, arg) }) <= 0 { return }
+    let _ = copy(room, p, h * size)
+    let a = room
+    let ae = room + h * size
+    let be = p + n * size
+    let o = p
+    while a < ae && r < be {
+        if (if far { ask(f, Raw.ld64(a), Raw.ld64(r), arg) } else { ask(f, a, r, arg) }) <= 0 { move_one(o, a, size); a += size } else { move_one(o, r, size); r += size }
+        o += size
+    }
+    if a < ae { let _ = copy(o, a, ae - a) }
+}
+@overflow(wrap) fn swap(a: u64, b: u64, size: u64) needs { Raw } {
+    for i in 0..size { let t = Raw.ld8(a + i); Raw.st8(a + i, Raw.ld8(b + i)); Raw.st8(b + i, t) }
+}
+/// When there is no memory: slower, and equal elements may change places.
+@overflow(wrap) fn heap_sort(p: u64, n: u64, size: u64, f: u64, arg: u64) needs { Raw } {
+    let start = n / 2
+    let end = n
+    while end > 1 {
+        if start > 0 { start -= 1 } else { end -= 1; swap(p, p + end * size, size) }
+        let at = start
+        loop {
+            let c = at * 2 + 1
+            if c >= end { break }
+            if c + 1 < end && ask(f, p + c * size, p + (c + 1) * size, arg) < 0 { c += 1 }
+            if ask(f, p + at * size, p + c * size, arg) >= 0 { break }
+            swap(p + at * size, p + c * size, size)
+            at = c
+        }
+    }
+}
+@export("blc_qsort") pub fn c_qsort(base: u64, n: u64, size: u64, f: u64) needs { Raw } { c_qsort_r(base, n, size, f, 0) }
+@export("blc_bsearch") @overflow(wrap) pub fn c_bsearch(key: u64, base: u64, n: u64, size: u64, f: u64) -> u64 needs { Raw } {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let m = lo + (hi - lo) / 2
+        let r = ask(f, key, base + m * size, 0)
+        if r == 0 { return base + m * size }
+        if r < 0 { hi = m } else { lo = m + 1 }
+    }
+    0
+}
+
+// --- the environment
+
+@overflow(wrap) fn env_slot(name: u64, n: u64) -> u64 needs { Raw } {
+    let e = Raw.ld64(Raw.g_environ())
+    if e == 0 { return 0 }
+    let first = Raw.ld8(name)
+    loop {
+        let s = Raw.ld64(e)
+        if s == 0 { return 0 }
+        if Raw.ld8(s) == first && compare_text(s, name, n) == 0 && Raw.ld8(s + n) == 0x3d { return e }
+        e += 8
+    }
+}
+@export("blc_getenv") @overflow(wrap) pub fn c_getenv(name: u64) -> u64 needs { Raw } {
+    let n = length(name)
+    if n == 0 { return 0 }
+    let e = env_slot(name, n)
+    if e == 0 { 0 } else { Raw.ld64(e) + n + 1 }
+}
+@export("blc_secure_getenv") pub fn c_secure_getenv(name: u64) -> u64 needs { Raw } { if Raw.ld32(Raw.g() + G_SECURE) != 0 { 0 } else { c_getenv(name) } }
+/// Puts "NAME=value" in the list, over the old one or at the end. The first growth copies the list.
+@overflow(wrap) fn env_put(text: u64, n: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    lock(g + G_ENV_LOCK)
+    let e = env_slot(text, n)
+    if e != 0 { Raw.st64(e, text); unlock(g + G_ENV_LOCK); return 0 }
+    let list = Raw.ld64(Raw.g_environ())
+    let count: u64 = 0
+    if list != 0 { while Raw.ld64(list + count * 8) != 0 { count += 1 } }
+    let own = Raw.ld64(g + G_ENV_OWN)
+    if list != own || own == 0 || count + 2 > Raw.ld64(g + G_ENV_CAP) {
+        let cap = count * 2 + 16
+        // the old list may still be read by somebody, so it stays
+        let p = Raw.pub_malloc(cap * 8)
+        if p == 0 { unlock(g + G_ENV_LOCK); return -1 }
+        let _ = copy(p, list, count * 8)
+        Raw.st64(g + G_ENV_OWN, p)
+        Raw.st64(g + G_ENV_CAP, cap)
+        list = p
+    }
+    Raw.st64(list + count * 8 + 8, 0)
+    Raw.st64(list + count * 8, text)
+    Raw.st64(Raw.g_environ(), list)
+    unlock(g + G_ENV_LOCK)
+    0
+}
+@overflow(wrap) fn bad_name(name: u64) -> bool needs { Raw } { name == 0 || Raw.ld8(name) == 0 || Raw.ld8(find_or_end(name, 0x3d)) != 0 }
+@export("blc_setenv") @overflow(wrap) pub fn c_setenv(name: u64, value: u64, over: i32) -> i32 needs { Raw } {
+    if bad_name(name) { set_errno(EINVAL); return -1 }
+    let n = length(name)
+    if over == 0 && env_slot(name, n) != 0 { return 0 }
+    let v = length(value)
+    let p = Raw.pub_malloc(n + v + 2)
+    if p == 0 { return -1 }
+    let _ = copy(p, name, n)
+    Raw.st8(p + n, 0x3d)
+    let _ = copy(p + n + 1, value, v + 1)
+    env_put(p, n)
+}
+@export("blc_unsetenv") @overflow(wrap) pub fn c_unsetenv(name: u64) -> i32 needs { Raw } {
+    if bad_name(name) { set_errno(EINVAL); return -1 }
+    let g = Raw.g()
+    let n = length(name)
+    lock(g + G_ENV_LOCK)
+    loop {
+        let e = env_slot(name, n)
+        if e == 0 { break }
+        while Raw.ld64(e) != 0 { Raw.st64(e, Raw.ld64(e + 8)); e += 8 }
+    }
+    unlock(g + G_ENV_LOCK)
+    0
+}
+@export("blc_putenv") @overflow(wrap) pub fn c_putenv(text: u64) -> i32 needs { Raw } {
+    let eq = find_or_end(text, 0x3d)
+    if Raw.ld8(eq) == 0 { return c_unsetenv(text) }
+    env_put(text, eq - text)
+}
+@export("blc_clearenv") pub fn c_clearenv() -> i32 needs { Raw } { Raw.st64(Raw.g_environ(), 0); 0 }
+
+// --- small arithmetic
+
+@export("blc_abs") @overflow(wrap) pub fn c_abs(v: i32) -> i32 needs { Raw } { if v < 0 { 0 - v } else { v } }
+@export("blc_labs") @overflow(wrap) pub fn c_labs(v: i64) -> i64 needs { Raw } { if v < 0 { 0 - v } else { v } }
+@export("blc_div") @overflow(wrap) pub fn c_div(a: i32, b: i32) -> u64 needs { Raw } { (a / b).to_u32().to_u64() | ((a % b).to_u32().to_u64() << 32) }
+@export("blc_ffs") pub fn c_ffs(v: u32) -> i32 needs { Raw } { if v == 0 { 0 } else { std.u32.trailing_zeros(v).to_i32() + 1 } }
+@export("blc_ffsl") pub fn c_ffsl(v: u64) -> i32 needs { Raw } { if v == 0 { 0 } else { std.u64.trailing_zeros(v).to_i32() + 1 } }
+
+// --- random numbers: POSIX's rand48 family's constants, stepped once and mixed
+
+@export("blc_srand") pub fn c_srand(seed: u32) needs { Raw } { Raw.st64(Raw.g() + G_RAND, seed.to_u64() + 1) }
+@export("blc_rand") @overflow(wrap) pub fn c_rand() -> i32 needs { Raw } {
+    let p = Raw.g() + G_RAND
+    let s = Raw.ld64(p)
+    let v = (if s == 0 { 2 } else { s }) + 0x9e3779b97f4a7c15
+    Raw.st64(p, v)
+    v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9
+    v = (v ^ (v >> 27)) * 0x94d049bb133111eb
+    ((v ^ (v >> 31)) >> 33).to_i32()
+}
+@export("blc_getentropy") pub fn c_getentropy(p: u64, n: u64) -> i32 needs { Raw } {
+    if n > 256 { set_errno(5); return -1 }
+    let r = ret(Raw.sys3(318, p, n, 0))
+    if r < 0 { -1 } else { 0 }
+}
+@export("blc_arc4random") pub fn c_arc4random() -> u32 needs { Raw } {
+    let b: [u8; 4] = [0u8; 4]
+    let p = Raw.addr(mut b)
+    let _ = Raw.sys3(318, p, 4, 0)
+    Raw.ld32(p)
+}
+
+// --- letters: the C locale. glibc's headers read these through three tables
+
+@export("blc_toupper") pub fn c_toupper(c: i32) -> i32 needs { Raw } { if c >= 0x61 && c <= 0x7a { c - 32 } else { c } }
+@export("blc_tolower") pub fn c_tolower(c: i32) -> i32 needs { Raw } { if c >= 0x41 && c <= 0x5a { c + 32 } else { c } }
+@export("blc_isalpha") @overflow(wrap) pub fn c_isalpha(c: i32) -> i32 needs { Raw } { if ((c | 32) - 0x61).to_u32() < 26 { 1024 } else { 0 } }
+@export("blc_isdigit") @overflow(wrap) pub fn c_isdigit(c: i32) -> i32 needs { Raw } { if (c - 0x30).to_u32() < 10 { 2048 } else { 0 } }
+@export("blc_isalnum") @overflow(wrap) pub fn c_isalnum(c: i32) -> i32 needs { Raw } { if (c - 0x30).to_u32() < 10 || ((c | 32) - 0x61).to_u32() < 26 { 8 } else { 0 } }
+@export("blc_isxdigit") @overflow(wrap) pub fn c_isxdigit(c: i32) -> i32 needs { Raw } { if (c - 0x30).to_u32() < 10 || ((c | 32) - 0x61).to_u32() < 6 { 4096 } else { 0 } }
+@export("blc_isspace") @overflow(wrap) pub fn c_isspace(c: i32) -> i32 needs { Raw } { if c == 32 || (c - 9).to_u32() < 5 { 8192 } else { 0 } }
+@export("blc_isupper") @overflow(wrap) pub fn c_isupper(c: i32) -> i32 needs { Raw } { if (c - 0x41).to_u32() < 26 { 256 } else { 0 } }
+@export("blc_islower") @overflow(wrap) pub fn c_islower(c: i32) -> i32 needs { Raw } { if (c - 0x61).to_u32() < 26 { 512 } else { 0 } }
+@export("blc_isprint") @overflow(wrap) pub fn c_isprint(c: i32) -> i32 needs { Raw } { if (c - 32).to_u32() < 95 { 16384 } else { 0 } }
+@export("blc_isgraph") @overflow(wrap) pub fn c_isgraph(c: i32) -> i32 needs { Raw } { if (c - 33).to_u32() < 94 { 32768 } else { 0 } }
+@export("blc_isblank") pub fn c_isblank(c: i32) -> i32 needs { Raw } { if c == 32 || c == 9 { 1 } else { 0 } }
+@export("blc_iscntrl") pub fn c_iscntrl(c: i32) -> i32 needs { Raw } { if (c >= 0 && c < 32) || c == 127 { 2 } else { 0 } }
+@export("blc_ispunct") pub fn c_ispunct(c: i32) -> i32 needs { Raw } { if c_isgraph(c) != 0 && c_isalnum(c) == 0 { 4 } else { 0 } }
+
+/// Runs a program found along PATH, unless its name has a slash.
+@export("blc_execvpe") @overflow(wrap) pub fn c_execvpe(file: u64, argv: u64, envp: u64) -> i32 needs { Raw } {
+    if Raw.ld8(file) == 0 { set_errno(ENOENT); return -1 }
+    if Raw.ld8(find_or_end(file, 0x2f)) != 0 { return run_file(file, argv, envp) }
+    let path = c_getenv(Raw.at("PATH\0"))
+    if path == 0 { path = Raw.at("/bin:/usr/bin\0") }
+    let n = length(file)
+    let denied = false
+    let b: [u8; 4352] = [0u8; 4352]
+    let p = Raw.addr(mut b)
+    loop {
+        let end = find_or_end(path, 0x3a)
+        let k = end - path
+        if n < 256 && k < 4090 {
+            let _ = copy(p, path, k)
+            if k != 0 { Raw.st8(p + k, 0x2f); k += 1 }
+            let _ = copy(p + k, file, n + 1)
+            let _ = run_file(p, argv, envp)
+            let e = errno()
+            if e == 13 { denied = true } else if e != ENOENT && e != 20 { return -1 }
+        }
+        if Raw.ld8(end) == 0 { break }
+        path = end + 1
+    }
+    set_errno(if denied { 13 } else { ENOENT })
+    -1
+}
+/// A file without `#!` is a script for the shell.
+@overflow(wrap) fn run_file(p: u64, argv: u64, envp: u64) -> i32 needs { Raw } {
+    let r = Raw.sys3(59, p, argv, envp)
+    if r == -8 {
+        let n: u64 = 0
+        while Raw.ld64(argv + n * 8) != 0 { n += 1 }
+        let a = Raw.pub_malloc(n * 8 + 24)
+        if a == 0 { return -1 }
+        Raw.st64(a, Raw.at("/bin/sh\0"))
+        Raw.st64(a + 8, p)
+        if n > 0 { let _ = copy(a + 16, argv + 8, n * 8) } else { Raw.st64(a + 16, 0) }
+        r = Raw.sys3(59, Raw.at("/bin/sh\0"), a, envp)
+        Raw.pub_free(a)
+    }
+    ret32(r)
+}
+@export("blc_execv") pub fn c_execv(p: u64, argv: u64) -> i32 needs { Raw } { ret32(Raw.sys3(59, p, argv, Raw.ld64(Raw.g_environ()))) }
+@export("blc_execvp") pub fn c_execvp(p: u64, argv: u64) -> i32 needs { Raw } { c_execvpe(p, argv, Raw.ld64(Raw.g_environ())) }
+@export("blc_fork") @overflow(wrap) pub fn c_fork() -> i32 needs { Raw } {
+    run_fork(0)
+    let r = Raw.sys0(57)
+    run_fork(if r == 0 { 2 } else { 1 })
+    ret32(r)
+}

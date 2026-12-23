@@ -33,8 +33,8 @@ pub const G_KEY_LOCK: u64 = 224
 pub const G_STACK_END: u64 = 232
 pub const G_TZ: u64 = 256          // to 1024
 pub const G_ATEXIT: u64 = 1024     // 32 entries of 24 bytes: function, argument, library
-pub const G_KEYS: u64 = 1792       // 128 key destructors
-pub const G_SCRATCH: u64 = 2816    // results of asctime, strerror and other single-buffer functions
+pub const G_KEYS: u64 = 1792       // 128 key destructors, to 2816
+pub const G_SCRATCH: u64 = 2816    // results of asctime, strerror and other single-buffer functions, to 3072
 pub const G_MALLOC: u64 = 4096     // to 8192
 
 pub const CPU_READY: u64 = 1

@@ -43,6 +43,7 @@ extern service Raw {
     fn never() -> i64 = "blp_never"
     fn barrier() = "blp_barrier"
     fn pause() = "blp_pause"
+    fn at(s: [u8]) -> u64 = "blp_addr"
     fn addr(mut b: [u8]) -> u64 = "blp_addr"
     fn cpuid_ab(leaf: u32, sub: u32) -> u64 = "blp_cpuid_ab"
     fn cpuid_cd(leaf: u32, sub: u32) -> u64 = "blp_cpuid_cd"
@@ -88,6 +89,7 @@ extern service Raw {
     fn v_stdin() -> u64 = "blp_vstdin"
     fn v_stdout() -> u64 = "blp_vstdout"
     fn std_buf(which: u32) -> u64 = "blp_std_buf"
+    fn v_stderr() -> u64 = "blp_vstderr"
     fn array(which: u32) -> u64 = "blp_array"
 
     // machine code (crt/arch.s)

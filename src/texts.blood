@@ -1,0 +1,55 @@
+/// Texts for errors and signals, one after the other in the order of their numbers.
+namespace libc;
+
+priv const ERRORS: str = "Success\0Operation not permitted\0No such file or directory\0No such process\0Interrupted system call\0Input/output error\0No such device or address\0Argument list too long\0Exec format error\0Bad file descriptor\0No child processes\0Resource temporarily unavailable\0Cannot allocate memory\0Permission denied\0Bad address\0Block device required\0Device or resource busy\0File exists\0Invalid cross-device link\0No such device\0Not a directory\0Is a directory\0Invalid argument\0Too many open files in system\0Too many open files\0Inappropriate ioctl for device\0Text file busy\0File too large\0No space left on device\0Illegal seek\0Read-only file system\0Too many links\0Broken pipe\0Numerical argument out of domain\0Numerical result out of range\0Resource deadlock avoided\0File name too long\0No locks available\0Function not implemented\0Directory not empty\0Too many levels of symbolic links\0\0No message of desired type\0Identifier removed\0Channel number out of range\0Level 2 not synchronized\0Level 3 halted\0Level 3 reset\0Link number out of range\0Protocol driver not attached\0No CSI structure available\0Level 2 halted\0Invalid exchange\0Invalid request descriptor\0Exchange full\0No anode\0Invalid request code\0Invalid slot\0\0Bad font file format\0Device not a stream\0No data available\0Timer expired\0Out of streams resources\0Machine is not on the network\0Package not installed\0Object is remote\0Link has been severed\0Advertise error\0Srmount error\0Communication error on send\0Protocol error\0Multihop attempted\0RFS specific error\0Bad message\0Value too large for defined data type\0Name not unique on network\0File descriptor in bad state\0Remote address changed\0Can not access a needed shared library\0Accessing a corrupted shared library\0.lib section in a.out corrupted\0Attempting to link in too many shared libraries\0Cannot exec a shared library directly\0Invalid or incomplete multibyte or wide character\0Interrupted system call should be restarted\0Streams pipe error\0Too many users\0Socket operation on non-socket\0Destination address required\0Message too long\0Protocol wrong type for socket\0Protocol not available\0Protocol not supported\0Socket type not supported\0Operation not supported\0Protocol family not supported\0Address family not supported by protocol\0Address already in use\0Cannot assign requested address\0Network is down\0Network is unreachable\0Network dropped connection on reset\0Software caused connection abort\0Connection reset by peer\0No buffer space available\0Transport endpoint is already connected\0Transport endpoint is not connected\0Cannot send after transport endpoint shutdown\0Too many references: cannot splice\0Connection timed out\0Connection refused\0Host is down\0No route to host\0Operation already in progress\0Operation now in progress\0Stale file handle\0Structure needs cleaning\0Not a XENIX named type file\0No XENIX semaphores available\0Is a named type file\0Remote I/O error\0Disk quota exceeded\0No medium found\0Wrong medium type\0Operation canceled\0Required key not available\0Key has expired\0Key has been revoked\0Key was rejected by service\0Owner died\0State not recoverable\0Operation not possible due to RF-kill\0Memory page has hardware error\0"
+priv const SIGNALS: str = "\0Hangup\0Interrupt\0Quit\0Illegal instruction\0Trace/breakpoint trap\0Aborted\0Bus error\0Floating point exception\0Killed\0User defined signal 1\0Segmentation fault\0User defined signal 2\0Broken pipe\0Alarm clock\0Terminated\0Stack fault\0Child exited\0Continued\0Stopped (signal)\0Stopped\0Stopped (tty input)\0Stopped (tty output)\0Urgent I/O condition\0CPU time limit exceeded\0File size limit exceeded\0Virtual timer expired\0Profiling timer expired\0Window changed\0I/O possible\0Power failure\0Bad system call\0"
+
+/// Text `n` of a list, or 0 when it has none.
+@overflow(wrap) fn nth(list: str, n: i32, count: i32) -> u64 needs { Raw } {
+    if n < 0 || n >= count { return 0 }
+    let p = Raw.at(list)
+    for _ in 0..n { p += length(p) + 1 }
+    if Raw.ld8(p) == 0 { 0 } else { p }
+}
+@overflow(wrap) fn unknown(what: str, n: i32, p: u64) -> u64 needs { Raw } {
+    let k = length(Raw.at(what))
+    let _ = copy(p, Raw.at(what), k)
+    let b: [u8; 16] = [0u8; 16]
+    let end = Raw.addr(mut b) + 16
+    let v = n.to_i64()
+    let q = put_digits(end, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false)
+    if v == 0 { q -= 1; Raw.st8(q, 0x30) }
+    if v < 0 { q -= 1; Raw.st8(q, 0x2d) }
+    let _ = copy(p + k, q, end - q)
+    Raw.st8(p + k + (end - q), 0)
+    p
+}
+@export("blc_strerror") @overflow(wrap) pub fn c_strerror(e: i32) -> u64 needs { Raw } {
+    let t = nth(ERRORS, e, 134)
+    if t != 0 { t } else { unknown("Unknown error \0", e, Raw.g() + G_SCRATCH) }
+}
+@export("blc_strsignal") @overflow(wrap) pub fn c_strsignal(n: i32) -> u64 needs { Raw } {
+    let t = nth(SIGNALS, n, 32)
+    if t != 0 { return t }
+    if n >= 34 && n <= 64 { return unknown("Real-time signal \0", n - 34, Raw.g() + G_SCRATCH + 64) }
+    unknown("Unknown signal \0", n, Raw.g() + G_SCRATCH + 64)
+}
+@export("blc_strerror_r") @overflow(wrap) pub fn c_strerror_r(e: i32, p: u64, n: u64) -> u64 needs { Raw } {
+    let t = nth(ERRORS, e, 134)
+    if t != 0 { return t }
+    let b: [u8; 48] = [0u8; 48]
+    let _ = c_strlcpy(p, unknown("Unknown error \0", e, Raw.addr(mut b)), n)
+    p
+}
+@export("blc___xpg_strerror_r") @overflow(wrap) pub fn c_xpg_strerror_r(e: i32, p: u64, n: u64) -> i32 needs { Raw } {
+    let t = nth(ERRORS, e, 134)
+    let b: [u8; 48] = [0u8; 48]
+    let s = if t != 0 { t } else { unknown("Unknown error \0", e, Raw.addr(mut b)) }
+    if c_strlcpy(p, s, n) >= n { ERANGE } else if t == 0 { EINVAL } else { 0 }
+}
+@export("blc_psignal") pub fn c_psignal(n: i32, s: u64) needs { Raw } {
+    let f = Raw.ld64(Raw.v_stderr())
+    if s != 0 && Raw.ld8(s) != 0 { let _ = c_fputs(s, f); let _ = c_fputs(Raw.at(": \0"), f) }
+    let _ = c_fputs(c_strsignal(n), f)
+    let _ = c_fputs(Raw.at("\n\0"), f)
+}

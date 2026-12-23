@@ -1,0 +1,48 @@
+/// Threads. So far: what a program with one thread asks for, keys, and the hooks around `fork`.
+namespace libc;
+
+priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of three functions
+@export("blc_pthread_atfork") @overflow(wrap) pub fn c_pthread_atfork(before: u64, parent: u64, child: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    let n = Raw.ld64(g + HOOKS)
+    if n >= 32 { return ENOMEM }
+    let p = g + HOOKS + 8 + n * 24
+    Raw.st64(p, before)
+    Raw.st64(p + 8, parent)
+    Raw.st64(p + 16, child)
+    Raw.st64(g + HOOKS, n + 1)
+    0
+}
+/// 0 before, newest first; 1 in the parent and 2 in the child, oldest first.
+@overflow(wrap) pub fn run_fork(when: u64) needs { Raw } {
+    let g = Raw.g()
+    let n = Raw.ld64(g + HOOKS)
+    for i in 0..n {
+        let k = if when == 0 { n - 1 - i } else { i }
+        let f = Raw.ld64(g + HOOKS + 8 + k * 24 + when * 8)
+        if f != 0 { let _ = Raw.call0(f) }
+    }
+    if when == 2 { Raw.st32(Raw.tp() + T_TID, 0); Raw.st32(g + G_THREADED, 0) }
+}
+@export("blc_pthread_self") pub fn c_pthread_self() -> u64 needs { Raw } { Raw.tp() }
+@export("blc_pthread_equal") pub fn c_pthread_equal(a: u64, b: u64) -> i32 needs { Raw } { if a == b { 1 } else { 0 } }
+
+// a key's entry is its destructor, or 1 when it has none, so that 0 means free
+@export("blc_pthread_key_create") @overflow(wrap) pub fn c_pthread_key_create(out: u64, f: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    for i in 0..128 {
+        if Raw.cas64(g + G_KEYS + i * 8, 0, if f == 0 { 1 } else { f }) == 0 { Raw.st32(out, i.to_u32()); return 0 }
+    }
+    EAGAIN
+}
+@export("blc_pthread_key_delete") @overflow(wrap) pub fn c_pthread_key_delete(k: u32) -> i32 needs { Raw } {
+    if k >= 128 { return EINVAL }
+    Raw.st64(Raw.tp() + T_KEYS + k.to_u64() * 8, 0)
+    if Raw.xchg64(Raw.g() + G_KEYS + k.to_u64() * 8, 0) == 0 { EINVAL } else { 0 }
+}
+@export("blc_pthread_setspecific") @overflow(wrap) pub fn c_pthread_setspecific(k: u32, v: u64) -> i32 needs { Raw } {
+    if k >= 128 || Raw.ald64(Raw.g() + G_KEYS + k.to_u64() * 8) == 0 { return EINVAL }
+    Raw.st64(Raw.tp() + T_KEYS + k.to_u64() * 8, v)
+    0
+}
+@export("blc_pthread_getspecific") @overflow(wrap) pub fn c_pthread_getspecific(k: u32) -> u64 needs { Raw } { if k >= 128 { 0 } else { Raw.ld64(Raw.tp() + T_KEYS + k.to_u64() * 8) } }
