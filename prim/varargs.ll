@@ -397,3 +397,19 @@ define weak i32 @__swprintf_chk(i64 %a0, i64 %a1, i32 %a2, i64 %a3, i64 %a4, ...
   %r = call i32 @blc___vswprintf_chk(i64 %a0, i64 %a1, i32 %a2, i64 %a3, i64 %a4, i64 %v)
   ret i32 %r
 }
+declare void @blc_argp_verror(i64, i64, i64)
+define weak void @argp_error(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_argp_verror(i64 %a0, i64 %a1, i64 %v)
+  ret void
+}
+declare void @blc_argp_vfailure(i64, i32, i32, i64, i64)
+define weak void @argp_failure(i64 %a0, i32 %a1, i32 %a2, i64 %a3, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_argp_vfailure(i64 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %v)
+  ret void
+}
