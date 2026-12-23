@@ -33,7 +33,7 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
 | Mathematics against the true value, from MPFR, 20,000 arguments for each of 93 functions (`check/reals.sh`) | with and without AVX2: 69 functions within 0.6 units in the last place, the others within 1, except for the Bessel functions near their zeros |
 | Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
-| musl's libc-test, mathematics | 162 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers, 31 need `long double` functions that are missing |
+| musl's libc-test, mathematics | 193 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers. The Bessel functions of `long double` are missing |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, the mode that finds writes after free, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
 | musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
 | Open POSIX tests from LTP | 1,570 programs: 1,428 pass, 132 end with the same verdict as on glibc, 8 differ, all of them for priority ceilings, 2 don't link. Two for `pthread_create` were run again after a fix |

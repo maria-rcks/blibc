@@ -71,6 +71,9 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 21. **A program with nothing but short texts asks the processor too.** Asking takes 5 to 9 µs under a hypervisor, so it waited for a block of a few hundred bytes or for mathematics. Programs that never had one ran the plain forms to their end, and nothing of steps 4 and 15 reached them. The tests of single functions hid that, because they handle long blocks first; the profile of busybox's `sh` showed it. Now the plain forms count, and the 4,096th call asks. `sh` 54.7 → 47.9 ms at best (glibc 46.4).
 
 From here on `bench/table.py --lost` decides the order: it shows how often real programs call each lost row, and puts first what costs them most. A row that nobody was seen to call comes last.
+22. **Functions of a `float` in short `double` arithmetic, and conversions that don't wait.** Thirty of them were a `double` function, rounded. They now have polynomials of their own (`build/floatdata.py`), and nearly every answer is still the nearest `float`. ns: `tanhf` 14 → 2.4 (glibc 2.5), `erff` 13.6 → 2.5 (2.4), `acoshf` 16.3 → 3.7 (2.9), `tgammaf` 51 → 16 (20 in the same run). `tan` 21.6 → 9.9 (6.7), wrong by 0.500 units at most, by a table in place of two branches on where in a turn the argument lies.
+    - `cvtss2sd` keeps the upper half of its register, so a call waited for the one before it. LLVM breaks such chains inside a function, but not where one begins. With the register cleared first: `atanf` 9 → 4.8, `atanhf` 6.5 → 3.7.
+    - A sign, or which of two sizes is larger, can't be guessed. Both are bits now and not branches.
 
 ## The table after step 11
 
