@@ -417,4 +417,4 @@ define void @blp_stv32_v3(i64 %p, ptr %i) #2 {
 
 attributes #0 = { alwaysinline nounwind }
 attributes #1 = { alwaysinline nounwind noreturn }
-attributes #2 = { alwaysinline nounwind "target-features"="+avx,+avx2,+bmi,+bmi2,+lzcnt,+popcnt" }
+attributes #2 = { alwaysinline nounwind "target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt" }

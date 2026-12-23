@@ -15,7 +15,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
 import os, re, sys
 
 src, out, aliases, prims = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-V3 = '"target-features"="+avx,+avx2,+bmi,+bmi2,+lzcnt,+popcnt"'
+V3 = '"target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt"'
 define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 names = {}

@@ -1,0 +1,410 @@
+/// Mathematics. exp, log, pow, sin, cos, atan and atan2 are translated from musl, where they came from
+/// Arm and from FreeBSD: see THIRD-PARTY.md for their authors and licenses.
+///
+/// Functions with a `fused` argument have two forms: with fused multiply-add on processors that have
+/// it (`_v3`), and without. Both stay below one unit in the last place.
+namespace libc;
+
+@inline(always) fn bits(x: f64) -> u64 { x.to_bits() }
+@inline(always) fn real(b: u64) -> f64 { std.f64.from_bits(b) }
+@inline(always) @overflow(wrap) fn row(t: u64, i: u64) -> f64 needs { Raw } { real(Raw.ld64(t + i * 8)) }
+@inline(always) @overflow(wrap) fn top12(x: f64) -> u32 { (bits(x) >> 52).to_u32() }
+@inline(always) fn sized(x: f64) -> f64 { real(bits(x) & 0x7fffffffffffffff) }
+priv const INF: u64 = 0x7ff0000000000000
+
+@inline(never) fn too_big(neg: bool) -> f64 needs { Raw } { set_errno(ERANGE); real(if neg { 0xfff0000000000000 } else { INF }) }
+@inline(never) fn too_small(neg: bool) -> f64 needs { Raw } { set_errno(ERANGE); real(if neg { 0x8000000000000000 } else { 0 }) }
+@inline(never) fn no_answer(x: f64) -> f64 needs { Raw } { if (bits(x) & 0x7fffffffffffffff) > INF { return x + x }; set_errno(33); (x - x) / (x - x) }
+
+/// scale * (1 + tmp), when the scale alone is out of range.
+@overflow(wrap) fn exp_edge(tmp: f64, sbits: u64, ki: u64) -> f64 needs { Raw } {
+    if (ki & 0x80000000) == 0 {
+        let s = real(sbits - (1009u64 << 52))
+        let y = real(0x7f00000000000000) * (s + s * tmp)
+        if (bits(y) & 0x7fffffffffffffff) == INF { set_errno(ERANGE) }
+        return y
+    }
+    let sb = sbits + (1022u64 << 52)
+    let s = real(sb)
+    let y = s + s * tmp
+    if sized(y) < 1.0 {
+        // rounded where the result's last bit will be, so that it isn't rounded twice
+        let one: f64 = if y < 0.0 { -1.0 } else { 1.0 }
+        let lo = s - y + s * tmp
+        let hi = one + y
+        lo = one - hi + y + lo
+        y = (hi + lo) - one
+        if y == 0.0 { y = real(sb & 0x8000000000000000) }
+        if y * real(0x0010000000000000) == 0.0 { set_errno(ERANGE) }
+    }
+    real(0x0010000000000000) * y
+}
+/// exp(x + tail), with the sign of a power's result in `bias`.
+@inline(always) @overflow(wrap) fn exp_core(x: f64, xtail: f64, bias: u64) -> f64 needs { Raw } {
+    let abstop = top12(x) & 0x7ff
+    if abstop - 0x3c9 >= 0x3f {
+        if abstop - 0x3c9 >= 0x80000000 { let one = 1.0 + x; return if bias != 0 { 0.0 - one } else { one } }
+        if abstop >= 0x409 { return if (bits(x) >> 63) != 0 { too_small(bias != 0) } else { too_big(bias != 0) } }
+        abstop = 0
+    }
+    // exp(x) = 2^(k/128) * exp(r)
+    let z = real(0x40671547652b82fe) * x
+    let kd = z + real(0x4338000000000000)
+    let ki = bits(kd)
+    kd = kd - real(0x4338000000000000)
+    let r = x + kd * real(0xbf762e42fefa0000) + kd * real(0xbd0cf79abc9e3b3a)
+    r = r + xtail
+    let t = Raw.m_exp_tab()
+    let idx = 2 * (ki & 127)
+    let sbits = Raw.ld64(t + idx * 8 + 8) + ((ki + bias) << 45)
+    let c = Raw.m_exp_poly()
+    let r2 = r * r
+    let tmp = row(t, idx) + r + r2 * (row(c, 0) + r * row(c, 1)) + r2 * r2 * (row(c, 2) + r * row(c, 3))
+    if abstop == 0 { return exp_edge(tmp, sbits, ki) }
+    let s = real(sbits)
+    s + s * tmp
+}
+@export("blc_exp") pub fn c_exp(x: f64) -> f64 needs { Raw } {
+    let b = bits(x)
+    if (b & 0x7ff0000000000000) == INF { return if b == 0xfff0000000000000 { 0.0 } else { 1.0 + x } }
+    exp_core(x, 0.0, 0)
+}
+
+@inline(always) @overflow(wrap) fn log_core(x: f64, fused: bool) -> f64 needs { Raw } {
+    let ix = bits(x)
+    if ix - 0x3fee000000000000 < 0x3090000000000 {
+        // close to 1
+        if ix == 0x3ff0000000000000 { return 0.0 }
+        let r = x - 1.0
+        let r2 = r * r
+        let r3 = r * r2
+        let b = Raw.m_log_poly1()
+        let y = r3 * (row(b, 1) + r * row(b, 2) + r2 * row(b, 3) + r3 * (row(b, 4) + r * row(b, 5) + r2 * row(b, 6) + r3 * (row(b, 7) + r * row(b, 8) + r2 * row(b, 9) + r3 * row(b, 10))))
+        let w = r * 134217728.0
+        let rhi = r + w - w
+        let rlo = r - rhi
+        w = rhi * rhi * -0.5
+        let hi = r + w
+        let lo = r - hi + w
+        lo = lo + -0.5 * rlo * (rhi + r)
+        return y + lo + hi
+    }
+    let top = (ix >> 48).to_u32()
+    if top - 0x10 >= 0x7fe0 {
+        if ix * 2 == 0 { set_errno(ERANGE); return real(0xfff0000000000000) }
+        if ix == INF { return x }
+        if (top & 0x8000) != 0 || (top & 0x7ff0) == 0x7ff0 { return no_answer(x) }
+        ix = bits(x * 4503599627370496.0) - (52u64 << 52)
+    }
+    let tmp = ix - 0x3fe6000000000000
+    let i = (tmp >> 45) & 127
+    let k = tmp.to_i64() >> 52
+    let z = real(ix - (tmp & 0xfff0000000000000))
+    let t = Raw.m_log_tab()
+    let invc = row(t, i * 2)
+    let r = if fused { std.f64.fma(z, invc, -1.0) } else { let u = Raw.m_log_tab2(); (z - row(u, i * 2) - row(u, i * 2 + 1)) * invc }
+    let kd = k.to_f64()
+    let w = kd * real(0x3fe62e42fefa3800) + row(t, i * 2 + 1)
+    let hi = w + r
+    let lo = w - hi + r + kd * real(0x3d2ef35793c76730)
+    let r2 = r * r
+    let a = Raw.m_log_poly()
+    lo + r2 * row(a, 0) + r * r2 * (row(a, 1) + r * row(a, 2) + r2 * (row(a, 3) + r * row(a, 4))) + hi
+}
+fn log_v3(x: f64) -> f64 needs { Raw } { log_core(x, true) }
+fn log_v1(x: f64) -> f64 needs { Raw } { log_core(x, false) }
+@export("blc_log") pub fn c_log(x: f64) -> f64 needs { Raw } { if v3() { log_v3(x) } else { log_v1(x) } }
+
+/// 0 when the number isn't whole, 1 when it is odd, 2 when it is even.
+@overflow(wrap) fn whole_kind(iy: u64) -> u32 {
+    let e = (iy >> 52) & 0x7ff
+    if e < 0x3ff { return 0 }
+    if e > 0x433 { return 2 }
+    let one = 1u64 << (0x433 - e)
+    if (iy & (one - 1)) != 0 { 0 } else if (iy & one) != 0 { 1 } else { 2 }
+}
+@inline(always) @overflow(wrap) fn pow_core(x: f64, y: f64, fused: bool) -> f64 needs { Raw } {
+    let bias: u64 = 0
+    let ix = bits(x)
+    let iy = bits(y)
+    let topx = top12(x)
+    let topy = top12(y)
+    if topx - 1 >= 0x7fe || (topy & 0x7ff) - 0x3be >= 0x80 {
+        if 2 * iy - 1 >= 2 * INF - 1 {
+            if 2 * iy == 0 || ix == 0x3ff0000000000000 { return 1.0 }
+            if 2 * ix > 2 * INF || 2 * iy > 2 * INF { return x + y }
+            if 2 * ix == 0x7fe0000000000000 { return 1.0 }
+            return if (2 * ix < 0x7fe0000000000000) == ((iy >> 63) == 0) { 0.0 } else { y * y }
+        }
+        if 2 * ix - 1 >= 2 * INF - 1 {
+            let x2 = x * x
+            if (ix >> 63) != 0 && whole_kind(iy) == 1 { x2 = 0.0 - x2; if x2 == 0.0 { x2 = real(0x8000000000000000) } }
+            if (iy >> 63) != 0 { if 2 * ix == 0 { set_errno(ERANGE) }; return 1.0 / x2 }
+            return x2
+        }
+        if (ix >> 63) != 0 {
+            let kind = whole_kind(iy)
+            if kind == 0 { return no_answer(x) }
+            if kind == 1 { bias = 0x40000 }
+            ix = ix & 0x7fffffffffffffff
+            topx = topx & 0x7ff
+        }
+        if (topy & 0x7ff) - 0x3be >= 0x80 {
+            if ix == 0x3ff0000000000000 { return 1.0 }
+            if (topy & 0x7ff) < 0x3be { return if ix > 0x3ff0000000000000 { 1.0 + y } else { 1.0 - y } }
+            return if (ix > 0x3ff0000000000000) == (topy < 0x800) { too_big(false) } else { too_small(false) }
+        }
+        if topx == 0 { ix = (bits(x * 4503599627370496.0) & 0x7fffffffffffffff) - (52u64 << 52) }
+    }
+    // the logarithm, in two parts
+    let tmp = ix - 0x3fe6955500000000
+    let i = (tmp >> 45) & 127
+    let kd = (tmp.to_i64() >> 52).to_f64()
+    let iz = ix - (tmp & 0xfff0000000000000)
+    let z = real(iz)
+    let t = Raw.m_pow_tab()
+    let a = Raw.m_pow_poly()
+    let invc = row(t, i * 3)
+    let r: f64 = 0.0
+    let rhi: f64 = 0.0
+    let rlo: f64 = 0.0
+    if fused { r = std.f64.fma(z, invc, -1.0) } else {
+        let zhi = real((iz + 0x80000000) & 0xffffffff00000000)
+        rhi = zhi * invc - 1.0
+        rlo = (z - zhi) * invc
+        r = rhi + rlo
+    }
+    let t1 = kd * real(0x3fe62e42fefa3800) + row(t, i * 3 + 1)
+    let t2 = t1 + r
+    let lo1 = kd * real(0x3d2ef35793c76730) + row(t, i * 3 + 2)
+    let lo2 = t1 - t2 + r
+    let ar = -0.5 * r
+    let ar2 = r * ar
+    let ar3 = r * ar2
+    let hi: f64 = 0.0
+    let lo3: f64 = 0.0
+    let lo4: f64 = 0.0
+    if fused { hi = t2 + ar2; lo3 = std.f64.fma(ar, r, 0.0 - ar2); lo4 = t2 - hi + ar2 } else {
+        let arhi = -0.5 * rhi
+        let arhi2 = rhi * arhi
+        hi = t2 + arhi2
+        lo3 = rlo * (ar + arhi)
+        lo4 = t2 - hi + arhi2
+    }
+    let p = ar3 * (row(a, 1) + r * row(a, 2) + ar2 * (row(a, 3) + r * row(a, 4) + ar2 * (row(a, 5) + r * row(a, 6))))
+    let lo = lo1 + lo2 + lo3 + lo4 + p
+    let l = hi + lo
+    let ltail = hi - l + lo
+    // and y times it, in two parts as well
+    if fused { let e = y * l; return exp_core(e, y * ltail + std.f64.fma(y, l, 0.0 - e), bias) }
+    let yhi = real(iy & 0xfffffffff8000000)
+    let ylo = y - yhi
+    let lhi = real(bits(l) & 0xfffffffff8000000)
+    let llo = l - lhi + ltail
+    exp_core(yhi * lhi, ylo * lhi + y * llo, bias)
+}
+fn pow_v3(x: f64, y: f64) -> f64 needs { Raw } { pow_core(x, y, true) }
+fn pow_v1(x: f64, y: f64) -> f64 needs { Raw } { pow_core(x, y, false) }
+@export("blc_pow") pub fn c_pow(x: f64, y: f64) -> f64 needs { Raw } { if v3() { pow_v3(x, y) } else { pow_v1(x, y) } }
+
+// --- sine and cosine
+
+@inline(always) fn sin_near(x: f64, y: f64) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06) + z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)
+    let v = z * x
+    x - ((z * (0.5 * y - v * r) - y) - v * -1.66666666666666324348e-01)
+}
+@inline(always) fn cos_near(x: f64, y: f64) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)) + w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))
+    let hz = 0.5 * z
+    let u = 1.0 - hz
+    u + (((1.0 - u) - hz) + (z * r - x * y))
+}
+/// x minus the nearest multiple of pi/2, as a sum of two, and which multiple it was.
+@overflow(wrap) fn reduce(x: f64) -> (i32, f64, f64) needs { Raw } {
+    let ix = (bits(x) >> 32).to_u32() & 0x7fffffff
+    if ix < 0x413921fb {
+        let big: f64 = 6755399441055744.0
+        let f = x * 6.36619772367581382433e-01 + big - big
+        let n = f.to_i32()
+        let r = x - f * 1.57079632673412561417e+00
+        let w = f * 6.07710050650619224932e-11
+        if r - w < -0.7853981633974483 { n -= 1; f = f - 1.0; r = x - f * 1.57079632673412561417e+00; w = f * 6.07710050650619224932e-11 }
+        else if r - w > 0.7853981633974483 { n += 1; f = f + 1.0; r = x - f * 1.57079632673412561417e+00; w = f * 6.07710050650619224932e-11 }
+        let y = r - w
+        let ex = (ix >> 20).to_i32()
+        if ex - ((bits(y) >> 52) & 0x7ff).to_i32() > 16 {
+            // much was cancelled: more digits of pi
+            let t = r
+            w = f * 6.07710050630396597660e-11
+            r = t - w
+            w = f * 2.02226624879595063154e-21 - ((t - r) - w)
+            y = r - w
+            if ex - ((bits(y) >> 52) & 0x7ff).to_i32() > 49 {
+                t = r
+                w = f * 2.02226624871116645580e-21
+                r = t - w
+                w = f * 8.47842766036889956997e-32 - ((t - r) - w)
+                y = r - w
+            }
+        }
+        return (n, y, (r - y) - w)
+    }
+    if ix >= 0x7ff00000 { return (0, x - x, x - x) }
+    reduce_far(x, ix)
+}
+/// A power of two times `x`, for exponents that stay in range.
+@inline(always) @overflow(wrap) fn times2(x: f64, n: i32) -> f64 { x * real((n + 1023).to_u64() << 52) }
+/// For numbers over a million: x times 2/pi, digit by digit, 24 bits each.
+@inline(never) @overflow(wrap) fn reduce_far(x: f64, ix: u32) -> (i32, f64, f64) needs { Raw } {
+    let tx: [f64; 3] = [0.0; 3]
+    let z = real((bits(x) & 0xfffffffffffff) | (0x416u64 << 52))
+    for i in 0..2 { tx[i] = z.to_i32().to_f64(); z = (z - tx[i]) * 16777216.0 }
+    tx[2] = z
+    let nx: u64 = 3
+    while tx[nx - 1] == 0.0 { nx -= 1 }
+    let e0 = (ix >> 20).to_i32() - 0x416
+    let digits = Raw.m_pi_digits()
+    let jk: u64 = 4
+    let jx = nx - 1
+    let jv = if e0 < 3 { 0 } else { (e0 - 3) / 24 }
+    let q0 = e0 - 24 * (jv + 1)
+    let f: [f64; 24] = [0.0; 24]
+    let q: [f64; 24] = [0.0; 24]
+    let fq: [f64; 24] = [0.0; 24]
+    let iq: [i32; 24] = [0; 24]
+    let v = jv.to_i64()
+    for i in 0..=jx + jk { let j = v - jx.to_i64() + i.to_i64(); f[i] = if j < 0 { 0.0 } else { Raw.ld64(digits + j.to_u64() * 8).to_f64() } }
+    for i in 0..=jk { let w: f64 = 0.0; for j in 0..=jx { w = w + tx[j] * f[jx + i - j] }; q[i] = w }
+    let jz = jk
+    let n: i32 = 0
+    let ih: i32 = 0
+    loop {
+        z = q[jz]
+        let j = jz
+        let i: u64 = 0
+        while j > 0 { let w = (5.9604644775390625e-08 * z).to_i32().to_f64(); iq[i] = (z - 16777216.0 * w).to_i32(); z = q[j - 1] + w; i += 1; j -= 1 }
+        z = times2(z, q0)
+        let e = z * 0.125
+        let fl = e.to_i64().to_f64()
+        if fl > e { fl = fl - 1.0 }
+        z = z - 8.0 * fl
+        n = z.to_i32()
+        z = z - n.to_f64()
+        ih = 0
+        if q0 > 0 {
+            let s = (24 - q0).to_u32()
+            let c = iq[jz - 1] >> s.to_i32()
+            n += c
+            iq[jz - 1] -= c << s.to_i32()
+            ih = iq[jz - 1] >> (23 - q0)
+        } else if q0 == 0 { ih = iq[jz - 1] >> 23 } else if z >= 0.5 { ih = 2 }
+        if ih > 0 {
+            n += 1
+            let carry = false
+            for k in 0..jz { let d = iq[k]; if !carry { if d != 0 { carry = true; iq[k] = 0x1000000 - d } } else { iq[k] = 0xffffff - d } }
+            if q0 == 1 { iq[jz - 1] = iq[jz - 1] & 0x7fffff } else if q0 == 2 { iq[jz - 1] = iq[jz - 1] & 0x3fffff }
+            if ih == 2 { z = 1.0 - z; if carry { z = z - times2(1.0, q0) } }
+        }
+        if z != 0.0 { break }
+        let any: i32 = 0
+        let k = jz
+        while k > jk { k -= 1; any = any | iq[k] }
+        if any != 0 { break }
+        // the digits so far cancel: take more
+        let more: u64 = 1
+        while iq[jk - more] == 0 { more += 1 }
+        for m in jz + 1..=jz + more { f[jx + m] = Raw.ld64(digits + (jv.to_u64() + m) * 8).to_f64(); let w: f64 = 0.0; for j2 in 0..=jx { w = w + tx[j2] * f[jx + m - j2] }; q[m] = w }
+        jz += more
+    }
+    let e = q0
+    if z == 0.0 { jz -= 1; e -= 24; while iq[jz] == 0 { jz -= 1; e -= 24 } } else {
+        z = times2(z, 0 - e)
+        if z >= 16777216.0 { let w = (5.9604644775390625e-08 * z).to_i32().to_f64(); iq[jz] = (z - 16777216.0 * w).to_i32(); jz += 1; e += 24; iq[jz] = w.to_i32() } else { iq[jz] = z.to_i32() }
+    }
+    let w = times2(1.0, e)
+    let i = jz + 1
+    while i > 0 { i -= 1; q[i] = w * iq[i].to_f64(); w = w * 5.9604644775390625e-08 }
+    let parts = Raw.m_pi_parts()
+    i = jz + 1
+    while i > 0 { i -= 1; let s: f64 = 0.0; let k: u64 = 0; while k <= jk && k <= jz - i { s = s + row(parts, k) * q[i + k]; k += 1 }; fq[jz - i] = s }
+    let sum: f64 = 0.0
+    i = jz + 1
+    while i > 0 { i -= 1; sum = sum + fq[i] }
+    let y0 = if ih == 0 { sum } else { 0.0 - sum }
+    let rest = fq[0] - sum
+    for k in 1..=jz { rest = rest + fq[k] }
+    let y1 = if ih == 0 { rest } else { 0.0 - rest }
+    n = n & 7
+    if (bits(x) >> 63) != 0 { (0 - n, 0.0 - y0, 0.0 - y1) } else { (n, y0, y1) }
+}
+@overflow(wrap) fn turn_of(x: f64, quarter: i32) -> f64 needs { Raw } {
+    let ix = (bits(x) >> 32).to_u32() & 0x7fffffff
+    if ix <= 0x3fe921fb {
+        if quarter == 0 { return if ix < 0x3e500000 { x } else { sin_near(x, 0.0) } }
+        return cos_near(x, 0.0)
+    }
+    if ix >= 0x7ff00000 { return no_answer(x) }
+    let (n, a, b) = reduce(x)
+    match (n + quarter) & 3 { 0 => sin_near(a, b), 1 => cos_near(a, b), 2 => 0.0 - sin_near(a, b), _ => 0.0 - cos_near(a, b) }
+}
+@export("blc_sin") pub fn c_sin(x: f64) -> f64 needs { Raw } { turn_of(x, 0) }
+@export("blc_cos") pub fn c_cos(x: f64) -> f64 needs { Raw } { turn_of(x, 1) }
+
+// --- arc tangent
+
+@export("blc_atan") @overflow(wrap) pub fn c_atan(x0: f64) -> f64 needs { Raw } {
+    let x = x0
+    let ix = (bits(x) >> 32).to_u32()
+    let neg = (ix >> 31) != 0
+    ix = ix & 0x7fffffff
+    if ix >= 0x44100000 {
+        if (bits(x) & 0x7fffffffffffffff) > INF { return x + x }
+        return if neg { -1.57079632679489655800e+00 } else { 1.57079632679489655800e+00 }
+    }
+    let hi: f64 = 0.0
+    let lo: f64 = 0.0
+    let near = ix < 0x3fdc0000
+    if near { if ix < 0x3e400000 { return x } } else {
+        x = sized(x)
+        if ix < 0x3fe60000 { hi = 4.63647609000806093515e-01; lo = 2.26987774529616870924e-17; x = (2.0 * x - 1.0) / (2.0 + x) }
+        else if ix < 0x3ff30000 { hi = 7.85398163397448278999e-01; lo = 3.06161699786838301793e-17; x = (x - 1.0) / (x + 1.0) }
+        else if ix < 0x40038000 { hi = 9.82793723247329054082e-01; lo = 1.39033110312309984516e-17; x = (x - 1.5) / (1.0 + 1.5 * x) }
+        else { hi = 1.57079632679489655800e+00; lo = 6.12323399573676603587e-17; x = -1.0 / x }
+    }
+    let z = x * x
+    let w = z * z
+    let s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
+    let s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))))
+    if near { return x - x * (s1 + s2) }
+    let r = hi - (x * (s1 + s2) - lo - x)
+    if neg { 0.0 - r } else { r }
+}
+@export("blc_atan2") @overflow(wrap) pub fn c_atan2(y: f64, x: f64) -> f64 needs { Raw } {
+    let pi: f64 = 3.1415926535897931160e+00
+    let bx = bits(x)
+    let by = bits(y)
+    if (bx & 0x7fffffffffffffff) > INF || (by & 0x7fffffffffffffff) > INF { return x + y }
+    if bx == 0x3ff0000000000000 { return c_atan(y) }
+    let yneg = (by >> 63) != 0
+    let xneg = (bx >> 63) != 0
+    let ix = (bx >> 32).to_u32() & 0x7fffffff
+    let iy = (by >> 32).to_u32() & 0x7fffffff
+    let give = 0.0
+    if by << 1 == 0 { return if !xneg { y } else if yneg { 0.0 - pi } else { pi } }
+    if bx << 1 == 0 { return if yneg { 0.0 - pi / 2.0 } else { pi / 2.0 } }
+    if ix == 0x7ff00000 {
+        if iy == 0x7ff00000 { give = if xneg { 3.0 * pi / 4.0 } else { pi / 4.0 } } else { give = if xneg { pi } else { 0.0 } }
+        return if yneg { real(bits(give) | 0x8000000000000000) } else { give }
+    }
+    if ix + 0x4000000 < iy || iy == 0x7ff00000 { return if yneg { 0.0 - pi / 2.0 } else { pi / 2.0 } }
+    let z = if xneg && iy + 0x4000000 < ix { 0.0 } else { c_atan(sized(y / x)) }
+    let lo: f64 = 1.2246467991473531772e-16
+    if !xneg { real(bits(z) | (by & 0x8000000000000000)) } else if !yneg { pi - (z - lo) } else { (z - lo) - pi }
+}
+@export("blc_sqrt") pub fn c_sqrt(x: f64) -> f64 needs { Raw } { if x < 0.0 { set_errno(33) }; std.f64.sqrt(x) }
+@export("blc_fabs") pub fn c_fabs(x: f64) -> f64 needs { Raw } { sized(x) }

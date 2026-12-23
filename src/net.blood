@@ -577,7 +577,7 @@ struct Dns { servers: u64, n: u64, ndots: u64, wait: u64, tries: u64, search: u6
     if o.n > 0 && Raw.ld8(o.name) == 0 { let _ = c_strcpy(o.name, want) }
 }
 /// Whether one of the answers says that the name exists, though it has no such address.
-@overflow(wrap) fn name_exists(work: u64, lens: u64, nk: u64) -> bool needs { Raw } { for i in 0..nk { if Raw.ld32(lens + i * 4) != 0 && (Raw.ld8(work + i * 4096 + 3) & 15) == 0 { return true } }; false }
+@overflow(wrap) fn name_exists(work: u64, lens: u64, nk: u64) -> bool needs { Raw } { for i in 0..nk { if Raw.ld32(lens + i * 4) != 0 && (Raw.ld8(work + i * 4096 + 3) & 15) == 0 && Raw.ld16(work + i * 4096 + 6) == 0 { return true } }; false }
 /// Answers 0, or an EAI_ code: -2 no such name, -3 try again, -5 a name without such an address.
 @overflow(wrap) fn from_dns(mut o: Found, name: u64, family: i32) -> i32 needs { Raw } {
     let n = length(name)
