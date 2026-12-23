@@ -37,7 +37,7 @@ missing=$(comm -23 "$w/u" "$w/d" | grep -vxE '__(preinit|init|fini)_array_(start
 [ -z "$missing" ] || { echo "missing: $missing" >&2; exit 1; }
 # the wide registers belong to the _v3 and _v4 functions alone
 # these ask v4() themselves, and take their first look without a jump
-guarded='strcmp|strncmp|memcmp|bcmp|memset|strlen|memchr|strcpy|stpcpy|__stpcpy'
+guarded='strcmp|strncmp|memcmp|bcmp|memset|strlen|memchr|strcpy|stpcpy|__stpcpy|strchr|strchrnul|__strchrnul|index'
 wide=$(objdump -d --no-show-raw-insn "$w/libc.o" | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /[yz]mm|\tv[a-z]+ /{print f}' | sort -u | grep -v '_v[34]' | grep -vE "[<.](blc_|c_)?($guarded)[$>]" || true)
 [ -z "$wide" ] || { echo "AVX in functions for every processor: $wide" >&2; exit 1; }
 size "$w/libc.o" | tail -1 | awk '{print $1" bytes of code, "$2+$3" of data"}'

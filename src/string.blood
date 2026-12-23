@@ -231,15 +231,16 @@ namespace libc;
         p += 16
     }
 }
-@inline(always) @overflow(wrap) fn seek_v4(s: u64, c: u8, only: bool) -> u64 needs { Raw } {
-    let p = s & 0xffffffffffffffc0
+@inline(always) @overflow(wrap) fn seek_wide(s: u64, c: u8, only: bool) -> u64 needs { Raw } {
     if on_page(s, 64) {
         let m = Raw.eqz64_v4(s, c.to_u32())
         if m != 0 { return found(s + first64(m), c, only) }
     } else {
-        let m = Raw.eqz64_v4(p, c.to_u32()) >> (s & 63)
+        Raw.rarely()
+        let m = Raw.eqz64_v4(s & 0xffffffffffffffc0, c.to_u32()) >> (s & 63)
         if m != 0 { return found(s + first64(m), c, only) }
     }
+    let p = s & 0xffffffffffffffc0
     for _ in 0..4 {
         p += 64
         let m = Raw.eqz64_v4(p, c.to_u32())
@@ -253,14 +254,12 @@ namespace libc;
         p += 64
     }
 }
-fn find_or_end_v4(s: u64, c: u8) -> u64 needs { Raw } { seek_v4(s, c, false) }
-fn find_only_v4(s: u64, c: u8) -> u64 needs { Raw } { seek_v4(s, c, true) }
 fn find_or_end_v3(s: u64, c: u8) -> u64 needs { Raw } { seek_v3(s, c, false) }
 @inline(never) fn find_or_end_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, false) }
 fn find_only_v3(s: u64, c: u8) -> u64 needs { Raw } { seek_v3(s, c, true) }
 @inline(never) fn find_only_v1(s: u64, c: u8) -> u64 needs { Raw } { seek_v1(s, c, true) }
-@export("blc_strchr") pub fn c_strchr(s: u64, c: i32) -> u64 needs { Raw } { if v4() { find_only_v4(s, c.to_u8()) } else if v3() { find_only_v3(s, c.to_u8()) } else { find_only_v1(s, c.to_u8()) } }
-@export("blc_strchrnul") pub fn c_strchrnul(s: u64, c: i32) -> u64 needs { Raw } { if v4() { find_or_end_v4(s, c.to_u8()) } else if v3() { find_or_end_v3(s, c.to_u8()) } else { find_or_end_v1(s, c.to_u8()) } }
+@export("blc_strchr") @inline(never) pub fn c_strchr(s: u64, c: i32) -> u64 needs { Raw } { if v4() { seek_wide(s, c.to_u8(), true) } else if v3() { find_only_v3(s, c.to_u8()) } else { find_only_v1(s, c.to_u8()) } }
+@export("blc_strchrnul") @inline(never) pub fn c_strchrnul(s: u64, c: i32) -> u64 needs { Raw } { if v4() { seek_wide(s, c.to_u8(), false) } else if v3() { find_or_end_v3(s, c.to_u8()) } else { find_or_end_v1(s, c.to_u8()) } }
 @inline(always) pub fn find_or_end(s: u64, c: u8) -> u64 needs { Raw } { c_strchrnul(s, c.to_i32()) }
 
 /// The last `c` in `n` bytes, or 0.
