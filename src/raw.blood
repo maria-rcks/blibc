@@ -192,6 +192,8 @@ extern service Raw {
     fn f_atan() -> u64 = "blp_f_atan"
     fn f_tan() -> u64 = "blp_f_tan"
     fn nearby(x: f64) -> f64 = "blp_nearby"
+    fn from32(x: f32) -> f64 = "blp_from32"
+    fn fromint(n: i64) -> f64 = "blp_fromint"
     fn f_tans() -> u64 = "blp_f_tans"
     fn f_erf_small() -> u64 = "blp_f_erf_small"
     fn f_erf() -> u64 = "blp_f_erf"

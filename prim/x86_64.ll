@@ -817,3 +817,15 @@ define double @blp_nearby(double %x) alwaysinline nounwind {
   %r = call double @llvm.nearbyint.f64(double %x)
   ret double %r
 }
+
+; Conversions into a register that is cleared first. The plain instruction keeps the register's upper half, so it waits for whoever
+; wrote that last: often the same function in the call before, and then no two calls overlap. LLVM breaks such a chain inside a
+; function, but not where one begins.
+define double @blp_from32(float %x) alwaysinline nounwind {
+  %r = call double asm "xorps $0, $0\0A\09cvtss2sd $1, $0", "=&x,x"(float %x)
+  ret double %r
+}
+define double @blp_fromint(i64 %n) alwaysinline nounwind {
+  %r = call double asm "xorps $0, $0\0A\09cvtsi2sdq $1, $0", "=&x,r"(i64 %n)
+  ret double %r
+}

@@ -185,7 +185,23 @@ priv const LEAST: i64 = -0x7fffffffffffffff - 1
     let low = (q & 0x7fffffff).to_i32()
     (real(bits(r) ^ sign_bit(x)), if sign_bit(x) != sign_bit(y0) { 0 - low } else { low })
 }
-@export("blc_remainder") pub fn c_remainder(x: f64, y: f64) -> f64 needs { Raw } { let (r, _) = near_rest(x, y); if is_nan(r) && !is_nan(x) && !is_nan(y) { set_errno(33) }; r }
+@export("blc_remainder") @overflow(wrap) pub fn c_remainder(x: f64, y: f64) -> f64 needs { Raw } {
+    let a = size_bits(x)
+    let b = size_bits(y)
+    // with a fused step the rest of a quotient below 2^50 is exact, and at most one y from the nearest
+    if fused() && a < INF && b < INF && b >= 0x0020000000000000 && (a >> 52) < (b >> 52) + 49 {
+        let u = real(a)
+        let v = real(b)
+        if u <= 0.5 * v { return x }
+        let q = Raw.nearby(u / v)
+        let r = std.f64.fma(0.0 - q, v, u)
+        let h = 0.5 * v
+        if r > h { r = r - v } else if r < 0.0 - h { r = r + v } else if sized(r) == h && 2.0 * Raw.nearby(0.5 * q) != q { r = 0.0 - r }
+        return if r == 0.0 { real(sign_bit(x)) } else { real(bits(r) ^ sign_bit(x)) }
+    }
+    let (r, _) = near_rest(x, y); if is_nan(r) && !is_nan(x) && !is_nan(y) { set_errno(33) }
+    r
+}
 @export("blc_remquo") pub fn c_remquo(x: f64, y: f64, quotient: u64) -> f64 needs { Raw } { let (r, q) = near_rest(x, y); Raw.st32(quotient, q.to_u32()); r }
 @export("blc_remainderf") pub fn c_remainderf(x: f32, y: f32) -> f32 needs { Raw } {
     let a = size32(x)

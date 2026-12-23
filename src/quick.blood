@@ -18,6 +18,8 @@ namespace libc;
 }
 /// 2^(z / 32) - 1, also where nearly all of it cancels.
 @inline(always) fn power_less_one(z: f64) -> f64 needs { Raw } { let (s, p) = power_parts(z); (s - 1.0) + s * p }
+/// With the sign of s turned into it, and no branch: signs are what a processor can't guess.
+@inline(always) fn turned(r: f64, s: f64) -> f64 { real(bits(r) ^ sign_bit(s)) }
 priv const PER_E: f64 = 46.16624130844683      // 32 / ln 2
 priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 /// The natural logarithm of a positive normal double.
@@ -25,7 +27,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let ix = bits(z)
     let tmp = ix - 0x3fe5e00000000000
     let t = Raw.f_ln() + ((tmp >> 46) & 63) * 16
-    let k = ((tmp.to_i64()) >> 52).to_f64()
+    let k = Raw.fromint((tmp.to_i64()) >> 52)
     let r = real(ix - (tmp & 0xfff0000000000000)) * fd(t, 0) - 1.0
     let c = Raw.f_ln_poly()
     let r2 = r * r
@@ -40,7 +42,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
         if x > 88.72283172607422 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
-    power_less_one(x.to_f64() * PER_E).to_f32()
+    power_less_one(Raw.from32(x) * PER_E).to_f32()
 }
 @export("blc_exp2m1f") pub fn c_exp2m1f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
@@ -49,8 +51,8 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
         if x >= 128.0 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
-    if a < 0x30000000 { return judged_small(x, x.to_f64() * LN2) }
-    power_less_one(x.to_f64() * 32.0).to_f32()
+    if a < 0x30000000 { return judged_small(x, Raw.from32(x) * LN2) }
+    power_less_one(Raw.from32(x) * 32.0).to_f32()
 }
 @export("blc_exp10m1f") pub fn c_exp10m1f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
@@ -59,8 +61,8 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
         if x > 38.53184127807617 { return too_big32(false) }
         if x < 0.0 { return Raw.hide(-1.0).to_f32() + real32(0x33000000) }
     }
-    if a < 0x30000000 { return judged_small(x, x.to_f64() * LN10) }
-    power_less_one(x.to_f64() * PER_TEN).to_f32()
+    if a < 0x30000000 { return judged_small(x, Raw.from32(x) * LN10) }
+    power_less_one(Raw.from32(x) * PER_TEN).to_f32()
 }
 /// A product rounded once, with the error and flag of an underflow where it is that small.
 @inline(always) fn judged_small(x: f32, v: f64) -> f32 needs { Raw } { let r = v.to_f32(); if size32(r) < 0x00800000 && x != 0.0 { set_errno(ERANGE); underflow() }; r }
@@ -71,7 +73,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
         if x > 38.53184127807617 { return too_big32(false) }
         if x < -45.15450668334961 { return too_small32(false) }
     }
-    let (s, p) = power_parts(x.to_f64() * PER_TEN)
+    let (s, p) = power_parts(Raw.from32(x) * PER_TEN)
     let r = (s + s * p).to_f32()
     if size32(r) < 0x00800000 { set_errno(ERANGE) }
     r
@@ -80,14 +82,14 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let a = size32(x)
     if a < 0x38000000 { return tiny32(x) }
     if a >= 0x41102cb4 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
-    let m = power_less_one(x.to_f64() * (2.0 * PER_E))
+    let m = power_less_one(Raw.from32(x) * (2.0 * PER_E))
     (m / (m + 2.0)).to_f32()
 }
 @export("blc_sinhf") pub fn c_sinhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a < 0x39000000 { return tiny32(x) }
     if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x + x } else { too_big32(x < 0.0) } }
-    let z = x.to_f64() * PER_E
+    let z = Raw.from32(x) * PER_E
     let (s, p) = power_parts(z)
     let (t, q) = power_parts(0.0 - z)
     (0.5 * ((s - t) + (s * p - t * q))).to_f32()
@@ -95,7 +97,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_coshf") pub fn c_coshf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x42b2d4fd { return if a >= 0x7f800000 { x * x } else { too_big32(false) } }
-    let z = x.to_f64() * PER_E
+    let z = Raw.from32(x) * PER_E
     let (s, p) = power_parts(z)
     let (t, q) = power_parts(0.0 - z)
     (0.5 * ((s + t) + (s * p + t * q))).to_f32()
@@ -104,47 +106,46 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let (fine, ix, end) = log_start(x)
     if !fine { return end }
     // with ix as if it were normal, a small one's exponent is below what a float has: the double takes it from x
-    (ln_of(x.to_f64()) * PER_LN10).to_f32()
+    (ln_of(Raw.from32(x)) * PER_LN10).to_f32()
 }
 /// The logarithm of 1 + x, for x over -1 and finite.
 @inline(always) fn ln_next(x: f64) -> f64 needs { Raw } { if sized(x) < 0.0001220703125 { x - x * x * (0.5 - x * 0.3333333333333333) } else { ln_of(1.0 + x) } }
-@inline(always) fn log1p_ends(x: f32) -> f32 needs { Raw } { if x == -1.0 { pole(true).to_f32() } else if x < -1.0 { no_answer(x.to_f64()).to_f32() } else { x + x } }
+@inline(always) fn log1p_ends(x: f32) -> f32 needs { Raw } { if x == -1.0 { pole(true).to_f32() } else if x < -1.0 { no_answer(Raw.from32(x)).to_f32() } else { x + x } }
 @export("blc_log1pf") pub fn c_log1pf(x: f32) -> f32 needs { Raw } {
     if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
     if size32(x) < 0x31800000 { return tiny32(x) }
-    ln_next(x.to_f64()).to_f32()
+    ln_next(Raw.from32(x)).to_f32()
 }
 @export("blc_log2p1f") pub fn c_log2p1f(x: f32) -> f32 needs { Raw } {
     if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
-    (ln_next(x.to_f64()) * PER_LN2).to_f32()
+    (ln_next(Raw.from32(x)) * PER_LN2).to_f32()
 }
 @export("blc_log10p1f") pub fn c_log10p1f(x: f32) -> f32 needs { Raw } {
     if !(x > -1.0) || size32(x) >= 0x7f800000 { return log1p_ends(x) }
-    judged_small(x, ln_next(x.to_f64()) * PER_LN10)
+    judged_small(x, ln_next(Raw.from32(x)) * PER_LN10)
 }
 @export("blc_acoshf") pub fn c_acoshf(x: f32) -> f32 needs { Raw } {
-    if !(x >= 1.0) { return no_answer(x.to_f64()).to_f32() }
+    if !(x >= 1.0) { return no_answer(Raw.from32(x)).to_f32() }
     if size32(x) >= 0x7f800000 { return x + x }
-    let z = x.to_f64()
+    let z = Raw.from32(x)
     ln_of(z + std.f64.sqrt(z * z - 1.0)).to_f32()
 }
 @export("blc_asinhf") pub fn c_asinhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x7f800000 { return x + x }
-    let z = real32(a).to_f64()
+    let z = Raw.from32(real32(a))
     if a < 0x3c800000 {
         if a < 0x39000000 { return tiny32(x) }
         let w = z * z
-        let v = x.to_f64()
+        let v = Raw.from32(x)
         return (v - v * w * (0.16666666666666666 - w * (0.075 - w * 0.044642857142857144))).to_f32()
     }
-    let r = ln_of(z + std.f64.sqrt(z * z + 1.0)).to_f32()
-    if x < 0.0 { 0.0 - r } else { r }
+    turned(ln_of(z + std.f64.sqrt(z * z + 1.0)), Raw.from32(x)).to_f32()
 }
 @export("blc_atanhf") pub fn c_atanhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a >= 0x3f800000 { return if a == 0x3f800000 { pole(x < 0.0).to_f32() } else { no_answer(x.to_f64()).to_f32() } }
-    let z = x.to_f64()
+    if a >= 0x3f800000 { return if a == 0x3f800000 { pole(x < 0.0).to_f32() } else { no_answer(Raw.from32(x)).to_f32() } }
+    let z = Raw.from32(x)
     if a < 0x3c800000 {
         if a < 0x39000000 { return tiny32(x) }
         let w = z * z
@@ -166,8 +167,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     if a < 0.5 { let z = x * x; return x + x * z * arc_part(z) }
     let z = (1.0 - a) * 0.5
     let s = std.f64.sqrt(z)
-    let r = HALF_PI - 2.0 * (s + s * z * arc_part(z))
-    if x < 0.0 { 0.0 - r } else { r }
+    turned(HALF_PI - 2.0 * (s + s * z * arc_part(z)), x)
 }
 @inline(always) fn acos_of(x: f64) -> f64 needs { Raw } {
     let a = sized(x)
@@ -187,38 +187,38 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let v = w * w
     q + q * z * ((((fd(c, 0) + z * fd(c, 1)) + w * (fd(c, 2) + z * fd(c, 3))) + v * ((fd(c, 4) + z * fd(c, 5)) + w * (fd(c, 6) + z * fd(c, 7)))) + (v * v) * ((fd(c, 8) + z * fd(c, 9)) + w * (fd(c, 10) + z * fd(c, 11))))
 }
-@inline(always) fn arc_end(x: f32) -> f32 needs { Raw } { no_answer(x.to_f64()).to_f32() }
-@export("blc_asinf") pub fn c_asinf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x3f800000 { return arc_end(x) }; if a < 0x38000000 { return tiny32(x) }; asin_of(x.to_f64()).to_f32() }
-@export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; acos_of(x.to_f64()).to_f32() }
-@export("blc_asinpif") pub fn c_asinpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; judged_small(x, asin_of(x.to_f64()) * PER_PI) }
-@export("blc_acospif") pub fn c_acospif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; (acos_of(x.to_f64()) * PER_PI).to_f32() }
-@inline(always) fn atan_any(z: f64) -> f64 needs { Raw } { let a = sized(z); let r = if a <= 1.0 { atan_of(a) } else { HALF_PI - atan_of(1.0 / a) }; if z < 0.0 { 0.0 - r } else { r } }
-@export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x7f800000 { return x + x }; if a < 0x38000000 { return tiny32(x) }; atan_any(x.to_f64()).to_f32() }
-@export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x7f800000 { return x + x }; judged_small(x, atan_any(x.to_f64()) * PER_PI) }
-/// The angle of a point, for both parts finite and not 0.
-@inline(always) fn angle_of(y: f64, x: f64) -> f64 needs { Raw } {
-    let a = sized(y)
-    let b = sized(x)
+@inline(always) fn arc_end(x: f32) -> f32 needs { Raw } { no_answer(Raw.from32(x)).to_f32() }
+@export("blc_asinf") pub fn c_asinf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x3f800000 { return arc_end(x) }; if a < 0x38000000 { return tiny32(x) }; asin_of(Raw.from32(x)).to_f32() }
+@export("blc_acosf") pub fn c_acosf(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; acos_of(Raw.from32(x)).to_f32() }
+@export("blc_asinpif") pub fn c_asinpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; judged_small(x, asin_of(Raw.from32(x)) * PER_PI) }
+@export("blc_acospif") pub fn c_acospif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x3f800000 { return arc_end(x) }; if x == 1.0 { return 0.0 }; (acos_of(Raw.from32(x)) * PER_PI).to_f32() }
+/// The smaller part of a point over the larger, then half a turn's corrections: no branch, because which is larger can't be guessed.
+@inline(always) fn angle_from(a: f64, b: f64, left: bool) -> f64 needs { Raw } {
     let steep = a > b
-    let t = atan_of(if steep { b / a } else { a / b })
-    let r = if steep { if x < 0.0 { HALF_PI + t } else { HALF_PI - t } } else if x < 0.0 { PI - t } else { t }
-    if y < 0.0 { 0.0 - r } else { r }
+    let t = atan_of((if steep { b } else { a }) / (if steep { a } else { b }))
+    let from: f64 = if steep { HALF_PI } else if left { PI } else { 0.0 }
+    from + turned(t, if steep != left { -1.0 } else { 1.0 })
 }
+@inline(always) fn atan_any(z: f64) -> f64 needs { Raw } { turned(angle_from(sized(z), 1.0, false), z) }
+@export("blc_atanf") pub fn c_atanf(x: f32) -> f32 needs { Raw } { let a = size32(x); if a > 0x7f800000 { return x + x }; if a < 0x38000000 { return tiny32(x) }; atan_any(Raw.from32(x)).to_f32() }
+@export("blc_atanpif") pub fn c_atanpif(x: f32) -> f32 needs { Raw } { if size32(x) > 0x7f800000 { return x + x }; judged_small(x, atan_any(Raw.from32(x)) * PER_PI) }
+/// The angle of a point, for both parts finite and not 0.
+@inline(always) fn angle_of(y: f64, x: f64) -> f64 needs { Raw } { turned(angle_from(sized(y), sized(x), x < 0.0), y) }
 @inline(always) fn plain_point(y: f32, x: f32) -> bool { size32(y) - 1 < 0x7f7fffff && size32(x) - 1 < 0x7f7fffff }
 @export("blc_atan2f") @overflow(wrap) pub fn c_atan2f(y: f32, x: f32) -> f32 needs { Raw } {
-    if size32(y) - 1 >= 0x7f7fffff || size32(x) - 1 >= 0x7f7fffff { return to_float(c_atan2(y.to_f64(), x.to_f64())) }
-    judged_small(y, angle_of(y.to_f64(), x.to_f64()))
+    if size32(y) - 1 >= 0x7f7fffff || size32(x) - 1 >= 0x7f7fffff { return to_float(c_atan2(Raw.from32(y), Raw.from32(x))) }
+    judged_small(y, angle_of(Raw.from32(y), Raw.from32(x)))
 }
 @export("blc_atan2pif") @overflow(wrap) pub fn c_atan2pif(y: f32, x: f32) -> f32 needs { Raw } {
-    if size32(y) - 1 >= 0x7f7fffff || size32(x) - 1 >= 0x7f7fffff { return to_float(c_atan2pi(y.to_f64(), x.to_f64())) }
-    judged_small(y, angle_of(y.to_f64(), x.to_f64()) * PER_PI)
+    if size32(y) - 1 >= 0x7f7fffff || size32(x) - 1 >= 0x7f7fffff { return to_float(c_atan2pi(Raw.from32(y), Raw.from32(x))) }
+    judged_small(y, angle_of(Raw.from32(y), Raw.from32(x)) * PER_PI)
 }
 
 // --- half turns
 
 /// Sizes below 2^23 less the nearest half, times pi, and which half that was.
 @inline(always) @overflow(wrap) fn half_turns(x: f32) -> (i32, f64) needs { Raw } {
-    let d = x.to_f64()
+    let d = Raw.from32(x)
     let k = d * 2.0 + 6755399441055744.0
     let f = k - 6755399441055744.0
     let y = d - f * 0.5
@@ -231,7 +231,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_sinpif") @overflow(wrap) pub fn c_sinpif(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x4b000000 { return if a >= 0x7f800000 { arc_end(x) } else { x * 0.0 } }
-    if a < 0x38000000 { return judged_small(x, x.to_f64() * PI) }
+    if a < 0x38000000 { return judged_small(x, Raw.from32(x) * PI) }
     let (n, y) = half_turns(x)
     if y == 0.0 && (n & 1) == 0 { return real32(bits32(x) & 0x80000000) }
     (match n & 3 { 0 => sin_float(y), 1 => cos_float(y), 2 => sin_float(0.0 - y), _ => 0.0 - cos_float(y) }).to_f32()
@@ -245,10 +245,10 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 @export("blc_tanpif") @overflow(wrap) pub fn c_tanpif(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a >= 0x4b000000 || a < 0x38000000 { return to_float(c_tanpi(x.to_f64())) }
+    if a >= 0x4b000000 || a < 0x38000000 { return to_float(c_tanpi(Raw.from32(x))) }
     let (n, y) = half_turns(x)
     // whole and half numbers have signs and poles of their own
-    if y == 0.0 { return to_float(c_tanpi(x.to_f64())) }
+    if y == 0.0 { return to_float(c_tanpi(Raw.from32(x))) }
     tan_float(y, (n & 1) != 0).to_f32()
 }
 
@@ -262,27 +262,27 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @inline(always) fn erf_inner(x: f64) -> f64 needs { Raw } { let c = Raw.f_erf_small(); let z = x * x; let w = z * z; x * ((fd(c, 0) + z * fd(c, 1)) + w * ((fd(c, 2) + z * fd(c, 3)) + w * (fd(c, 4) + z * fd(c, 5)))) }
 @export("blc_erff") @overflow(wrap) pub fn c_erff(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a < 0x3f000000 { return judged_small(x, erf_inner(x.to_f64())) }
+    if a < 0x3f000000 { return judged_small(x, erf_inner(Raw.from32(x))) }
     let sign = bits32(x) & 0x80000000
     if a >= 0x40800000 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | sign) } else { real32(0x3f800000 | sign) - real32(0x32000000 | sign) * Raw.hide(1.0).to_f32() } }
-    let z = real32(a).to_f64()
+    let z = Raw.from32(real32(a))
     let i = (z * 8.0).to_i64()
     let r = row_of(Raw.f_erf() + ((i - 4) * 56).to_u64(), z - (i.to_f64() + 0.5) * 0.125).to_f32()
     if sign != 0 { 0.0 - r } else { r }
 }
 @export("blc_erfcf") @overflow(wrap) pub fn c_erfcf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
-    if a < 0x3f000000 { return (1.0 - erf_inner(x.to_f64())).to_f32() }
+    if a < 0x3f000000 { return (1.0 - erf_inner(Raw.from32(x))).to_f32() }
     let left = x < 0.0
     if a >= 0x41240000 || (left && a >= 0x40800000) {
         if a > 0x7f800000 { return x + x }
         if left { return if a == 0x7f800000 { 2.0 } else { Raw.hide(2.0).to_f32() - real32(0x32800000) } }
         return if a == 0x7f800000 { 0.0 } else { too_small32(false) }
     }
-    let z = real32(a).to_f64()
+    let z = Raw.from32(real32(a))
     // the piece from the bits, and how far it is from its middle
     let i = ((a - 0x3f000000) >> 20).to_u64()
-    let m = real32((a & 0xfff00000) | 0x00080000).to_f64()
+    let m = Raw.from32(real32((a & 0xfff00000) | 0x00080000))
     let (s, p) = power_parts(z * z * (0.0 - PER_E))
     let g = row_of(Raw.f_erfc() + i * 56, z - m)
     let v = (s + s * p) * g
@@ -299,17 +299,17 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     ((z - 0.5) * l - z) + (0.9189385332046727 + i * ((fd(c, 0) + w * fd(c, 1)) + (w * w) * (fd(c, 2) + w * fd(c, 3))))
 }
 @export("blc_lgammaf_r") pub fn c_lgammaf_r(x: f32, sign: u64) -> f32 needs { Raw } {
-    if x >= 7.0 && x < 1e36 { Raw.st32(sign, 1); let z = x.to_f64(); return stirling_of(z, ln_of(z)).to_f32() }
-    to_float(c_lgamma_r(x.to_f64(), sign))
+    if x >= 7.0 && x < 1e36 { Raw.st32(sign, 1); let z = Raw.from32(x); return stirling_of(z, ln_of(z)).to_f32() }
+    to_float(c_lgamma_r(Raw.from32(x), sign))
 }
 @export("blc_lgammaf") pub fn c_lgammaf(x: f32) -> f32 needs { Raw } {
-    if x >= 7.0 && x < 1e36 { Raw.st32(Raw.signgam(), 1); let z = x.to_f64(); return stirling_of(z, ln_of(z)).to_f32() }
-    to_float(c_lgamma(x.to_f64()))
+    if x >= 7.0 && x < 1e36 { Raw.st32(Raw.signgam(), 1); let z = Raw.from32(x); return stirling_of(z, ln_of(z)).to_f32() }
+    to_float(c_lgamma(Raw.from32(x)))
 }
 @export("blc_tgammaf") @overflow(wrap) pub fn c_tgammaf(x: f32) -> f32 needs { Raw } {
     // whole numbers, poles, the ends and what is tiny are the double function's
-    if !(size32(x) > 0x3a800000 && x > -36.0 && x < 35.0400981903) { return to_float(c_tgamma(x.to_f64())) }
-    let z = x.to_f64()
+    if !(size32(x) > 0x3a800000 && x > -36.0 && x < 35.0400981903) { return to_float(c_tgamma(Raw.from32(x))) }
+    let z = Raw.from32(x)
     let f = std.f64.floor(z)
     if z == f { return to_float(c_tgamma(z)) }
     // gamma(2 + d), then up or down by its rule: at most 33 products, four at a time

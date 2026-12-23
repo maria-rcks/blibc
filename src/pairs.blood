@@ -211,6 +211,8 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN2, LN2_LOW) }
     if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
     if x >= 1024.0 { return too_big(false) }
+    // so large that the 1 doesn't show
+    if x > 70.0 { return c_exp2(x) }
     if x < -60.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
     // the whole part of x is exact
     let n = if size_bits(x) < 0x3fd0000000000000 { 0.0 } else { c_roundeven(x) }
@@ -227,6 +229,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if size_bits(x) < 0x3c80000000000000 { return tiny_times(x, LN10, LN10_LOW) }
     if size_bits(x) >= INF { return if bits(x) == 0xfff0000000000000 { -1.0 } else { x + x } }
     if x > 308.2547155599167 { return too_big(false) }
+    if x > 21.0 { return c_exp10(x) }
     if x < -18.0 { return Raw.hide(-1.0) + real(0x10000000000000) }
     let (h, l) = pair_mul(x, 0.0, LN10, LN10_LOW)
     expm1_from(x, h, l, 309.0)
