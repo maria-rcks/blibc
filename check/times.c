@@ -18,9 +18,9 @@ int main(int c, char **v) {
     errno = 0; int ok = gmtime_r(&t, &g) != 0; printf("%lld %d %d ", (long long)t, ok, ok ? 0 : errno); if (!ok) { puts(""); continue; } show(&g); printf(" | "); struct tm *lp = localtime(&t); if (!lp) { puts("none"); continue; } l = *lp; show(&l);
     printf(" | %lld ", (long long)timegm(&g)); struct tm m = l; time_t back = mktime(&m); printf("%lld ", (long long)back);
     m = l; m.tm_mon += (int)rnd(50) - 25; m.tm_mday += (int)rnd(80) - 40; m.tm_hour += (int)rnd(60) - 30; m.tm_sec += (int)rnd(5000) - 2500; m.tm_isdst = -1; if (l.tm_year > 80 && l.tm_year < 130) { back = mktime(&m); printf("%lld ", (long long)back); show(&m); }
-    static const char *fs[] = {"%a %A %b %B %c", "%C %d %D %e %F %g %G", "%H %I %j %k %l %m %M", "%p %P %r %R %S %T %u %U %V %w %W", "%x %X %y %Y %z %Z %%%n%t", "%_d|%-d|%05d|%^a|%#Z|%10Y|%_5H|%-I|%010F|%12A|%^B|%Ey|%Od|%+|%5z|%s"};
+    static const char *fs[] = {"%a %A %b %B %c", "%C %d %D %e %F %g %G", "%H %I %j %k %l %m %M", "%p %P %r %R %S %T %u %U %V %w %W", "%x %X %y %Y %z %Z %%%n%t", "%_d|%-d|%05d|%^a|%#Z|%10Y|%_5H|%-I|%010F|%12A|%^B|%Ey|%Od|%+|%z|%5%|%3n|%s"};
     const char *f = fs[rnd(6)]; if (l.tm_year < -1899 || l.tm_year > 8000) f = "%d %H"; if (strstr(f, "%s") && (l.tm_year < 80 || l.tm_year > 130)) f = "%F"; size_t k = strftime(b, rnd(5) ? sizeof b : 1 + rnd(40), f, &l); printf(" | %zu %s | %s", k, k ? b : "", l.tm_year > -900 && l.tm_year < 8000 ? asctime_r(&l, b) : "\n");
-    if (!rnd(8)) printf("%s %s %ld %d\n", tzname[0], tzname[0], 0l, 0);
   }
+  for (unsigned i = 0; i < sizeof zones / sizeof *zones; i++) { setenv("TZ", zones[i], 1); tzset(); printf("%s: %s %s %ld %d\n", zones[i], tzname[0], tzname[1], timezone, daylight); }
   struct timespec a, d = {0, 20000000}; struct timespec e; clock_gettime(CLOCK_MONOTONIC, &a); nanosleep(&d, 0); clock_gettime(CLOCK_MONOTONIC, &e); long us = (e.tv_sec - a.tv_sec) * 1000000 + (e.tv_nsec - a.tv_nsec) / 1000; printf("%d %d\n", us >= 20000 && us < 2000000, llabs((long long)time(0) - 1790000000ll) < 100000000);
 }

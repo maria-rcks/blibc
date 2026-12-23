@@ -365,6 +365,8 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
     Raw.st32(tm + 32, summer.to_u32())
     Raw.st64(tm + 40, off.to_u64())
     Raw.st64(tm + 48, name)
+    // `tzname` follows the last time that was converted
+    Raw.st64(Raw.zone_vars() + (if summer != 0 { 8 } else { 0 }), name)
     tm
 }
 @export("blc_gmtime_r") @overflow(wrap) pub fn c_gmtime_r(t: u64, tm: u64) -> u64 needs { Raw } {
@@ -427,15 +429,30 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
     let g = Raw.g()
     lock(g + Z_LOCK)
     zone_load()
-    // the names and offset of the two most recent kinds of time
+    // the last standard time and the last summer time that the zone has ever had
     let v = Raw.zone_vars()
-    let t = now()
-    let (o1, s1, n1) = zone_at(t)
-    let (o2, s2, n2) = zone_at(t + 15552000)
-    Raw.st64(v, if s1 == 0 { n1 } else { n2 })
-    Raw.st64(v + 8, if s1 != 0 { n1 } else if s2 != 0 { n2 } else { n1 })
-    Raw.st64(v + 16, (0 - (if s1 == 0 { o1 } else { o2 })).to_u64())
-    Raw.st32(v + 24, if s1 != 0 || s2 != 0 { 1 } else { 0 })
+    let std = Raw.ld64(g + Z_STD).to_i64()
+    let names = g + Z_STD_NAME
+    let summer = if Raw.ld64(g + Z_HAS_DST) != 0 { g + Z_DST_NAME } else { 0 }
+    if Raw.ld64(g + Z_FILE) != 0 {
+        let n = Raw.ld64(g + Z_COUNT)
+        names = 0
+        summer = 0
+        let i = n
+        while i > 0 && (names == 0 || summer == 0) {
+            i -= 1
+            let kind = Raw.ld8(Raw.ld64(g + Z_TIMES) + n * 8 + i).to_u64()
+            if kind >= Raw.ld64(g + Z_KIND_COUNT) { continue }
+            let k = Raw.ld64(g + Z_KINDS) + kind * 6
+            let name = Raw.ld64(g + Z_NAMES) + Raw.ld8(k + 5).to_u64()
+            if Raw.ld8(k + 4) != 0 { if summer == 0 { summer = name } } else if names == 0 { names = name; std = be32(k) }
+        }
+        if names == 0 { names = Raw.ld64(g + Z_NAMES) + Raw.ld8(Raw.ld64(g + Z_KINDS) + 5).to_u64(); std = be32(Raw.ld64(g + Z_KINDS)) }
+    }
+    Raw.st64(v, names)
+    Raw.st64(v + 8, if summer != 0 { summer } else if Raw.ld8(g + Z_TEXT) == 0 { Raw.at("\0") } else { names })
+    Raw.st64(v + 16, (0 - std).to_u64())
+    Raw.st32(v + 24, if summer != 0 { 1 } else { 0 })
     unlock(g + Z_LOCK)
 }
 
@@ -502,11 +519,10 @@ struct Text { p: u64, end: u64 }
         let text: u64 = 0
         let sub: u64 = 0
         let w2: u64 = if sized { width } else { 2 }
-        let numeric = true
         match c {
-            0x25 => { add_text(mut o, Raw.at("%"), 1); numeric = false },
-            0x6e => { add_text(mut o, Raw.at("\n"), 1); numeric = false },
-            0x74 => { add_text(mut o, Raw.at("\t"), 1); numeric = false },
+            0x25 => { text = Raw.at("%\0") },
+            0x6e => { text = Raw.at("\n\0") },
+            0x74 => { text = Raw.at("\t\0") },
             0x61 | 0x41 => { let w = part(tm, 6); text = if w >= 0 && w < 7 { nth(DAYS, w.to_i32(), 7) } else { Raw.at("?\0") }; if other { caps = true } },
             0x62 | 0x42 | 0x68 => { let m = part(tm, 4); text = if m >= 0 && m < 12 { nth(MONTHS, m.to_i32(), 12) } else { Raw.at("?\0") }; if other { caps = true } },
             0x70 | 0x50 => { text = if part(tm, 2) > 11 { if c == 0x50 || other { Raw.at("pm\0") } else { Raw.at("PM\0") } } else if c == 0x50 || other { Raw.at("am\0") } else { Raw.at("AM\0") } },
@@ -551,7 +567,7 @@ struct Text { p: u64, end: u64 }
                     add_number(mut o, a / 60 * 100 + a % 60, if width > 5 { width - 1 } else { 4 }, zero)
                 }
             },
-            _ => { add_text(mut o, q, p - q); numeric = false },
+            _ => { add_text(mut o, q, p - q) },
         }
         if o.p == 0 { return }
         if text != 0 {
@@ -577,7 +593,6 @@ struct Text { p: u64, end: u64 }
             }
             if caps { let i = start; while i < o.p { Raw.st8(i, upper(Raw.ld8(i))); i += 1 } }
         }
-        let _ = numeric
     }
 }
 @export("blc_strftime") @overflow(wrap) pub fn c_strftime(p: u64, size: u64, fmt: u64, tm: u64) -> u64 needs { Raw } {
