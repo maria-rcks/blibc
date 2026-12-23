@@ -1,0 +1,294 @@
+/// From the kernel's hand-over to `main`, and from `exit` back to the kernel.
+namespace libc;
+
+priv const AT_PHDR: u64 = 3
+priv const AT_PHNUM: u64 = 5
+priv const AT_PAGESZ: u64 = 6
+priv const AT_SECURE: u64 = 23
+priv const AT_RANDOM: u64 = 25
+priv const AT_HWCAP2: u64 = 26
+priv const AT_SYSINFO_EHDR: u64 = 33
+priv const PT_TLS: u32 = 7
+
+/// AVX2, FMA, BMI1, BMI2, MOVBE, F16C and LZCNT, and a kernel that saves the wide registers.
+@overflow(wrap) fn cpu_look() -> u64 needs { Raw } {
+    let bits: u64 = CPU_READY
+    if (Raw.cpuid_ab(0, 0) & 0xffffffff) < 7 { return bits }
+    let c1 = Raw.cpuid_cd(1, 0) & 0xffffffff
+    let b7 = Raw.cpuid_ab(7, 0) >> 32
+    if (b7 & 0x200) != 0 { bits = bits | CPU_ERMS }
+    if (c1 & 0x28401000) == 0x28401000 && (Raw.xgetbv() & 6) == 6 && (b7 & 0x128) == 0x128 { bits = bits | CPU_V3 }
+    bits
+}
+
+/// Lays out a thread's block at `top - T_SIZE`, with the program's thread-local variables below it.
+@overflow(wrap) pub fn tls_place(low: u64, top: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    let align = Raw.ld64(g + G_TLS_ALIGN)
+    let a = if align < 64 { 64 } else { align }
+    let tp = (top - T_SIZE) & (0 - a)
+    let size = Raw.ld64(g + G_TLS_MEMSZ)
+    if size != 0 {
+        // the block ends at tp, and starts where the image's own alignment puts it
+        let start = tls_start(tp)
+        let _ = copy(start, Raw.ld64(g + G_TLS_IMAGE), Raw.ld64(g + G_TLS_FILESZ))
+    }
+    Raw.st64(tp, tp)
+    Raw.st64(tp + 16, tp)
+    tp
+}
+@overflow(wrap) fn tls_start(tp: u64) -> u64 needs { Raw } {
+    let g = Raw.g()
+    let align = Raw.ld64(g + G_TLS_ALIGN)
+    let a = if align == 0 { 1 } else { align }
+    // the psABI: the offset is the size rounded up, so that tp stays aligned with the image
+    tp - ((Raw.ld64(g + G_TLS_MEMSZ) + a - 1) & (0 - a))
+}
+/// How much room the block and the variables need.
+@overflow(wrap) pub fn tls_room() -> u64 needs { Raw } {
+    let g = Raw.g()
+    let align = Raw.ld64(g + G_TLS_ALIGN)
+    T_SIZE + Raw.ld64(g + G_TLS_MEMSZ) + (if align < 64 { 64 } else { align }) * 2
+}
+
+/// Points the processor's %fs at the first thread's block.
+@overflow(wrap) fn first_thread(hwcap2: u64, random: u64) needs { Raw } {
+    let g = Raw.g()
+    let room = tls_room()
+    let low: u64 = 0
+    if room <= FIRST_ROOM { low = Raw.first_block() } else {
+        let m = Raw.sys6(9, 0, room, 3, 0x22, 0xffffffffffffffff, 0)
+        if m < 0 { Raw.pub_abort() }
+        low = m.to_u64()
+    }
+    let tp = tls_place(low, low + (if room <= FIRST_ROOM { FIRST_ROOM } else { room }))
+    if random != 0 {
+        // the lowest byte of the canary is zero, so that a string can't carry it
+        Raw.st64(tp + T_CANARY, Raw.ld64(random) & 0xffffffffffffff00)
+        Raw.st64(tp + T_GUARD, Raw.ld64(random + 8))
+        Raw.st64(g + G_RANDOM, Raw.ld64(random) * 0x9e3779b97f4a7c15 ^ Raw.ld64(random + 8))
+    }
+    Raw.st32(tp + T_ALIVE, 1)
+    if (hwcap2 & 2) != 0 { Raw.set_fs(tp) } else { let _ = Raw.sys2(158, 0x1002, tp) }
+}
+pub const FIRST_ROOM: u64 = 4096
+
+/// Some programs choose a function when they start: the linker leaves a list of who to ask.
+@overflow(wrap) fn choose_functions() needs { Raw } {
+    let p = Raw.array(6)
+    let end = Raw.array(7)
+    while p < end {
+        Raw.st64(Raw.ld64(p), Raw.call0(Raw.ld64(p + 16)))
+        p += 24
+    }
+}
+
+@overflow(wrap) fn run_array(from: u64, to: u64, argc: u64, argv: u64, envp: u64) needs { Raw } {
+    let p = from
+    while p < to {
+        let f = Raw.ld64(p)
+        if f != 0 && f != 0xffffffffffffffff { let _ = Raw.call3(f, argc, argv, envp) }
+        p += 8
+    }
+}
+
+/// A program with borrowed rights must not open its first file as standard output.
+@overflow(wrap) fn hold_std_fds() needs { Raw } {
+    let fd: u64 = 0
+    while fd < 3 {
+        if Raw.sys3(72, fd, 1, 0) == -9 {
+            let name: [u8; 16] = [0x2f, 0x64, 0x65, 0x76, 0x2f, 0x6e, 0x75, 0x6c, 0x6c, 0, 0, 0, 0, 0, 0, 0]
+            if Raw.sys3(2, Raw.addr(mut name), 2, 0) != fd.to_i64() { Raw.pub_abort() }
+        }
+        fd += 1
+    }
+}
+
+@export("blc___libc_start_main") @overflow(wrap)
+pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_fini: u64, stack_end: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    let n = argc & 0xffffffff
+    let envp = argv + n * 8 + 8
+    Raw.st64(Raw.g_environ(), envp)
+    let aux = envp
+    while Raw.ld64(aux) != 0 { aux += 8 }
+    aux += 8
+    Raw.st64(g + G_AUXV, aux)
+    Raw.st64(g + G_STACK_END, stack_end)
+    let phdr: u64 = 0
+    let phnum: u64 = 0
+    let random: u64 = 0
+    let hwcap2: u64 = 0
+    let page: u64 = 4096
+    while Raw.ld64(aux) != 0 {
+        let k = Raw.ld64(aux)
+        let v = Raw.ld64(aux + 8)
+        if k == AT_PHDR { phdr = v }
+        else if k == AT_PHNUM { phnum = v }
+        else if k == AT_RANDOM { random = v }
+        else if k == AT_HWCAP2 { hwcap2 = v }
+        else if k == AT_PAGESZ { page = v }
+        else if k == AT_SECURE { Raw.st32(g + G_SECURE, v.to_u32()) }
+        aux += 16
+    }
+    Raw.st64(g + G_PAGE, page)
+    Raw.st64(g + G_CPU, cpu_look())
+    let bias: u64 = 0
+    for pass in 0..2 {
+        let i: u64 = 0
+        while i < phnum {
+            let ph = phdr + i * 56
+            let kind = Raw.ld32(ph)
+            // a program that can move says where its own table was meant to be
+            if pass == 0 && kind == 6 { bias = phdr - Raw.ld64(ph + 16) }
+            if pass == 1 && kind == PT_TLS {
+                Raw.st64(g + G_TLS_IMAGE, Raw.ld64(ph + 16) + bias)
+                Raw.st64(g + G_TLS_FILESZ, Raw.ld64(ph + 32))
+                Raw.st64(g + G_TLS_MEMSZ, Raw.ld64(ph + 40))
+                Raw.st64(g + G_TLS_ALIGN, Raw.ld64(ph + 48))
+            }
+            i += 1
+        }
+    }
+    first_thread(hwcap2, random)
+    choose_functions()
+    if Raw.ld32(g + G_SECURE) != 0 { hold_std_fds() }
+    let name = Raw.ld64(argv)
+    if name != 0 {
+        Raw.st64(Raw.g_progfull(), name)
+        let slash = last_byte(name, 0x2f)
+        Raw.st64(Raw.g_progname(), if slash == 0 { name } else { slash + 1 })
+    }
+    if rtld_fini != 0 { let _ = c_atexit(rtld_fini) }
+    run_array(Raw.array(0), Raw.array(1), n, argv, envp)
+    if init != 0 { let _ = Raw.call3(init, n, argv, envp) } else {
+        let i = Raw.array(8)
+        if i != 0 { let _ = Raw.call0(i) }
+        run_array(Raw.array(2), Raw.array(3), n, argv, envp)
+    }
+    let code = Raw.call3(main, n, argv, envp)
+    c_exit(code.to_i32())
+    0
+}
+
+@export("blc_getauxval") @overflow(wrap) pub fn c_getauxval(kind: u64) -> u64 needs { Raw } {
+    let p = Raw.ld64(Raw.g() + G_AUXV)
+    if p != 0 {
+        while Raw.ld64(p) != 0 {
+            if Raw.ld64(p) == kind { return Raw.ld64(p + 8) }
+            p += 16
+        }
+    }
+    set_errno(ENOENT)
+    0
+}
+
+@export("blc__exit") @overflow(wrap) pub fn c__exit(code: i32) needs { Raw } {
+    while true { let _ = Raw.sys1(231, code.to_i64().to_u64()) }
+}
+
+/// Adds one function to run at exit.
+@overflow(wrap) fn at_exit_add(f: u64, arg: u64, lib: u64, kind: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    lock(g + G_ATEXIT_LOCK)
+    let n = Raw.ld64(g + G_ATEXIT_COUNT)
+    let at = g + G_ATEXIT + n * 24
+    if n >= 32 {
+        let cap = Raw.ld64(g + G_ATEXIT_CAP)
+        if n - 32 >= cap {
+            let more = Raw.pub_realloc(Raw.ld64(g + G_ATEXIT_MORE), (cap * 2 + 32) * 24)
+            if more == 0 { unlock(g + G_ATEXIT_LOCK); return -1 }
+            Raw.st64(g + G_ATEXIT_MORE, more)
+            Raw.st64(g + G_ATEXIT_CAP, cap * 2 + 32)
+        }
+        at = Raw.ld64(g + G_ATEXIT_MORE) + (n - 32) * 24
+    }
+    // mixed with the thread's random word: a stray write can't choose what runs
+    Raw.st64(at, hide(f))
+    Raw.st64(at + 8, arg)
+    Raw.st64(at + 16, lib)
+    Raw.st64(g + G_ATEXIT_COUNT, n + 1)
+    unlock(g + G_ATEXIT_LOCK)
+    0
+}
+@inline(always) @overflow(wrap) pub fn hide(f: u64) -> u64 needs { Raw } { std.u64.rotate_left(f ^ Raw.ld64(Raw.g() + G_RANDOM), 17) }
+@inline(always) @overflow(wrap) pub fn unhide(f: u64) -> u64 needs { Raw } { std.u64.rotate_right(f, 17) ^ Raw.ld64(Raw.g() + G_RANDOM) }
+
+@export("blc_atexit") pub fn c_atexit(f: u64) -> i32 needs { Raw } { at_exit_add(f, 0, 0, 0) }
+@export("blc___cxa_atexit") pub fn c_cxa_atexit(f: u64, arg: u64, lib: u64) -> i32 needs { Raw } { at_exit_add(f, arg, lib, 1) }
+@export("blc_on_exit") pub fn c_on_exit(f: u64, arg: u64) -> i32 needs { Raw } { at_exit_add(f, arg, 1, 2) }
+
+/// Runs what `lib` registered, or everything when it is 0, newest first. One of them may add more.
+@export("blc___cxa_finalize") @overflow(wrap) pub fn c_cxa_finalize(lib: u64) needs { Raw } { run_exits(lib, 0) }
+@overflow(wrap) fn run_exits(lib: u64, code: u64) needs { Raw } {
+    let g = Raw.g()
+    lock(g + G_ATEXIT_LOCK)
+    let n = Raw.ld64(g + G_ATEXIT_COUNT)
+    while n > 0 {
+        n -= 1
+        let at = if n < 32 { g + G_ATEXIT + n * 24 } else { Raw.ld64(g + G_ATEXIT_MORE) + (n - 32) * 24 }
+        let f = Raw.ld64(at)
+        let l = Raw.ld64(at + 16)
+        if f == 0 || (lib != 0 && l != lib) { if lib == 0 { Raw.st64(g + G_ATEXIT_COUNT, n) }; continue }
+        let arg = Raw.ld64(at + 8)
+        Raw.st64(at, 0)
+        if lib == 0 { Raw.st64(g + G_ATEXIT_COUNT, n) }
+        unlock(g + G_ATEXIT_LOCK)
+        if l == 1 { let _ = Raw.call2(unhide(f), code, arg) } else { let _ = Raw.call2(unhide(f), arg, 0) }
+        lock(g + G_ATEXIT_LOCK)
+        if lib == 0 { n = Raw.ld64(g + G_ATEXIT_COUNT) }
+    }
+    unlock(g + G_ATEXIT_LOCK)
+}
+
+@export("blc_exit") @overflow(wrap) pub fn c_exit(code: i32) needs { Raw } {
+    run_exits(0, code.to_i64().to_u64())
+    let from = Raw.array(4)
+    let p = Raw.array(5)
+    while p > from {
+        p -= 8
+        let f = Raw.ld64(p)
+        if f != 0 && f != 0xffffffffffffffff { let _ = Raw.call0(f) }
+    }
+    let f = Raw.array(9)
+    if f != 0 { let _ = Raw.call0(f) }
+    flush_all()
+    c__exit(code)
+}
+
+@export("blc_abort") @overflow(wrap) pub fn c_abort() needs { Raw } {
+    // unblock it, raise it, and if a handler came back, take the default action
+    let set: [u8; 8] = [0x20, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Raw.sys4(14, 1, Raw.addr(mut set), 0, 8)
+    let _ = c_raise(6)
+    let act: [u8; 32] = [0u8; 32]
+    let _ = Raw.sys4(13, 6, Raw.addr(mut act), 0, 8)
+    let _ = c_raise(6)
+    while true { Raw.trap() }
+}
+
+@export("blc___stack_chk_fail") pub fn c_stack_chk_fail() needs { Raw } { die("*** stack smashing detected ***: terminated\n") }
+@export("blc___chk_fail") pub fn c_chk_fail() needs { Raw } { die("*** buffer overflow detected ***: terminated\n") }
+
+/// Says why on standard error, and aborts.
+@inline(never) pub fn die(why: str) needs { Raw } {
+    Raw.say(why)
+    c_abort()
+}
+
+/// A lock for the library's own short sections: 0 free, 1 taken, 2 taken and somebody waits.
+@inline(always) @overflow(wrap) pub fn lock(p: u64) needs { Raw } {
+    if Raw.ld32(Raw.g() + G_THREADED) == 0 { return }
+    if Raw.cas32(p, 0, 1) != 0 { lock_slow(p) }
+}
+@inline(never) @overflow(wrap) fn lock_slow(p: u64) needs { Raw } {
+    for _ in 0..60 {
+        if Raw.ald32(p) == 0 && Raw.cas32(p, 0, 1) == 0 { return }
+        Raw.pause()
+    }
+    while Raw.xchg32(p, 2) != 0 { let _ = Raw.sys4(202, p, 128, 2, 0) }
+}
+@inline(always) @overflow(wrap) pub fn unlock(p: u64) needs { Raw } {
+    if Raw.ld32(Raw.g() + G_THREADED) == 0 { return }
+    if Raw.xchg32(p, 0) == 2 { let _ = Raw.sys3(202, p, 129, 1) }
+}

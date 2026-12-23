@@ -1,0 +1,2 @@
+/// A C library for Linux x86-64, written in Blood.
+Package { name: "blibc", entry: "main", ffi: Ffi { symbols: ["*"] } }

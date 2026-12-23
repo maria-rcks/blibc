@@ -1,0 +1,98 @@
+/// The library's variables, as offsets into the block `Raw.g()`, and into the thread's own block,
+/// which `Raw.tp()` points at. The first 64 bytes of the thread's block are the ABI's.
+namespace libc;
+
+pub const G_CPU: u64 = 0           // u64: CPU_* bits, 0 before start-up has looked
+pub const G_AUXV: u64 = 8
+pub const G_PAGE: u64 = 16
+pub const G_SECURE: u64 = 24       // u32: the program runs with more rights than its user
+pub const G_THREADED: u64 = 28     // u32: a second thread was started once
+pub const G_VDSO_CLOCK: u64 = 32
+pub const G_VDSO_TIME: u64 = 40
+pub const G_CLOCK_READY: u64 = 48
+pub const G_ATEXIT_LOCK: u64 = 56
+pub const G_ATEXIT_COUNT: u64 = 64
+pub const G_ATEXIT_MORE: u64 = 72  // more room than the 32 entries below
+pub const G_ATEXIT_CAP: u64 = 80
+pub const G_TLS_IMAGE: u64 = 96
+pub const G_TLS_FILESZ: u64 = 104
+pub const G_TLS_MEMSZ: u64 = 112
+pub const G_TLS_ALIGN: u64 = 120
+pub const G_ENV_LOCK: u64 = 128
+pub const G_ENV_OWN: u64 = 136     // the array setenv made, or 0
+pub const G_ENV_CAP: u64 = 144
+pub const G_FILES: u64 = 152       // open streams, newest first
+pub const G_FILES_LOCK: u64 = 160
+pub const G_GETOPT: u64 = 168
+pub const G_STRTOK: u64 = 176
+pub const G_RAND: u64 = 184
+pub const G_UMASKED: u64 = 192
+pub const G_STDIO_READY: u64 = 200
+pub const G_RANDOM: u64 = 208      // 16 bytes from the kernel, for the canary and malloc
+pub const G_KEY_LOCK: u64 = 224
+pub const G_STACK_END: u64 = 232
+pub const G_TZ: u64 = 256          // to 1024
+pub const G_ATEXIT: u64 = 1024     // 32 entries of 24 bytes: function, argument, library
+pub const G_KEYS: u64 = 1792       // 128 key destructors
+pub const G_SCRATCH: u64 = 2816    // results of asctime, strerror and other single-buffer functions
+pub const G_MALLOC: u64 = 4096     // to 8192
+
+pub const CPU_READY: u64 = 1
+pub const CPU_V3: u64 = 2
+pub const CPU_ERMS: u64 = 4
+
+pub const T_CANARY: u64 = 0x28
+pub const T_GUARD: u64 = 0x30
+pub const T_ERRNO: u64 = 0x80
+pub const T_TID: u64 = 0x84
+pub const T_MAP: u64 = 0x88
+pub const T_MAP_SIZE: u64 = 0x90
+pub const T_RESULT: u64 = 0x98
+pub const T_STATE: u64 = 0xa0      // u32: TS_*
+pub const T_ALIVE: u64 = 0xa4      // u32: the kernel writes 0 here and wakes waiters when the thread ends
+pub const T_START: u64 = 0xa8
+pub const T_ARG: u64 = 0xb0
+pub const T_CLEANUP: u64 = 0xb8
+pub const T_CACHE: u64 = 0xc0      // malloc's blocks for this thread
+pub const T_CANCEL: u64 = 0xc8
+pub const T_STACK: u64 = 0xd0
+pub const T_STACK_SIZE: u64 = 0xd8
+pub const T_GUARD_SIZE: u64 = 0xe0
+pub const T_DTORS: u64 = 0xe8
+pub const T_KEYS: u64 = 0x100      // 128 values
+pub const T_SIZE: u64 = 0x500
+
+/// Whether the processor has AVX2 and its companions.
+@inline(always) pub fn v3() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V3) != 0 }
+
+@inline(always) @overflow(wrap) pub fn set_errno(e: i32) needs { Raw } { Raw.st32(Raw.tp() + T_ERRNO, e.to_u32()) }
+@inline(always) @overflow(wrap) pub fn errno() -> i32 needs { Raw } { Raw.ld32(Raw.tp() + T_ERRNO).to_i32() }
+
+/// A system call's answer in C's form: errors from -4095 to -1 go to `errno`.
+@inline(always) @overflow(wrap) pub fn ret(r: i64) -> i64 needs { Raw } {
+    if r.to_u64() > 0xfffffffffffff000 { ret_error(r) } else { r }
+}
+@inline(never) @overflow(wrap) fn ret_error(r: i64) -> i64 needs { Raw } {
+    set_errno((0 - r).to_i32())
+    -1
+}
+@inline(always) pub fn ret32(r: i64) -> i32 needs { Raw } { ret(r).to_i32() }
+
+@export("blc___errno_location") @overflow(wrap) pub fn c_errno_location() -> u64 needs { Raw } { Raw.tp() + T_ERRNO }
+
+pub const EPERM: i32 = 1
+pub const ENOENT: i32 = 2
+pub const EINTR: i32 = 4
+pub const EBADF: i32 = 9
+pub const EAGAIN: i32 = 11
+pub const ENOMEM: i32 = 12
+pub const EBUSY: i32 = 16
+pub const EEXIST: i32 = 17
+pub const EINVAL: i32 = 22
+pub const ENOTTY: i32 = 25
+pub const ERANGE: i32 = 34
+pub const EDEADLK: i32 = 35
+pub const ENOSYS: i32 = 38
+pub const EOVERFLOW: i32 = 75
+pub const EILSEQ: i32 = 84
+pub const ETIMEDOUT: i32 = 110

@@ -1,0 +1,16 @@
+# Other names for the same function: NEW OLD
+memmove memcpy
+__mempcpy mempcpy
+bcmp memcmp
+index strchr
+rindex strrchr
+__strdup strdup
+__strndup strndup
+__stpcpy stpcpy
+__strtok_r strtok_r
+__rawmemchr rawmemchr
+__strchrnul strchrnul
+strcoll strcmp
+_Exit _exit
+__getauxval getauxval
+__memmove_chk __memcpy_chk

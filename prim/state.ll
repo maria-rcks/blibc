@@ -1,0 +1,88 @@
+; Blood has no variables that outlive a call. These are the library's: one zeroed block that
+; src/state.blood lays out, and the variables C programs name themselves.
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+@blc_g = internal global [8192 x i8] zeroinitializer, align 64
+define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64) }
+
+; the first thread's block, when the program's thread-local variables are few
+@blc_first = internal global [4096 x i8] zeroinitializer, align 64
+define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }
+
+@blc_environ = internal global ptr null, align 8
+@environ = weak alias ptr, ptr @blc_environ
+@__environ = weak alias ptr, ptr @blc_environ
+@_environ = weak alias ptr, ptr @blc_environ
+define i64 @blp_environ() alwaysinline nounwind { ret i64 ptrtoint (ptr @environ to i64) }
+
+@blc_empty = internal constant [1 x i8] zeroinitializer
+@blc_progname = internal global ptr @blc_empty, align 8
+@blc_progfull = internal global ptr @blc_empty, align 8
+@__progname = weak alias ptr, ptr @blc_progname
+@program_invocation_short_name = weak alias ptr, ptr @blc_progname
+@__progname_full = weak alias ptr, ptr @blc_progfull
+@program_invocation_name = weak alias ptr, ptr @blc_progfull
+define i64 @blp_progname() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_progname to i64) }
+define i64 @blp_progfull() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_progfull to i64) }
+
+; struct _IO_FILE is 216 bytes, and programs may name the three objects as well as the pointers.
+; 256 bytes each: the last 40 are ours.
+@blc_stdin = internal global [256 x i8] zeroinitializer, align 16
+@blc_stdout = internal global [256 x i8] zeroinitializer, align 16
+@blc_stderr = internal global [256 x i8] zeroinitializer, align 16
+@_IO_2_1_stdin_ = weak alias [256 x i8], ptr @blc_stdin
+@_IO_2_1_stdout_ = weak alias [256 x i8], ptr @blc_stdout
+@_IO_2_1_stderr_ = weak alias [256 x i8], ptr @blc_stderr
+@stdin = weak global ptr @blc_stdin, align 8
+@stdout = weak global ptr @blc_stdout, align 8
+@stderr = weak global ptr @blc_stderr, align 8
+define i64 @blp_stdin() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stdin to i64) }
+define i64 @blp_stdout() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stdout to i64) }
+define i64 @blp_stderr() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stderr to i64) }
+
+@optarg = weak global ptr null, align 8
+@optind = weak global i32 1, align 4
+@opterr = weak global i32 1, align 4
+@optopt = weak global i32 63, align 4
+define i64 @blp_optarg() alwaysinline nounwind { ret i64 ptrtoint (ptr @optarg to i64) }
+define i64 @blp_optind() alwaysinline nounwind { ret i64 ptrtoint (ptr @optind to i64) }
+define i64 @blp_opterr() alwaysinline nounwind { ret i64 ptrtoint (ptr @opterr to i64) }
+define i64 @blp_optopt() alwaysinline nounwind { ret i64 ptrtoint (ptr @optopt to i64) }
+
+; the linker sets these in a static program
+@__init_array_start = external hidden global [0 x ptr]
+@__init_array_end = external hidden global [0 x ptr]
+@__fini_array_start = external hidden global [0 x ptr]
+@__fini_array_end = external hidden global [0 x ptr]
+@__preinit_array_start = external hidden global [0 x ptr]
+@__preinit_array_end = external hidden global [0 x ptr]
+@__rela_iplt_start = extern_weak hidden global [0 x ptr]
+@__rela_iplt_end = extern_weak hidden global [0 x ptr]
+declare extern_weak hidden void @_init()
+declare extern_weak hidden void @_fini()
+define i64 @blp_array(i32 %which) alwaysinline nounwind {
+  switch i32 %which, label %none [ i32 0, label %a0 i32 1, label %a1 i32 2, label %a2 i32 3, label %a3 i32 4, label %a4 i32 5, label %a5 i32 6, label %a6 i32 7, label %a7 i32 8, label %a8 i32 9, label %a9 ]
+none:
+  ret i64 0
+a0:
+  ret i64 ptrtoint (ptr @__preinit_array_start to i64)
+a1:
+  ret i64 ptrtoint (ptr @__preinit_array_end to i64)
+a2:
+  ret i64 ptrtoint (ptr @__init_array_start to i64)
+a3:
+  ret i64 ptrtoint (ptr @__init_array_end to i64)
+a4:
+  ret i64 ptrtoint (ptr @__fini_array_start to i64)
+a5:
+  ret i64 ptrtoint (ptr @__fini_array_end to i64)
+a6:
+  ret i64 ptrtoint (ptr @__rela_iplt_start to i64)
+a7:
+  ret i64 ptrtoint (ptr @__rela_iplt_end to i64)
+a8:
+  ret i64 ptrtoint (ptr @_init to i64)
+a9:
+  ret i64 ptrtoint (ptr @_fini to i64)
+}

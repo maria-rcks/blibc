@@ -1,0 +1,16 @@
+/// What a program built with _FORTIFY_SOURCE calls: the same work, after checking that it fits.
+namespace libc;
+
+@inline(always) fn fits(n: u64, room: u64) needs { Raw } { if n > room { c_chk_fail() } }
+@export("blc___memcpy_chk") pub fn c_memcpy_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); copy(d, s, n) }
+@export("blc___mempcpy_chk") pub fn c_mempcpy_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); c_mempcpy(d, s, n) }
+@export("blc___memset_chk") pub fn c_memset_chk(d: u64, c: i32, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); fill(d, c.to_u8(), n) }
+@export("blc___explicit_bzero_chk") pub fn c_explicit_bzero_chk(d: u64, n: u64, room: u64) needs { Raw } { fits(n, room); c_explicit_bzero(d, n) }
+@export("blc___strcpy_chk") @overflow(wrap) pub fn c_strcpy_chk(d: u64, s: u64, room: u64) -> u64 needs { Raw } { fits(length(s) + 1, room); c_strcpy(d, s) }
+@export("blc___stpcpy_chk") @overflow(wrap) pub fn c_stpcpy_chk(d: u64, s: u64, room: u64) -> u64 needs { Raw } { fits(length(s) + 1, room); c_stpcpy(d, s) }
+@export("blc___strncpy_chk") pub fn c_strncpy_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); c_strncpy(d, s, n) }
+@export("blc___stpncpy_chk") pub fn c_stpncpy_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); c_stpncpy(d, s, n) }
+@export("blc___strcat_chk") @overflow(wrap) pub fn c_strcat_chk(d: u64, s: u64, room: u64) -> u64 needs { Raw } { fits(length(d) + length(s) + 1, room); c_strcat(d, s) }
+@export("blc___strncat_chk") @overflow(wrap) pub fn c_strncat_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(length(d) + c_strnlen(s, n) + 1, room); c_strncat(d, s, n) }
+@export("blc___strlcpy_chk") pub fn c_strlcpy_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); c_strlcpy(d, s, n) }
+@export("blc___strlcat_chk") pub fn c_strlcat_chk(d: u64, s: u64, n: u64, room: u64) -> u64 needs { Raw } { fits(n, room); c_strlcat(d, s, n) }

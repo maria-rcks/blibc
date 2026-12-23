@@ -1,4 +1,4 @@
-# bloodlibc
+# blibc
 
 A C library that Linux programs can use in place of glibc.
 
