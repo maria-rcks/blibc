@@ -1,0 +1,7 @@
+# Pairs of check/cplx.c that may differ from glibc's, each by a pattern, after a remark that says why
+# half of the smallest number over a root below 1 is nearer to the smallest number than to 0, and glibc says 0
+^< csqrt[fl]?\( -?0x[8c]p-4 -?0x
+# the same for an angle times log10(e)
+^< clog10f?\( 0xcp-4 -?0x8p-(152|1077) 
+# a number a hair longer than 1, to the power infinity: glibc's logarithm is 0 there, and 0 times infinity is no number
+^< cpow[fl]?\( .* inf 0x0p\+0 \) = nan nan    ours inf nan$

@@ -1,0 +1,805 @@
+/// Complex numbers. What happens at infinities, zeros and with no number follows Annex G of the C standard. The arc
+/// functions are the algorithm of T. E. Hull, T. F. Fairgrieve and P. T. P. Tang ("Implementing the complex arcsine
+/// and arccosine functions using exception handling", 1997), the logarithm near 1 and the hyperbolic tangent follow W. Kahan
+/// ("Branch cuts for complex elementary functions", 1987). The code is our own.
+/// long double has every function. double has its own forms, and leaves its rare cases to long double. float is computed
+/// in double.
+namespace libc;
+
+@inline(always) fn cplx(re: f64, im: f64) -> Pair { Pair { re: re, im: im } }
+@inline(always) fn rounded32(p: Pair) -> Pairf { Pairf { re: p.re.to_f32(), im: p.im.to_f32() } }
+@inline(always) fn signed_as(x: f64, s: f64) -> f64 { real(size_bits(x) | sign_bit(s)) }
+@inline(always) fn flip(x: f64) -> f64 { real(bits(x) ^ 0x8000000000000000) }
+@inline(always) fn is_whole_nan(x: f64) -> bool { size_bits(x) > INF }
+@inline(always) fn is_endless(x: f64) -> bool { size_bits(x) == INF }
+@inline(always) fn is_fine(x: f64) -> bool { size_bits(x) < INF }
+/// No number, and the flag for an invalid operation when `y` is infinite.
+@inline(never) fn no_number(x: f64, y: f64) -> f64 needs { Raw } { (y - y) + (x - x) }
+@inline(always) fn endless() -> f64 { real(INF) }
+
+// --- double: e to a power, sines and cosines, tangents
+
+/// (h + l) * 2^k times a factor.
+@inline(always) @overflow(wrap) fn put_times(h: f64, l: f64, k: i64, by: f64) -> f64 needs { Raw } {
+    if by == 0.0 { return by }
+    let up = sized(by)
+    let n = k
+    // one of the smallest numbers is made larger before it is multiplied, and k may be over 1,023 with a result that fits
+    if up < 1e-250 { up = up * real(0x73d0000000000000); n -= 830 }
+    if n > 1000 {
+        up = up * real(((if n > 2000 { 1000 } else { n - 1000 } + 1023).to_u64()) << 52)
+        n = 1000
+        if up > 1e9 { return signed_as(Raw.hide(1e300) * 1e300, by) }
+    }
+    signed_as(pair_put(h * up, l * up, n), by)
+}
+@inline(always) fn capped(x: f64) -> f64 { if x > 1600.0 { 1600.0 } else if x < -1600.0 { -1600.0 } else { x } }
+@inline(always) fn cis(y: f64) -> (f64, f64) needs { Raw } { if y == 0.0 { (y, 1.0) } else { sin_cos(y) } }
+fn exp_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if is_fine(x) && is_fine(y) {
+        let (s, c) = cis(y)
+        let (h, l, k) = pair_exp(capped(x), 0.0)
+        return cplx(put_times(h, l, k, c), put_times(h, l, k, s))
+    }
+    if y == 0.0 { return cplx(if is_whole_nan(x) { x + x } else if x < 0.0 { 0.0 } else { x }, y) }
+    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
+    if x < 0.0 { if !is_fine(y) { return cplx(0.0, signed_as(0.0, y)) }; let (s, c) = cis(y); return cplx(signed_as(0.0, c), signed_as(0.0, s)) }
+    if !is_fine(y) { return cplx(x, y - y) }
+    let (s, c) = cis(y)
+    cplx(signed_as(x, c), signed_as(x, s))
+}
+/// Half of e to |x|, for |x| so large that e to -|x| no longer counts.
+@inline(always) @overflow(wrap) fn half_exp(x: f64) -> (f64, f64, i64) needs { Raw } { let (h, l, k) = pair_exp(capped(sized(x)), 0.0); (h, l, k - 1) }
+fn sinh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if is_fine(x) && is_fine(y) {
+        let (s, c) = cis(y)
+        if sized(x) < 40.0 { return cplx(c_sinh(x) * c, if y == 0.0 { y } else { c_cosh(x) * s }) }
+        let (h, l, k) = half_exp(x)
+        return cplx(put_times(h, l, k, signed_as(c, if c < 0.0 { flip(x) } else { x })), put_times(h, l, k, s))
+    }
+    if y == 0.0 { return cplx(x + x, y) }
+    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if x == 0.0 { return cplx(x, no_number(0.0, y)) }
+    if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
+    if !is_fine(y) { return cplx(endless(), y - y) }
+    let (s, c) = cis(y)
+    cplx(signed_as(endless(), if c < 0.0 { flip(x) } else { x }), signed_as(endless(), s))
+}
+fn cosh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if is_fine(x) && is_fine(y) {
+        let (s, c) = cis(y)
+        if sized(x) < 40.0 { return cplx(c_cosh(x) * c, if x == 0.0 || y == 0.0 { signed_as(0.0, if sign_bit(x) != 0 { flip(s) } else { s }) } else { c_sinh(x) * s }) }
+        let (h, l, k) = half_exp(x)
+        return cplx(put_times(h, l, k, c), put_times(h, l, k, signed_as(s, if sign_bit(x) != 0 { flip(s) } else { s })))
+    }
+    if y == 0.0 { return cplx(x * x, if is_whole_nan(x) { y } else { signed_as(0.0, if x < 0.0 { flip(y) } else { y }) }) }
+    if is_whole_nan(x) { return cplx(x + x, no_number(x, y)) }
+    if x == 0.0 { return cplx(no_number(0.0, y), 0.0) }
+    if is_fine(x) { let n = no_number(x, y); return cplx(n, n) }
+    if !is_fine(y) { return cplx(endless(), y - y) }
+    let (s, c) = cis(y)
+    cplx(signed_as(endless(), c), signed_as(endless(), if x < 0.0 { flip(s) } else { s }))
+}
+fn tanh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if is_fine(x) && is_fine(y) {
+        let (s, c) = cis(y)
+        if sized(x) > 21.0 {
+            let (h, l, k) = pair_exp(capped(-2.0 * sized(x)), 0.0)
+            return cplx(signed_as(1.0, x), if y == 0.0 { y } else { put_times(h, l, k + 2, s * c) })
+        }
+        let sh = if x == 0.0 { x } else { c_sinh(x) }
+        let ch = c_cosh(x)
+        let (p, e) = two_mul(c, c)
+        let (q, f) = two_mul(sh, sh)
+        let (d, dl) = if p > q { quick_sum(p, q) } else { quick_sum(q, p) }
+        let rest = dl + (e + f)
+        let den = d + rest
+        return cplx(sh * ch / den, if y == 0.0 { y } else { s * c / den })
+    }
+    if is_endless(x) { if is_fine(y) && sized(y) > 1.0 { let (s, c) = cis(y); return cplx(signed_as(1.0, x), signed_as(0.0, if (sign_bit(s) ^ sign_bit(c)) != 0 { -1.0 } else { 1.0 })) }; return cplx(signed_as(1.0, x), signed_as(0.0, y)) }
+    if y == 0.0 { return cplx(x + x, y) }
+    if x == 0.0 { return cplx(x, no_number(0.0, y)) }
+    let n = no_number(x, y)
+    cplx(n, n)
+}
+
+// --- double: logarithm and root
+
+/// x^2 + y^2 - 1 for a point near the circle, in two parts, though nearly all of it may cancel.
+@inline(always) fn off_circle(a: f64, b: f64) -> (f64, f64) needs { Raw } {
+    let (p, e) = two_mul(a, a)
+    let (q, f) = two_mul(b, b)
+    let (t0, t1) = two_sum(p, -1.0)
+    let (s1, r1) = two_sum(t0, q)
+    let (s2, r2) = two_sum(e, f)
+    let (u, r3) = two_sum(s1, s2)
+    let (v, r4) = two_sum(r1, t1)
+    let (h, r5) = two_sum(u, v)
+    (h, r3 + r4 + r5 + r2)
+}
+/// The logarithm of the length of (x, y), both finite and not both zero, in two parts.
+fn log_length(x: f64, y: f64) -> (f64, f64) needs { Raw } {
+    let a = if sized(x) > sized(y) { sized(x) } else { sized(y) }
+    let b = if sized(x) > sized(y) { sized(y) } else { sized(x) }
+    if a > 0.5 && a < 1.5 && b < 1.5 {
+        let (h, l) = off_circle(a, b)
+        if sized(h) < 0.6 {
+            if sized(h) < 0.000000001 { return quick_sum(h * 0.5, l * 0.5 - h * h * 0.25) }
+            let (s, e) = two_sum(1.0, h)
+            let (u, v) = pair_log(s, e + l)
+            return (u * 0.5, v * 0.5)
+        }
+    }
+    // the squares must neither overflow nor lose their low parts
+    let k: i32 = if a > 1e150 { -600 } else if a < 1e-120 { 600 } else { 0 }
+    let up = if k == 0 { 1.0 } else { real(((1023 + k).to_u64()) << 52) }
+    let a1 = a * up
+    let b1 = b * up
+    let (p, e) = two_mul(a1, a1)
+    let none: f64 = 0.0
+    let (q, f) = if b1 > a1 * 1e-20 { two_mul(b1, b1) } else { (none, none) }
+    let (s, t) = quick_sum(p, q)
+    let (sh, sl) = quick_sum(s, t + (e + f))
+    let (u, v) = pair_log(sh, sl)
+    if k == 0 { return (u * 0.5, v * 0.5) }
+    let n = 0.0 - k.to_f64()
+    let (m, ml) = pair_mul(LN2, LN2_LOW, n, 0.0)
+    pair_add(u * 0.5, v * 0.5, m, ml)
+}
+fn log_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if is_fine(x) && is_fine(y) {
+        if x == 0.0 && y == 0.0 { return cplx(-1.0 / sized(x), if sign_bit(x) != 0 { signed_as(PI, y) } else { y }) }
+        let (h, l) = log_length(x, y)
+        return cplx(h + l, c_atan2(y, x))
+    }
+    if is_endless(x) || is_endless(y) { return cplx(endless(), if is_whole_nan(x) || is_whole_nan(y) { x * y - x * y } else { c_atan2(y, x) }) }
+    let n = x + y
+    cplx(n, n)
+}
+fn sqrt_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if !is_fine(x) || !is_fine(y) {
+        if is_endless(y) { return cplx(endless(), y) }
+        if is_endless(x) { return if x < 0.0 { cplx(if is_whole_nan(y) { y + y } else { 0.0 }, signed_as(endless(), y)) } else { cplx(x, if is_whole_nan(y) { y + y } else { signed_as(0.0, y) }) } }
+        let n = x + y
+        return cplx(n, n)
+    }
+    if y == 0.0 { return if x < 0.0 { cplx(0.0, signed_as(std.f64.sqrt(flip(x)), y)) } else { cplx(sized(std.f64.sqrt(x)), y) } }
+    let a = if sized(x) > sized(y) { sized(x) } else { sized(y) }
+    // to a size where nothing overflows and nothing is lost
+    let up: f64 = if a > 1e300 { 0.0625 } else if a < 1e-290 { real(0x6bb0000000000000) } else { 1.0 }
+    let down: f64 = if a > 1e300 { 4.0 } else if a < 1e-290 { real(0x2a10000000000000) } else { 1.0 }
+    let u = x * up
+    let v = y * up
+    let (h, l) = length_parts(u, v)
+    let (s, e) = two_sum(h, sized(u))
+    let (r, rl) = pair_sqrt(s * 0.5, (e + l) * 0.5)
+    let (q, ql) = pair_div(sized(v), 0.0, r + r, rl + rl)
+    let big = (r + rl) * down
+    let small = (q + ql) * down
+    if x >= 0.0 { cplx(big, signed_as(small, y)) } else { cplx(small, signed_as(big, y)) }
+}
+/// The length of (x, y) in two parts, for numbers whose squares fit.
+@inline(always) fn length_parts(x: f64, y: f64) -> (f64, f64) needs { Raw } {
+    let a = if sized(x) > sized(y) { sized(x) } else { sized(y) }
+    let b = if sized(x) > sized(y) { sized(y) } else { sized(x) }
+    if b < a * 1e-20 { return (a, 0.0) }
+    if a > 1e150 || a < 1e-130 || b < 1e-140 { return (c_hypot(a, b), 0.0) }
+    let (p, e) = two_mul(a, a)
+    let (q, f) = two_mul(b, b)
+    let (s, t) = quick_sum(p, q)
+    let (sh, sl) = quick_sum(s, t + (e + f))
+    pair_sqrt(sh, sl)
+}
+
+// --- double: the arc functions and powers, in two parts. What is rare goes to long double
+
+/// The length of (a + al, y), with y's square in two parts.
+@inline(always) fn length_with(a: f64, al: f64, yy: f64, yl: f64) -> (f64, f64) needs { Raw } { let (p, e) = two_mul(a, a); let (s, t) = pair_add(p, e + 2.0 * a * al, yy, yl); pair_sqrt(s, t) }
+@inline(always) fn log1p_of(h: f64, l: f64) -> f64 needs { Raw } { c_log1p(h) + l / (1.0 + h) }
+/// For x and y not below 0: the arc sine or arc cosine of x + iy in two parts, and the size of the imaginary part.
+fn arcs(x: f64, y: f64, cosine: bool) -> (f64, f64, f64) needs { Raw } {
+    if x < 3.7252902984619140625e-09 && y < 3.7252902984619140625e-09 {
+        // nearly the number itself
+        if !cosine { return (x, 0.0, y) }
+        let (h, l) = quick_sum(HALF_PI, flip(x))
+        return (h, l + HALF_PI_LOW, y)
+    }
+    if x > 536870912.0 || y > 536870912.0 {
+        let (h, l) = log_length(x, y)
+        let (s, e) = pair_add(h, l, LN2, LN2_LOW)
+        return (if cosine { c_atan2(y, x) } else { c_atan2(x, y) }, 0.0, s + e)
+    }
+    let less = x < 1.0
+    let (gap, gl) = if less { two_sum(1.0, flip(x)) } else { two_sum(x, -1.0) }
+    let (u, ul) = two_sum(x, 1.0)
+    if y < gap * 2.7755575615628914e-17 {
+        // as good as on the real line
+        let (p, e) = pair_mul(gap, gl, u, ul)
+        let (w, wl) = pair_sqrt(p, e)
+        let (q, ql) = if y > 1e-280 { pair_div(y, 0.0, w, wl) } else { (y / w, 0.0 * y) }
+        if less {
+            let (h, l) = if cosine { acos_parts(x) } else if x < 1.4901161193847656e-08 { (x, 0.0 * x) } else { asin_parts(x) }
+            return (h, l, q + ql)
+        }
+        let (m, ml) = pair_add(gap, gl, w, wl)
+        return (if cosine { q } else { HALF_PI }, if cosine { ql } else { HALF_PI_LOW }, log1p_of(m, ml))
+    }
+    if gap == 0.0 && y < 5.551115123125783e-17 {
+        let w = std.f64.sqrt(y)
+        if cosine { return (w, 0.0, w) }
+        let (h, l) = quick_sum(HALF_PI, flip(w))
+        return (h, l + HALF_PI_LOW, w)
+    }
+    let (yy, yl) = two_mul(y, y)
+    let (r, rl) = length_with(u, ul, yy, yl)
+    let (s, sl) = length_with(gap, gl, yy, yl)
+    let (a2, a2l) = pair_add(r, rl, s, sl)
+    let a = a2 * 0.5
+    let al = a2l * 0.5
+    let (r1, r1l) = pair_add(r, rl, u, ul)
+    let (s1, s1l) = pair_add(s, sl, gap, gl)
+    let (c, cl) = pair_div(yy, yl, r1, r1l)
+    let (b, bl) = pair_div(x, 0.0, a, al)
+    let h: f64 = 0.0
+    let l: f64 = 0.0
+    if b <= 0.6417 {
+        let (p, q) = if cosine { acos_parts(b) } else if b < 1.4901161193847656e-08 { (b, 0.0 * b) } else { asin_parts(b) }
+        let d = bl / std.f64.sqrt(1.0 - b * b)
+        h = p
+        l = if cosine { q - d } else { q + d }
+    } else {
+        // near 1 the arc comes from a tangent whose parts don't cancel
+        let (up, upl) = pair_add(a, al, x, 0.0)
+        let w: f64 = 0.0
+        let wl: f64 = 0.0
+        if x <= 1.0 {
+            let (p, e) = pair_add(c, cl, s1, s1l)
+            let (q, f) = pair_mul(up * 0.5, upl * 0.5, p, e)
+            let (m, n) = pair_sqrt(q, f)
+            w = m
+            wl = n
+        } else {
+            let (p, e) = pair_div(up, upl, r1, r1l)
+            let (q, f) = pair_div(up, upl, s1, s1l)
+            let (m, n) = pair_add(p, e, q, f)
+            let (g, k) = pair_sqrt(m * 0.5, n * 0.5)
+            let (i, j) = pair_mul(g, k, y, 0.0)
+            w = i
+            wl = j
+        }
+        let (p, q) = if cosine { angle_parts(w, x) } else { angle_parts(x, w) }
+        let d = x * wl / (x * x + w * w)
+        h = p
+        l = if cosine { q + d } else { q - d }
+    }
+    if a <= 1.5 {
+        let (d, dl) = if less { pair_div(yy, yl, s1, s1l) } else { (s1, s1l) }
+        let (m, ml) = pair_add(c, cl, d, dl)
+        let (a1, a1l) = pair_add(a, al, 1.0, 0.0)
+        let (p, e) = pair_mul(m * 0.5, ml * 0.5, a1, a1l)
+        let (q, f) = pair_sqrt(p, e)
+        let (v, vl) = pair_add(q, f, m * 0.5, ml * 0.5)
+        return (h, l, log1p_of(v, vl))
+    }
+    let (p, e) = two_mul(a, a)
+    let (q, f) = pair_add(p, e + 2.0 * a * al, -1.0, 0.0)
+    let (m, ml) = pair_sqrt(q, f)
+    let (v, vl) = pair_add(a, al, m, ml)
+    let (i, j) = pair_log(v, vl)
+    (h, l, i + j)
+}
+fn asinh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if !is_fine(x) || !is_fine(y) || (x == 0.0 && y == 0.0) || (y != 0.0 && sized(y) < 1e-290) { return rounded64(wide_asinh_both(wide(x), wide(y))) }
+    let (h, l, im) = arcs(sized(y), sized(x), false)
+    cplx(signed_as(im, x), signed_as(h + l, y))
+}
+fn acos_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if !is_fine(x) || !is_fine(y) { return rounded64(wide_acos_both(wide(x), wide(y))) }
+    let (h, l, im) = arcs(sized(x), sized(y), true)
+    if sign_bit(x) == 0 { return cplx(h + l, flip(signed_as(im, y))) }
+    let (s, t) = quick_sum(PI, flip(h))
+    cplx(s + (t - (l - PI_LOW)), flip(signed_as(im, y)))
+}
+fn acosh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    if !is_fine(x) || !is_fine(y) { return rounded64(wide_acosh_both(wide(x), wide(y))) }
+    let r = acos_both(x, y)
+    cplx(sized(r.im), signed_as(r.re, y))
+}
+fn atanh_both(x: f64, y: f64) -> Pair needs { Raw } {
+    let a = sized(x)
+    let b = sized(y)
+    if a < 3.7252902984619140625e-09 && b < 3.7252902984619140625e-09 { return cplx(x, y) }
+    if !(a < 1e18) || !(b < 1e18) || (a == 1.0 && b < 1e-16) || (a != 0.0 && a < 1e-290) || (b != 0.0 && b < 1e-290) { return rounded64(wide_atanh_both(wide(x), wide(y))) }
+    // 4a / ((1 - a)^2 + b^2) and 1 - a^2 - b^2, with what each step loses
+    let (q, f) = two_mul(b, b)
+    let (g, gl) = two_sum(1.0, flip(a))
+    let (p, e) = two_mul(g, g)
+    let (d, dl) = pair_add(p, e + 2.0 * g * gl, q, f)
+    let (t, tl) = pair_div(4.0 * a, 0.0, d, dl)
+    let (p2, e2) = two_mul(a, a)
+    let (u, v) = two_sum(1.0, flip(p2))
+    let (w, r) = two_sum(u, flip(q))
+    cplx(if a == 0.0 { x } else { signed_as(0.25 * log1p_of(t, tl), x) }, if b == 0.0 && a < 1.0 { y } else { signed_as(0.5 * c_atan2(2.0 * b, w + (r + v - e2 - f)), y) })
+}
+/// The angle of (x, y) in two parts, with its sign. False where the two are too far apart for that.
+@inline(always) fn angle_both(x: f64, y: f64) -> (bool, f64, f64) needs { Raw } {
+    if y == 0.0 { return if sign_bit(x) != 0 { (true, signed_as(PI, y), signed_as(PI_LOW, y)) } else { (true, y, 0.0 * y) } }
+    if x == 0.0 { return (true, signed_as(HALF_PI, y), signed_as(HALF_PI_LOW, y)) }
+    let (h, l) = angle_parts(y, x)
+    let (s, t) = quick_sum(h, l)
+    (h != 0.0, if sign_bit(y) != 0 { flip(s) } else { s }, if sign_bit(y) != 0 { flip(t) } else { t })
+}
+fn pow_both(x: f64, y: f64, a: f64, b: f64) -> Pair needs { Raw } {
+    let m = sized(x) + sized(y)
+    let n = sized(a) + sized(b)
+    if m > 1e-100 && m < 1e100 && n < 1e9 && (n > 1e-100 || n == 0.0) {
+        let (good, t, tl) = angle_both(x, y)
+        if good {
+            let (h, hl) = log_length(x, y)
+            // the exponent in two parts: what is lost there is multiplied by its size
+            let (p, e) = pair_mul(h, hl, a, 0.0)
+            let (q, f) = pair_mul(t, tl, b, 0.0)
+            let (re, rl) = pair_add(p, e, flip(q), flip(f))
+            let (p2, e2) = pair_mul(h, hl, b, 0.0)
+            let (q2, f2) = pair_mul(t, tl, a, 0.0)
+            let (im, il) = pair_add(p2, e2, q2, f2)
+            if sized(re) < 1500.0 && sized(im) < 1e9 && (im != 0.0 || (b == 0.0 && y == 0.0)) {
+                let (s, c) = cis(im)
+                let (g, gl, k) = pair_exp(re, rl)
+                return cplx(put_times(g, gl, k, c - s * il), put_times(g, gl, k, if im == 0.0 { s } else { s + c * il }))
+            }
+        }
+    }
+    rounded64(wide_pow_both(wide(x), wide(y), wide(a), wide(b)))
+}
+
+@export("blc_cabs") pub fn c_cabs(x: f64, y: f64) -> f64 needs { Raw } { c_hypot(x, y) }
+@export("blc_carg") pub fn c_carg(x: f64, y: f64) -> f64 needs { Raw } { c_atan2(y, x) }
+@export("blc_creal") pub fn c_creal(x: f64, y: f64) -> f64 needs { Raw } { x }
+@export("blc_cimag") pub fn c_cimag(x: f64, y: f64) -> f64 needs { Raw } { y }
+@export("blc_conj") pub fn c_conj(x: f64, y: f64) -> Pair needs { Raw } { cplx(x, real(bits(y) ^ 0x8000000000000000)) }
+@inline(always) fn proj_both(x: f64, y: f64) -> Pair { if is_endless(x) || is_endless(y) { cplx(endless(), signed_as(0.0, y)) } else { cplx(x, y) } }
+@export("blc_cproj") pub fn c_cproj(x: f64, y: f64) -> Pair needs { Raw } { proj_both(x, y) }
+@export("blc_cexp") pub fn c_cexp(x: f64, y: f64) -> Pair needs { Raw } { exp_both(x, y) }
+@export("blc_csinh") pub fn c_csinh(x: f64, y: f64) -> Pair needs { Raw } { sinh_both(x, y) }
+@export("blc_ccosh") pub fn c_ccosh(x: f64, y: f64) -> Pair needs { Raw } { cosh_both(x, y) }
+@export("blc_ctanh") pub fn c_ctanh(x: f64, y: f64) -> Pair needs { Raw } { tanh_both(x, y) }
+// the round functions are the hyperbolic ones of i times the number
+@export("blc_csin") pub fn c_csin(x: f64, y: f64) -> Pair needs { Raw } { let r = sinh_both(y, x); cplx(r.im, r.re) }
+@export("blc_ccos") pub fn c_ccos(x: f64, y: f64) -> Pair needs { Raw } { cosh_both(real(bits(y) ^ 0x8000000000000000), x) }
+@export("blc_ctan") pub fn c_ctan(x: f64, y: f64) -> Pair needs { Raw } { let r = tanh_both(y, x); cplx(r.im, r.re) }
+@export("blc_clog") pub fn c_clog(x: f64, y: f64) -> Pair needs { Raw } { log_both(x, y) }
+fn log10_both(x: f64, y: f64) -> Pair needs { Raw } {
+    let r = log_both(x, y)
+    if !is_fine(r.re) { return cplx(r.re, r.im * PER_LN10) }
+    let (h, l) = log_length(x, y)
+    let (p, e) = pair_mul(h, l, PER_LN10, PER_LN10_LOW)
+    let (good, t, tl) = angle_both(x, y)
+    if !good || sized(t) < 1e-280 { return cplx(p + e, wide_atan2(wide(y), wide(x)).mul(W_PER_LN10).to()) }
+    let (q, f) = pair_mul(t, tl, PER_LN10, PER_LN10_LOW)
+    cplx(p + e, q + f)
+}
+@export("blc_clog10") pub fn c_clog10(x: f64, y: f64) -> Pair needs { Raw } { log10_both(x, y) }
+@export("blc_csqrt") pub fn c_csqrt(x: f64, y: f64) -> Pair needs { Raw } { sqrt_both(x, y) }
+@inline(always) fn rounded64(p: Pairl) -> Pair needs { Raw } { cplx(p.re.to(), p.im.to()) }
+@export("blc_casin") pub fn c_casin(x: f64, y: f64) -> Pair needs { Raw } { let r = asinh_both(y, x); cplx(r.im, r.re) }
+@export("blc_cacos") pub fn c_cacos(x: f64, y: f64) -> Pair needs { Raw } { acos_both(x, y) }
+@export("blc_catan") pub fn c_catan(x: f64, y: f64) -> Pair needs { Raw } { let r = atanh_both(y, x); cplx(r.im, r.re) }
+@export("blc_casinh") pub fn c_casinh(x: f64, y: f64) -> Pair needs { Raw } { asinh_both(x, y) }
+@export("blc_cacosh") pub fn c_cacosh(x: f64, y: f64) -> Pair needs { Raw } { acosh_both(x, y) }
+@export("blc_catanh") pub fn c_catanh(x: f64, y: f64) -> Pair needs { Raw } { atanh_both(x, y) }
+@export("blc_cpow") pub fn c_cpow(x: f64, y: f64, a: f64, b: f64) -> Pair needs { Raw } { pow_both(x, y, a, b) }
+
+// --- float: C passes both parts in one register, as two halves of a double
+
+@inline(always) fn pair_in(z: f64) -> Pair { cplx(real32((bits(z) & 0xffffffff).to_u32()).to_f64(), real32((bits(z) >> 32).to_u32()).to_f64()) }
+
+@export("blc_cabsf") pub fn c_cabsf(z0: f64) -> f32 needs { Raw } { let z = pair_in(z0); c_hypotf(z.re.to_f32(), z.im.to_f32()) }
+@export("blc_cargf") pub fn c_cargf(z0: f64) -> f32 needs { Raw } { let z = pair_in(z0); c_atan2f(z.im.to_f32(), z.re.to_f32()) }
+@export("blc_crealf") pub fn c_crealf(z0: f64) -> f32 needs { Raw } { pair_in(z0).re.to_f32() }
+@export("blc_cimagf") pub fn c_cimagf(z0: f64) -> f32 needs { Raw } { pair_in(z0).im.to_f32() }
+@export("blc_conjf") pub fn c_conjf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(cplx(z.re, real(bits(z.im) ^ 0x8000000000000000))) }
+@export("blc_cprojf") pub fn c_cprojf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(proj_both(z.re, z.im)) }
+@export("blc_cexpf") pub fn c_cexpf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(exp_both(z.re, z.im)) }
+@export("blc_csinhf") pub fn c_csinhf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(sinh_both(z.re, z.im)) }
+@export("blc_ccoshf") pub fn c_ccoshf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(cosh_both(z.re, z.im)) }
+@export("blc_ctanhf") pub fn c_ctanhf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(tanh_both(z.re, z.im)) }
+@export("blc_csinf") pub fn c_csinf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); let r = sinh_both(z.im, z.re); rounded32(cplx(r.im, r.re)) }
+@export("blc_ccosf") pub fn c_ccosf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(cosh_both(real(bits(z.im) ^ 0x8000000000000000), z.re)) }
+@export("blc_ctanf") pub fn c_ctanf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); let r = tanh_both(z.im, z.re); rounded32(cplx(r.im, r.re)) }
+@export("blc_clogf") pub fn c_clogf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(log_both(z.re, z.im)) }
+@export("blc_clog10f") pub fn c_clog10f(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(log10_both(z.re, z.im)) }
+@export("blc_csqrtf") pub fn c_csqrtf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(sqrt_both(z.re, z.im)) }
+@export("blc_casinf") pub fn c_casinf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_casin(z.re, z.im)) }
+@export("blc_cacosf") pub fn c_cacosf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_cacos(z.re, z.im)) }
+@export("blc_catanf") pub fn c_catanf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_catan(z.re, z.im)) }
+@export("blc_casinhf") pub fn c_casinhf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_casinh(z.re, z.im)) }
+@export("blc_cacoshf") pub fn c_cacoshf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_cacosh(z.re, z.im)) }
+@export("blc_catanhf") pub fn c_catanhf(z0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); rounded32(c_catanh(z.re, z.im)) }
+@export("blc_cpowf") pub fn c_cpowf(z0: f64, w0: f64) -> Pairf needs { Raw } { let z = pair_in(z0); let w = pair_in(w0); rounded32(c_cpow(z.re, z.im, w.re, w.im)) }
+
+// --- long double
+
+@inline(always) fn wide_both(re: Wide, im: Wide) -> Pairl { Pairl { re: re, im: im } }
+@inline(always) fn Wide.fine_all(a: Wide) -> bool { (a.e & 0x7fff) != 0x7fff }
+@inline(always) fn wide_lost(x: Wide, y: Wide) -> Wide needs { Raw } { y.sub(y).add(x.sub(x)) }
+@inline(always) fn wide_cis(y: Wide) -> (Wide, Wide) needs { Raw } { if y.is_zero() { (y, wide_one()) } else { (wide_turn(y, 0), wide_turn(y, 1)) } }
+@inline(always) fn wide_put_times(h: Wide, l: Wide, k: i64, by: Wide) -> Wide needs { Raw } { if by.is_zero() { return by }; if by.top() < 200 { let up = by.times2(300); return h.mul(up).add(l.mul(up)).times2(k - 300) }; wide_quick(h.mul(by), l.mul(by)).times2(k) }
+@inline(always) fn wide_quick(a: Wide, b: Wide) -> Wide needs { Raw } { a.add(b) }
+@inline(always) fn wide_held(x: Wide) -> Wide needs { Raw } { let most = wide(30000.0); if most.lt(x.size()) { most.signed(x) } else { x } }
+@inline(always) fn Wide.turned(a: Wide, by: Wide) -> Wide { Wide { m: a.m, e: a.e ^ (by.e & 0x8000) } }
+fn wide_exp_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let zero = wide_zero()
+    if x.fine_all() && y.fine_all() {
+        let (s, c) = wide_cis(y)
+        let (h, l, k) = wide_pair_exp(wide_held(x), zero)
+        return wide_both(wide_put_times(h, l, k, c), wide_put_times(h, l, k, s))
+    }
+    if y.is_zero() { return wide_both(if x.is_nan() { x.add(x) } else if x.is_neg() { zero } else { x }, y) }
+    if x.is_nan() { return wide_both(x.add(x), wide_lost(x, y)) }
+    if x.fine_all() { let n = wide_lost(x, y); return wide_both(n, n) }
+    if x.is_neg() { if !y.fine_all() { return wide_both(zero, zero.signed(y)) }; let (s, c) = wide_cis(y); return wide_both(zero.signed(c), zero.signed(s)) }
+    if !y.fine_all() { return wide_both(x, y.sub(y)) }
+    let (s, c) = wide_cis(y)
+    wide_both(x.signed(c), x.signed(s))
+}
+fn wide_sinh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    if x.fine_all() && y.fine_all() {
+        let (s, c) = wide_cis(y)
+        if x.size().lt(wide(50.0)) { return wide_both(wide_sinh(x).mul(c), if y.is_zero() { y } else { wide_cosh(x).mul(s) }) }
+        let (h, l, k) = wide_pair_exp(wide_held(x.size()), wide_zero())
+        return wide_both(wide_put_times(h, l, k - 1, c.turned(x)), wide_put_times(h, l, k - 1, s))
+    }
+    if y.is_zero() { return wide_both(x.add(x), y) }
+    if x.is_nan() { return wide_both(x.add(x), wide_lost(x, y)) }
+    if x.is_zero() { return wide_both(x, wide_lost(x, y)) }
+    if x.fine_all() { let n = wide_lost(x, y); return wide_both(n, n) }
+    if !y.fine_all() { return wide_both(wide_inf(false), y.sub(y)) }
+    let (s, c) = wide_cis(y)
+    wide_both(wide_inf(false).signed(c.turned(x)), wide_inf(false).signed(s))
+}
+fn wide_cosh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let zero = wide_zero()
+    if x.fine_all() && y.fine_all() {
+        let (s, c) = wide_cis(y)
+        if x.size().lt(wide(50.0)) { return wide_both(wide_cosh(x).mul(c), if x.is_zero() || y.is_zero() { zero.signed(s.turned(x)) } else { wide_sinh(x).mul(s) }) }
+        let (h, l, k) = wide_pair_exp(wide_held(x.size()), zero)
+        return wide_both(wide_put_times(h, l, k - 1, c), wide_put_times(h, l, k - 1, s.turned(x)))
+    }
+    if y.is_zero() { return wide_both(x.mul(x), if x.is_nan() { y } else { zero.signed(y.turned(x)) }) }
+    if x.is_nan() { return wide_both(x.add(x), wide_lost(x, y)) }
+    if x.is_zero() { return wide_both(wide_lost(x, y), zero) }
+    if x.fine_all() { let n = wide_lost(x, y); return wide_both(n, n) }
+    if !y.fine_all() { return wide_both(wide_inf(false), y.sub(y)) }
+    let (s, c) = wide_cis(y)
+    wide_both(wide_inf(false).signed(c), wide_inf(false).signed(s.turned(x)))
+}
+fn wide_tanh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let one = wide_one()
+    if x.fine_all() && y.fine_all() {
+        let (s, c) = wide_cis(y)
+        if wide(24.0).lt(x.size()) {
+            let (h, l, k) = wide_pair_exp(wide_held(x.size().times2(1).neg()), wide_zero())
+            return wide_both(one.signed(x), if y.is_zero() { y } else { wide_put_times(h, l, k + 2, s.mul(c)) })
+        }
+        let sh = wide_sinh(x)
+        let ch = wide_cosh(x)
+        let (p, e) = wide_two_mul(c, c)
+        let (q, f) = wide_two_mul(sh, sh)
+        let (d, dl) = wide_two_sum(p, q)
+        let den = d.add(dl.add(e.add(f)))
+        return wide_both(sh.mul(ch).div(den), if y.is_zero() { y } else { s.mul(c).div(den) })
+    }
+    let zero = wide_zero()
+    if x.is_inf() { if y.fine_all() && one.lt(y.size()) { let (s, c) = wide_cis(y); return wide_both(one.signed(x), zero.signed(s.turned(c))) }; return wide_both(one.signed(x), zero.signed(y)) }
+    if y.is_zero() { return wide_both(x.add(x), y) }
+    if x.is_zero() { return wide_both(x, wide_lost(x, y)) }
+    let n = wide_lost(x, y)
+    wide_both(n, n)
+}
+@inline(always) fn wide_ordered(x: Wide, y: Wide) -> (Wide, Wide) needs { Raw } { let a = x.size(); let b = y.size(); if a.lt(b) { (b, a) } else { (a, b) } }
+fn wide_log_length(x: Wide, y: Wide) -> (Wide, Wide) needs { Raw } {
+    let (a, b) = wide_ordered(x, y)
+    let half = wide(0.5)
+    if half.lt(a) && a.lt(wide(1.5)) {
+        let (p, e) = wide_two_mul(a, a)
+        let (q, f) = if b.top() < 0x3fff - 8000 { (wide_zero(), wide_zero()) } else { wide_two_mul(b, b) }
+        let (t0, t1) = wide_two_sum(p, wide_one().neg())
+        let (s1, r1) = wide_two_sum(t0, q)
+        let (s2, r2) = wide_two_sum(e, f)
+        let (u, r3) = wide_two_sum(s1, s2)
+        let (v, r4) = wide_two_sum(r1, t1)
+        let (h, r5) = wide_two_sum(u, v)
+        let l = r3.add(r4).add(r5).add(r2)
+        if h.size().lt(wide(0.6)) {
+            // so near that three terms of the series are enough
+            if h.size().lt(wide(0.00000000001)) { return wide_quick_sum(h.mul(half), l.mul(half).sub(h.mul(h).mul(wide(0.25)))) }
+            let (s, t) = wide_two_sum(wide_one(), h)
+            let (m, n) = wide_pair_log(s, t.add(l))
+            return (m.mul(half), n.mul(half))
+        }
+    }
+    // scaled so that the larger is near 1
+    let k = a.top().to_i64() - 0x3fff
+    let k1 = if a.top() == 0 { -16500 } else { k }
+    let c = a.times2(0 - k1)
+    let d = b.times2(0 - k1)
+    let (p, e) = wide_two_mul(c, c)
+    let (q, f) = if d.lt(wide(1e-25)) { (wide_zero(), wide_zero()) } else { wide_two_mul(d, d) }
+    let (s, t) = wide_quick_sum(p, q)
+    let (sh, sl) = wide_quick_sum(s, t.add(e.add(f)))
+    let (u, v) = wide_pair_log(sh, sl)
+    let (m, n) = wide_pair_mul(W_LN2, W_LN2_LOW, wide_int(k1), wide_zero())
+    if k1 == 0 { return (u.mul(half), v.mul(half)) }
+    wide_pair_add(m, n, u.mul(half), v.mul(half))
+}
+fn wide_log_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    if x.fine_all() && y.fine_all() {
+        if x.is_zero() && y.is_zero() { return wide_both(wide_one().neg().div(x.size()), if x.is_neg() { W_PI.signed(y) } else { y }) }
+        let (h, l) = wide_log_length(x, y)
+        return wide_both(h.add(l), wide_atan2(y, x))
+    }
+    if x.is_inf() || y.is_inf() { return wide_both(wide_inf(false), if x.is_nan() || y.is_nan() { x.add(y).sub(x.add(y)) } else { wide_atan2(y, x) }) }
+    let n = x.add(y)
+    wide_both(n, n)
+}
+/// y / (2 * d) with one rounding, also where the answer is among the smallest numbers.
+fn wide_far_half(y: Wide, d: Wide) -> Wide needs { Raw } { let up = y.times2(100).div(d); up.times2(-101) }
+fn wide_sqrt_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let zero = wide_zero()
+    if !x.fine_all() || !y.fine_all() {
+        if y.is_inf() { return wide_both(wide_inf(false), y) }
+        if x.is_inf() { return if x.is_neg() { wide_both(if y.is_nan() { y.add(y) } else { zero }, wide_inf(false).signed(y)) } else { wide_both(x, if y.is_nan() { y.add(y) } else { zero.signed(y) }) } }
+        let n = x.add(y)
+        return wide_both(n, n)
+    }
+    if y.is_zero() { return if x.is_neg() && !x.is_zero() { wide_both(zero, x.size().sqrt().signed(y)) } else { wide_both(x.size().sqrt(), y) } }
+    let (a, b) = wide_ordered(x, y)
+    // an even power of two brings the larger near 1
+    let k = if a.top() == 0 { -8250 } else { (a.top().to_i64() - 0x3fff) >> 1 }
+    let u = a.times2(-2 * k)
+    let v = b.times2(-2 * k)
+    let (p, e) = wide_two_mul(u, u)
+    let (q, f) = if v.lt(wide(1e-25)) { (zero, zero) } else { wide_two_mul(v, v) }
+    let (s, t) = wide_quick_sum(p, q)
+    let (sh, sl) = wide_quick_sum(s, t.add(e.add(f)))
+    let (h, l) = wide_pair_sqrt(sh, sl)
+    let half = wide(0.5)
+    let (m, n) = wide_two_sum(h, x.size().times2(-2 * k))
+    let (r, rl) = wide_pair_sqrt(m.mul(half), n.add(l).mul(half))
+    let big = r.add(rl)
+    let one = big.times2(k)
+    // the other is half of y over it. A y that is tiny beside x would lose bits by being scaled
+    let (g, gl) = wide_pair_div(y.size().times2(-2 * k), zero, r, rl)
+    let other = if y.size().times2(-2 * k).lt(wide(1e-25)) { wide_far_half(y.size(), one) } else { g.add(gl).times2(k - 1) }
+    if !x.is_neg() { wide_both(one, other.signed(y)) } else { wide_both(other, one.signed(y)) }
+}
+/// For x and y not below 0: the arc sine and arc cosine of x + iy. Both have the same imaginary part, but for its sign.
+fn wide_arcs(x: Wide, y: Wide) -> (Wide, Wide, Wide) needs { Raw } {
+    let one = wide_one()
+    let half = wide(0.5)
+    let right = W_PI.mul(half)
+    let right_low = W_PI_LOW.mul(half)
+    // nearly the number itself
+    if x.top() < 0x3fff - 34 && y.top() < 0x3fff - 34 { return (x, right.sub(x.sub(right_low)), y) }
+    if x.top() > 0x3fff + 34 || y.top() > 0x3fff + 34 {
+        // log(2 |z|)
+        let (h, l) = wide_log_length(x, y)
+        let (s, e) = wide_pair_add(h, l, W_LN2, W_LN2_LOW)
+        return (wide_atan2(x, y), wide_atan2(y, x), s.add(e))
+    }
+    let less = x.lt(one)
+    let gap = if less { one.sub(x) } else { x.sub(one) }
+    if y.lt(gap.times2(-66)) {
+        // as good as on the real line
+        let w = gap.mul(one.add(x)).sqrt()
+        if less { return (wide_asin(x), wide_acos(x), y.div(w)) }
+        return (right, y.div(w), wide_log1p(gap.add(w)))
+    }
+    if gap.is_zero() && y.top() < 0x3fff - 66 { let w = y.sqrt(); return (right.sub(w), w, w) }
+    let r = wide_hypot(x.add(one), y)
+    let s = wide_hypot(gap, y)
+    let a = r.add(s).mul(half)
+    let b = x.div(a)
+    let yy = y.mul(y)
+    let r1 = r.add(x.add(one))
+    let up = a.add(x)
+    let (sine, cosine) = if !wide(0.6417).lt(b) { (wide_asin(b), wide_acos(b)) } else {
+        // near 1 the arc comes from a tangent whose parts don't cancel
+        let w = if !one.lt(x) { half.mul(up).mul(yy.div(r1).add(s.add(gap))).sqrt() } else { y.mul(half.mul(up.div(r1).add(up.div(s.add(gap)))).sqrt()) }
+        (wide_atan2(x, w), wide_atan2(w, x))
+    }
+    let im = if !wide(1.5).lt(a) {
+        let m = if less { half.mul(yy.div(r1).add(yy.div(s.add(gap)))) } else { half.mul(yy.div(r1).add(s.add(gap))) }
+        wide_log1p(m.add(m.mul(a.add(one)).sqrt()))
+    } else { wide_log(a.add(a.mul(a).sub(one).sqrt())) }
+    (sine, cosine, im)
+}
+fn wide_asinh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let zero = wide_zero()
+    let right = W_PI.mul(wide(0.5))
+    if x.fine_all() && y.fine_all() {
+        if x.is_zero() && y.is_zero() { return wide_both(x, y) }
+        let (sine, _, im) = wide_arcs(y.size(), x.size())
+        return wide_both(im.signed(x), sine.signed(y))
+    }
+    if y.is_inf() { return wide_both(wide_inf(false).signed(x), if x.is_nan() { x.add(x) } else if x.is_inf() { right.mul(wide(0.5)).signed(y) } else { right.signed(y) }) }
+    if x.is_inf() { return wide_both(x, if y.is_nan() { y.add(y) } else { zero.signed(y) }) }
+    if y.is_zero() { return wide_both(x.add(x), y) }
+    let n = x.add(y)
+    wide_both(n, n)
+}
+fn wide_asin_both(x: Wide, y: Wide) -> Pairl needs { Raw } { let r = wide_asinh_both(y, x); wide_both(r.im, r.re) }
+fn wide_acos_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let right = W_PI.mul(wide(0.5))
+    if x.fine_all() && y.fine_all() {
+        let (_, cosine, im) = wide_arcs(x.size(), y.size())
+        let re = if !x.is_neg() { cosine } else { W_PI.sub(cosine.sub(W_PI_LOW)) }
+        return wide_both(re, im.signed(y).neg())
+    }
+    if y.is_inf() { return wide_both(if x.is_nan() { x.add(x) } else if !x.is_inf() { right } else if x.is_neg() { right.mul(wide(1.5)) } else { right.mul(wide(0.5)) }, y.neg()) }
+    if x.is_inf() { return if y.is_nan() { wide_both(y.add(y), wide_inf(true)) } else { wide_both(if x.is_neg() { W_PI } else { wide_zero() }, wide_inf(false).signed(y).neg()) } }
+    if x.is_zero() { return wide_both(right, y.add(y)) }
+    let n = x.add(y)
+    wide_both(n, n)
+}
+fn wide_acosh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    if x.is_nan() && y.is_inf() { return wide_both(wide_inf(false), x.add(x)) }
+    if y.is_nan() && x.is_inf() { return wide_both(wide_inf(false), y.add(y)) }
+    let r = wide_acos_both(x, y)
+    if x.is_nan() || y.is_nan() { return if x.is_zero() { wide_both(r.im, r.re) } else { r } }
+    wide_both(r.im.size(), r.re.signed(y))
+}
+fn wide_atanh_both(x: Wide, y: Wide) -> Pairl needs { Raw } {
+    let zero = wide_zero()
+    let one = wide_one()
+    let half = wide(0.5)
+    let quarter = wide(0.25)
+    let right = W_PI.mul(half)
+    if !x.fine_all() || !y.fine_all() {
+        if y.is_inf() { return wide_both(zero.signed(x), right.signed(y)) }
+        if x.is_inf() || x.is_zero() { return wide_both(zero.signed(x), if y.is_nan() { y.add(y) } else { right.signed(y) }) }
+        let n = x.add(y)
+        return wide_both(n, n)
+    }
+    if x.is_zero() && y.is_zero() { return wide_both(x, y) }
+    let a = x.size()
+    let b = y.size()
+    if a.top() < 0x3fff - 34 && b.top() < 0x3fff - 34 { return wide_both(x, y) }
+    if a.top() > 0x3fff + 70 || b.top() > 0x3fff + 70 {
+        // 1/z, whose parts are divided twice so that no square is needed
+        let (h, l) = wide_ordered(a, b)
+        let t = l.div(h)
+        let d = one.add(t.mul(t))
+        let re = if a.lt(b) { t.div(h).div(d) } else { one.div(h).div(d) }
+        return wide_both(re.signed(x), right.signed(y))
+    }
+    let gap = one.sub(a)
+    if gap.is_zero() && b.top() < 0x3fff - 66 {
+        if y.is_zero() { return wide_both(wide_one().signed(x).div(wide_nil()), y) }
+        return wide_both(half.mul(W_LN2.sub(wide_log(b))).signed(x), W_PI.mul(quarter).signed(y))
+    }
+    // 4a / ((1 - a)^2 + b^2) and 1 - a^2 - b^2, with what each step loses
+    let (q, f) = if b.top() < 0x3fff - 8000 { (zero, zero) } else { wide_two_mul(b, b) }
+    let (g, gl) = wide_two_sum(one, a.neg())
+    let (p, e) = wide_two_mul(g, g)
+    let (d, dl) = wide_two_sum(p, q)
+    let (t, tl) = wide_pair_div(a.times2(2), zero, d, dl.add(e.add(f)).add(g.mul(gl).times2(1)))
+    // (among the smallest numbers a quarter of a rounded number would be rounded once more)
+    let re = if a.top() < 200 { a.div(d) } else { quarter.mul(wide_log1p(t).add(tl.div(one.add(t)))) }
+    let (p2, e2) = wide_two_mul(a, a)
+    let (u, v) = wide_two_sum(one, p2.neg())
+    let (w, r) = wide_two_sum(u, q.neg())
+    let im = if y.is_zero() && a.lt(one) { b } else { half.mul(wide_atan2(b.times2(1), w.add(r.add(v).sub(e2).sub(f)))) }
+    wide_both(re.signed(x), im.signed(y))
+}
+/// A product as C has it: where both parts come out as no number though an infinity went in, the infinity counts.
+fn wide_times_both(a0: Wide, b0: Wide, c0: Wide, d0: Wide) -> Pairl needs { Raw } {
+    let re = a0.mul(c0).sub(b0.mul(d0))
+    let im = a0.mul(d0).add(b0.mul(c0))
+    if !re.is_nan() || !im.is_nan() { return wide_both(re, im) }
+    let a = a0
+    let b = b0
+    let c = c0
+    let d = d0
+    let zero = wide_zero()
+    let one = wide_one()
+    let again = false
+    if a.is_inf() || b.is_inf() {
+        a = (if a.is_inf() { one } else { zero }).signed(a)
+        b = (if b.is_inf() { one } else { zero }).signed(b)
+        if c.is_nan() { c = zero.signed(c) }
+        if d.is_nan() { d = zero.signed(d) }
+        again = true
+    }
+    if c.is_inf() || d.is_inf() {
+        c = (if c.is_inf() { one } else { zero }).signed(c)
+        d = (if d.is_inf() { one } else { zero }).signed(d)
+        if a.is_nan() { a = zero.signed(a) }
+        if b.is_nan() { b = zero.signed(b) }
+        again = true
+    }
+    if !again && (a0.mul(c0).is_inf() || b0.mul(d0).is_inf() || a0.mul(d0).is_inf() || b0.mul(c0).is_inf()) {
+        if a.is_nan() { a = zero.signed(a) }
+        if b.is_nan() { b = zero.signed(b) }
+        if c.is_nan() { c = zero.signed(c) }
+        if d.is_nan() { d = zero.signed(d) }
+        again = true
+    }
+    if !again { return wide_both(re, im) }
+    let end = wide_inf(false)
+    wide_both(end.mul(a.mul(c).sub(b.mul(d))), end.mul(a.mul(d).add(b.mul(c))))
+}
+fn wide_pow_both(x: Wide, y: Wide, a: Wide, b: Wide) -> Pairl needs { Raw } {
+    let l = wide_log_both(x, y)
+    let p = wide_times_both(a, b, l.re, l.im)
+    if !p.re.fine_all() || !p.im.fine_all() || p.re.top() > 0x3fff + 20 || p.im.top() > 0x3fff + 60 || p.re.top() < 0x3fff - 3000 && p.im.top() < 0x3fff - 3000 { return wide_exp_both(p.re, p.im) }
+    // the logarithm and the product in two parts: what is lost there is multiplied by the size of the exponent
+    let (h, hl) = wide_log_length(x, y)
+    let (t, tl) = wide_angle_pair(y, x)
+    let (m, ml) = wide_pair_mul(h, hl, a, wide_zero())
+    let (n, nl) = wide_pair_mul(t, tl, b, wide_zero())
+    let (re, rl) = wide_pair_add(m, ml, n.neg(), nl.neg())
+    let (m2, ml2) = wide_pair_mul(h, hl, b, wide_zero())
+    let (n2, nl2) = wide_pair_mul(t, tl, a, wide_zero())
+    let (im, il) = wide_pair_add(m2, ml2, n2, nl2)
+    let (s, c) = wide_cis(im)
+    let (e, el, k) = wide_pair_exp(re, rl)
+    wide_both(wide_put_times(e, el, k, c.sub(s.mul(il))), wide_put_times(e, el, k, if im.is_zero() { s } else { s.add(c.mul(il)) }))
+}
+/// The angle of (x, y) in two parts.
+fn wide_angle_pair(y: Wide, x: Wide) -> (Wide, Wide) needs { Raw } {
+    let t = wide_atan2(y, x)
+    if t.is_zero() || t.top() < 0x3fff - 60 { return (t, wide_zero()) }
+    // one step of Newton's method: how far the point still is from the line at this angle, over its length
+    let (s, c) = wide_cis(t)
+    let k = 0 - (wide_ordered(x, y).0.top().to_i64() - 0x3fff)
+    let u = x.times2(k)
+    let v = y.times2(k)
+    let (p, e) = wide_two_mul(v, c)
+    let (q, f) = wide_two_mul(u, s)
+    let (n, sl, cl) = wide_turn_rest(t, s, c)
+    let off = p.sub(q).add(e.sub(f)).add(v.mul(cl).sub(u.mul(sl)))
+    let len = u.mul(c).add(v.mul(s))
+    (t, off.div(len))
+}
+/// What the rounded sine and cosine of t lack.
+fn wide_turn_rest(t: Wide, s: Wide, c: Wide) -> (i64, Wide, Wide) needs { Raw } {
+    let (n, a, b) = wide_reduce(t)
+    let (h, l) = wide_sin_parts(a, b)
+    let (g, m) = wide_cos_parts(a, b)
+    let (s1, s2, c1, c2) = match n & 3 { 0 => (h, l, g, m), 1 => (g, m, h.neg(), l.neg()), 2 => (h.neg(), l.neg(), g.neg(), m.neg()), _ => (g.neg(), m.neg(), h, l) }
+    (n, s1.sub(s).add(s2), c1.sub(c).add(c2))
+}
+
+@export("blc_cabsl") pub fn wide_cabs(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_hypot(x, y) }
+@export("blc_cargl") pub fn wide_carg(move x: Wide, move y: Wide) -> Wide needs { Raw } { wide_atan2(y, x) }
+@export("blc_creall") pub fn wide_creal(move x: Wide, move y: Wide) -> Wide needs { Raw } { x }
+@export("blc_cimagl") pub fn wide_cimag(move x: Wide, move y: Wide) -> Wide needs { Raw } { y }
+@export("blc_conjl") pub fn wide_conj(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_both(x, y.neg()) }
+@export("blc_cprojl") pub fn wide_cproj(move x: Wide, move y: Wide) -> Pairl needs { Raw } { if x.is_inf() || y.is_inf() { wide_both(wide_inf(false), wide_zero().signed(y)) } else { wide_both(x, y) } }
+@export("blc_cexpl") pub fn wide_cexp(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_exp_both(x, y) }
+@export("blc_csinhl") pub fn wide_csinh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_sinh_both(x, y) }
+@export("blc_ccoshl") pub fn wide_ccosh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_cosh_both(x, y) }
+@export("blc_ctanhl") pub fn wide_ctanh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_tanh_both(x, y) }
+@export("blc_csinl") pub fn wide_csin(move x: Wide, move y: Wide) -> Pairl needs { Raw } { let r = wide_sinh_both(y, x); wide_both(r.im, r.re) }
+@export("blc_ccosl") pub fn wide_ccos(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_cosh_both(y.neg(), x) }
+@export("blc_ctanl") pub fn wide_ctan(move x: Wide, move y: Wide) -> Pairl needs { Raw } { let r = wide_tanh_both(y, x); wide_both(r.im, r.re) }
+@export("blc_clogl") pub fn wide_clog(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_log_both(x, y) }
+@export("blc_clog10l") pub fn wide_clog10(move x: Wide, move y: Wide) -> Pairl needs { Raw } {
+    let r = wide_log_both(x, y)
+    if !r.re.fine_all() { return wide_both(r.re, r.im.mul(W_PER_LN10)) }
+    let (h, l) = wide_log_length(x, y)
+    let (p, e) = wide_pair_mul(h, l, W_PER_LN10, W_PER_LN10_LOW)
+    let (a, al) = wide_pair_mul(r.im, wide_zero(), W_PER_LN10, W_PER_LN10_LOW)
+    wide_both(p.add(e), if r.im.top() < 200 { r.im.mul(W_PER_LN10) } else { a.add(al) })
+}
+@export("blc_csqrtl") pub fn wide_csqrt(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_sqrt_both(x, y) }
+@export("blc_casinl") pub fn wide_casin(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_asin_both(x, y) }
+@export("blc_cacosl") pub fn wide_cacos(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_acos_both(x, y) }
+@export("blc_catanl") pub fn wide_catan(move x: Wide, move y: Wide) -> Pairl needs { Raw } { let r = wide_atanh_both(y, x); wide_both(r.im, r.re) }
+@export("blc_casinhl") pub fn wide_casinh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_asinh_both(x, y) }
+@export("blc_cacoshl") pub fn wide_cacosh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_acosh_both(x, y) }
+@export("blc_catanhl") pub fn wide_catanh(move x: Wide, move y: Wide) -> Pairl needs { Raw } { wide_atanh_both(x, y) }
+@export("blc_cpowl") pub fn wide_cpow(move x: Wide, move y: Wide, move a: Wide, move b: Wide) -> Pairl needs { Raw } { wide_pow_both(x, y, a, b) }

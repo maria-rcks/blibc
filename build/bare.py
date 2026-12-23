@@ -20,7 +20,7 @@ import os, re, sys
 src, out, aliases, prims = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 V3 = '"target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt"'
 V4 = V3[:-1] + ',+avx512f,+avx512bw,+avx512dq,+avx512vl"'
-define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
+define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*)\) #\d+ \{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 sret = re.compile(r'call fastcc (void) @("?blood\$[^"(]+"?)\((ptr [^,]*sret\(.*)\)$')
 names = {}
@@ -41,6 +41,9 @@ def structs(name, ret, params, call, by_ref, names, file):
             continue
         kind, arg = re.sub(r'\b(noundef|signext|zeroext) ', '', p).rsplit(' ', 1)
         n = arg[2:]
+        if wide and ' byval(' in p:
+            # Blood has no registers left for it and passes a pointer. A long double is on the stack anyway
+            kind, given[arg] = pair, f'%m{n}'
         if kind == pair and wide:
             body += [f'  %v{n} = call {pair} @blp_wide_from_c({long} {arg})', f'  %m{n} = alloca {pair}, align 8', f'  store {pair} %v{n}, ptr %m{n}, align 8']
             kind = long
@@ -48,7 +51,7 @@ def structs(name, ret, params, call, by_ref, names, file):
             body += [f'  %m{n} = alloca {kind}, align 8', f'  store {kind} {arg}, ptr %m{n}, align 8']
         outer.append((kind, arg))
         given[f'%pa{n}'] = f'%m{n}'
-    args = re.sub(r'%pa\d+', lambda a: given.get(a[0], a[0]), call[3])
+    args = re.sub(r'%pa?\d+\b', lambda a: given.get(a[0], a[0]), call[3])
     out = ret
     if by_ref:
         two = 'sret' in params    # two long doubles: C returns a complex one in two registers of the x87
