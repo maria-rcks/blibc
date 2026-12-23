@@ -328,8 +328,6 @@ priv const STACK_MIN: u64 = 16384
 @overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) != 0 { return }
-    // C++ programs leave out atomic steps for as long as this says that there is one thread
-    Raw.st8(Raw.single_threaded(), 0)
     Raw.st64(g + M_STOP, Raw.cancel_now_at())
     let tp = Raw.tp()
     let _ = tid()
