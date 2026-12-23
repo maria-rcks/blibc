@@ -16,7 +16,7 @@ priv const DIED: u32 = 0x40000000
 priv const OWNER: u32 = 0x3fffffff
 priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use again
 
-@overflow(wrap) fn mutex_get(m: u64, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
+@inline(never) @overflow(wrap) fn mutex_get(m: u64, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
     let kind = Raw.ld32(m + 16)
     if (kind & 0x7f) == 0 {
         if Raw.cas32(m, 0, 1) == 0 { return 0 }
@@ -176,12 +176,8 @@ priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use aga
     if died { Raw.st32(m + 4, 0); Raw.st32(m + 20, 1); return EOWNERDEAD }
     r
 }
-@overflow(wrap) fn mutex_give(m: u64) -> i32 needs { Raw } {
+@inline(never) @overflow(wrap) fn mutex_give(m: u64) -> i32 needs { Raw } {
     let kind = Raw.ld32(m + 16)
-    if (kind & 0x7f) == 0 {
-        if Raw.xchg32(m, 0) == 2 { wake(m, 1, kind & K_SHARED) }
-        return 0
-    }
     let shared = if (kind & (K_ROBUST | K_INHERIT)) == K_ROBUST { 1 } else { kind & K_SHARED }
     let t = kind & K_TYPE
     let owned = (kind & (K_ROBUST | K_INHERIT)) != 0
@@ -220,11 +216,20 @@ priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use aga
     0
 }
 @export("blc_pthread_mutex_destroy") @overflow(wrap) pub fn c_mutex_destroy(m: u64) -> i32 needs { Raw } { if (Raw.ld32(m + 16) & K_ROBUST) == 0 && (Raw.ald32(m) & 0xbfffffff) != 0 { EBUSY } else { Raw.st32(m + 16, 0xffffffff); 0 } }
-@export("blc_pthread_mutex_lock") pub fn c_mutex_lock(m: u64) -> i32 needs { Raw } { mutex_get(m, 1, 0, false) }
+@export("blc_pthread_mutex_lock") @overflow(wrap) pub fn c_mutex_lock(m: u64) -> i32 needs { Raw } {
+    // a plain one that is free: no more than this
+    if (Raw.ld32(m + 16) & 0x7f) == 0 && Raw.cas32(m, 0, 1) == 0 { return 0 }
+    mutex_get(m, 1, 0, false)
+}
 @export("blc_pthread_mutex_trylock") pub fn c_mutex_trylock(m: u64) -> i32 needs { Raw } { mutex_get(m, 1, 0, true) }
 @export("blc_pthread_mutex_timedlock") pub fn c_mutex_timedlock(m: u64, when: u64) -> i32 needs { Raw } { mutex_get(m, 0, when, false) }
 @export("blc_pthread_mutex_clocklock") pub fn c_mutex_clocklock(m: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { return EINVAL }; mutex_get(m, id, when, false) }
-@export("blc_pthread_mutex_unlock") pub fn c_mutex_unlock(m: u64) -> i32 needs { Raw } { mutex_give(m) }
+@export("blc_pthread_mutex_unlock") @overflow(wrap) pub fn c_mutex_unlock(m: u64) -> i32 needs { Raw } {
+    let kind = Raw.ld32(m + 16)
+    if (kind & 0x7f) != 0 { return mutex_give(m) }
+    if Raw.xchg32(m, 0) == 2 { wake(m, 1, kind & K_SHARED) }
+    0
+}
 @export("blc_pthread_mutex_consistent") @overflow(wrap) pub fn c_mutex_consistent(m: u64) -> i32 needs { Raw } {
     if (Raw.ld32(m + 16) & K_ROBUST) == 0 || Raw.ld32(m + 20) == 0 || Raw.ld32(m + 8) != tid() { return EINVAL }
     Raw.st32(m + 20, 0)
@@ -325,14 +330,14 @@ priv const C_LEAVING: u32 = 0x80000000
         if Raw.cas64(s, v, v + 1) == v { if (v >> 32) != 0 { wake(s, 1, shared) }; return 0 }
     }
 }
-@overflow(wrap) fn sem_take(s: u64) -> bool needs { Raw } {
+@inline(always) @overflow(wrap) fn sem_take(s: u64) -> bool needs { Raw } {
     loop {
         let v = Raw.ald64(s)
         if (v & 0xffffffff) == 0 { return false }
         if Raw.cas64(s, v, v - 1) == v { return true }
     }
 }
-@overflow(wrap) fn sem_get(s: u64, id: i32, when: u64) -> i32 needs { Raw } {
+@inline(never) @overflow(wrap) fn sem_get(s: u64, id: i32, when: u64) -> i32 needs { Raw } {
     c_pthread_testcancel()
     if sem_take(s) { return 0 }
     if bad_time(when) { set_errno(EINVAL); return -1 }
@@ -349,7 +354,11 @@ priv const C_LEAVING: u32 = 0x80000000
     if e != 0 { set_errno((0 - e).to_i32()); return -1 }
     0
 }
-@export("blc_sem_wait") pub fn c_sem_wait(s: u64) -> i32 needs { Raw } { sem_get(s, 1, 0) }
+@export("blc_sem_wait") pub fn c_sem_wait(s: u64) -> i32 needs { Raw } {
+    c_pthread_testcancel()
+    if sem_take(s) { return 0 }
+    sem_get(s, 1, 0)
+}
 @export("blc_sem_timedwait") pub fn c_sem_timedwait(s: u64, when: u64) -> i32 needs { Raw } { sem_get(s, 0, when) }
 @export("blc_sem_clockwait") pub fn c_sem_clockwait(s: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { set_errno(EINVAL); return -1 }; sem_get(s, id, when) }
 @export("blc_sem_trywait") pub fn c_sem_trywait(s: u64) -> i32 needs { Raw } { if sem_take(s) { 0 } else { set_errno(EAGAIN); -1 } }
