@@ -61,6 +61,13 @@ poly('ln_poly', lambda r: nz(r, mpf(-1) / 2, lambda r: (mp.log1p(r) - r) / r ** 
 # --- arcs: asin(s) = s + s z P(z), z = s^2 up to 1/4; atan(q) = q + q z P(z), z = q^2 up to 1
 poly('asin', lambda z: nz(z, mpf(1) / 6, lambda z: (asin(sqrt(z)) / sqrt(z) - 1) / z), range(8), 0, 0.25, lambda z: z)
 poly('atan', lambda z: nz(z, mpf(-1) / 3, lambda z: (atan(sqrt(z)) / sqrt(z) - 1) / z), range(12), 0, 1, lambda z: z)
+# --- tan(y) = y + y z P(z), z = y^2 up to (pi / 4)^2 and a little; and tan(k / 32) in two parts for the double function
+poly('tan', lambda z: nz(z, mpf(1) / 3, lambda z: (tan(sqrt(z)) / sqrt(z) - 1) / z), range(8), 0, mpf(0.62), lambda z: z)
+rows = []
+for k in range(-26, 27):
+    t = tan(mpf(k) / 32); h = float(t)
+    rows += [h, float(t - mpf(h))]
+table('tans', rows)
 # --- erf: x P(x^2) up to 1/2, then a polynomial for each 1/8 up to 4, around its middle
 poly('erf_small', lambda z: nz(z, 2 / sqrt(pi), lambda z: erf(sqrt(z)) / sqrt(z)), range(6), 0, 0.25)
 rows = []

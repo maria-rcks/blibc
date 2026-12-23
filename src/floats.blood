@@ -1,7 +1,7 @@
-/// Functions of a float. A double has 29 bits more than the result needs, so most answers here are the double
-/// function's, rounded: the nearest float but for about one in 2^28. The busiest seven have shorter ways of their
-/// own, all in double arithmetic: exp2, exp, log, log2 and pow are Arm's, sine, cosine and tangent FreeBSD's, both by way
-/// of musl: see THIRD-PARTY.md.
+/// Functions of a float. A double has 29 bits more than the result needs, so a double function's
+/// answer, rounded, is the nearest float but for about one in 2^28: the rare functions here are that. The busy ones have shorter
+/// ways, all in double arithmetic: exp2, exp, log, log2 and pow are Arm's, sine and cosine FreeBSD's, both by way of musl: see
+/// THIRD-PARTY.md. src/quick.blood has the others, with polynomials of our own.
 namespace libc;
 
 /// 2^(z / 32) for z = k + r: Arm's polynomial of three terms.
@@ -93,11 +93,11 @@ namespace libc;
 }
 @inline(always) fn sin_float(x: f64) -> f64 { let z = x * x; let w = z * z; let s = z * x; (x + s * (-0.16666666641626524 + z * 0.008333329385889463)) + s * w * (-0.00019839334836096632 + z * 2.718311493989822e-06) }
 @inline(always) fn cos_float(x: f64) -> f64 { let z = x * x; let w = z * z; ((1.0 + z * -0.499999997251031) + w * 0.04166662332373906) + (w * z) * (-0.001388676377460993 + z * 2.439044879627741e-05) }
-@inline(always) fn tan_float(x: f64, odd: bool) -> f64 {
+@inline(always) fn tan_float(x: f64, odd: bool) -> f64 needs { Raw } {
+    let c = Raw.f_tan()
     let z = x * x
     let w = z * z
-    let s = z * x
-    let r = (x + s * (0.3333313950307914 + z * 0.13339200271297674)) + (s * w) * ((0.05338123784456704 + z * 0.024528318116654728) + w * (0.002974357433599673 + z * 0.009465647849436732))
+    let r = x + x * z * (((fd(c, 0) + z * fd(c, 1)) + w * (fd(c, 2) + z * fd(c, 3))) + (w * w) * ((fd(c, 4) + z * fd(c, 5)) + w * (fd(c, 6) + z * fd(c, 7))))
     if odd { -1.0 / r } else { r }
 }
 /// A float less the nearest multiple of pi/2, and which it was.

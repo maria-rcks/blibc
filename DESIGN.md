@@ -103,7 +103,7 @@ Steps 1 to 4 below are built: `src/loader.blood` and `src/dl.blood`. The rest is
 
 Counted from the symbol tables of the programs and libraries of 632 packages of Debian 13 that use glibc and don't belong to it, among them bash, git, perl, python3, node, gcc, clang, systemd, PostgreSQL and ffmpeg:
 
-- **They import 1,529 names of glibc.** blibc has 1,495 of them, and 629 packages find every name they ask for. What is missing is `_Float128` mathematics and two Bessel functions of `long double`, for Fortran's library, and `logf128` for LLVM's.
+- **They import 1,529 names of glibc.** blibc has 1,495 of them, and 630 packages find every name they ask for. What is missing is `_Float128` mathematics and two Bessel functions of `long double`, for Fortran's library, and `logf128` for LLVM's.
 - **None of them uses a private name.** What is marked `GLIBC_PRIVATE` is imported by glibc's own files only: `libm`, `libresolv`, `libnss_*`, `libnsl`, the modules of `iconv`, `getent` and the like. They all come with glibc and are replaced with it, so its inner structures (`_rtld_global` and its relatives) need no imitation.
 - **They look at versions.** A program names the file and the version of what it wants, up to `GLIBC_2.41`, the newest of Debian 13.
 - **They ask for eight files:** `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`, `libutil.so.1`, `libresolv.so.2` and `libanl.so.1`, and for `/lib64/ld-linux-x86-64.so.2`.

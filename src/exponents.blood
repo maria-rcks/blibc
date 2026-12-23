@@ -187,7 +187,25 @@ priv const LEAST: i64 = -0x7fffffffffffffff - 1
 }
 @export("blc_remainder") pub fn c_remainder(x: f64, y: f64) -> f64 needs { Raw } { let (r, _) = near_rest(x, y); if is_nan(r) && !is_nan(x) && !is_nan(y) { set_errno(33) }; r }
 @export("blc_remquo") pub fn c_remquo(x: f64, y: f64, quotient: u64) -> f64 needs { Raw } { let (r, q) = near_rest(x, y); Raw.st32(quotient, q.to_u32()); r }
-@export("blc_remainderf") pub fn c_remainderf(x: f32, y: f32) -> f32 needs { Raw } { c_remainder(x.to_f64(), y.to_f64()).to_f32() }
+@export("blc_remainderf") pub fn c_remainderf(x: f32, y: f32) -> f32 needs { Raw } {
+    let a = size32(x)
+    let b = size32(y)
+    // up to a quotient of 2^24 it and its product have room in a double
+    if b != 0 && b < 0x7f800000 && a < 0x7f800000 && (a >> 23) < (b >> 23) + 23 && b >= 0x00800000 {
+        if (a >> 23) + 1 < (b >> 23) { return x }
+        let u = real32(a).to_f64()
+        let v = real32(b).to_f64()
+        let q = u / v + 4503599627370496.0
+        let odd = (bits(q) & 1) != 0
+        let r = u - (q - 4503599627370496.0) * v
+        // the quotient was rounded as the program has it set, and the nearest is wanted, or the even one
+        let h = 0.5 * v
+        if r > h { r = r - v } else if r < 0.0 - h { r = r + v } else if odd && sized(r) == h { r = 0.0 - r }
+        let w = r.to_f32()
+        return if w == 0.0 { real32(bits32(x) & 0x80000000) } else { real32(bits32(w) ^ (bits32(x) & 0x80000000)) }
+    }
+    c_remainder(x.to_f64(), y.to_f64()).to_f32()
+}
 @export("blc_remquof") pub fn c_remquof(x: f32, y: f32, quotient: u64) -> f32 needs { Raw } { let (r, q) = near_rest(x.to_f64(), y.to_f64()); Raw.st32(quotient, q.to_u32()); r.to_f32() }
 @inline(always) @overflow(wrap) fn wide_near_rest(x: Wide, y: Wide) -> (Wide, i32) needs { Raw } {
     if no_rest(x, y) { let d = wide_nil(); return (d.div(d), 0) }

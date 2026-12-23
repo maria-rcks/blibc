@@ -7,10 +7,10 @@ blibc's own code was written from standards, public headers and observed behavio
 | File | From musl |
 |---|---|
 | `src/math.blood` | `exp`, `log`, `pow`, `sin`, `cos` with the reduction of their arguments, `atan`. `atan2` and the functions in half turns are built on them |
-| `src/reals.blood` | `log2`, `log10`, `tan`, and the approximations of `asin` and `acos` |
+| `src/reals.blood` | `log2`, `log10`, and the approximations of `asin` and `acos` |
 | `src/pairs.blood` | `exp2`, and the cores of `exp` and `pow` once more, with their results in two parts. What is built on them is ours |
 | `src/gamma.blood` | the approximations of `erf`, `erfc` and `lgamma`, and `j0`, `j1`, `jn`, `y0`, `y1`, `yn` |
-| `src/floats.blood` | `expf`, `exp2f`, `logf`, `log2f`, `powf`, `sinf`, `cosf`, `tanf` |
+| `src/floats.blood` | `expf`, `exp2f`, `logf`, `log2f`, `powf`, `sinf`, `cosf` |
 | `src/exponents.blood` | `cbrt` |
 | `src/wides.blood` | the approximations of `erfl` and `erfcl`. The rest of the file is ours |
 | `prim/mathdata.ll` | their tables |

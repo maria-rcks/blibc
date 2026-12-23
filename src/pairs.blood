@@ -308,11 +308,15 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if is_nan(x) { return x + x }
     let r: f64 = 1.0
     if a < 22.0 {
-        let (h, l, q, e) = both_exps(a)
-        let (n, nl) = pair_add(h, l, 0.0 - q, 0.0 - e)
-        let (d, dl) = pair_add(h, l, q, e)
-        let (s, t) = pair_div(n, nl, d, dl)
-        r = s + t
+        // 1 - 2 / (e^2a + 1)
+        let (h, l, k) = pair_exp(2.0 * a, 0.0)
+        let p = real(((k + 1023).to_u64()) << 52)
+        let (d, e) = two_sum(h * p, 1.0)
+        let i = 1.0 / d
+        let q = 2.0 * i
+        let (m, n) = two_mul(q, d)
+        let (g, o) = quick_sum(1.0, 0.0 - q)
+        r = g + (o - ((2.0 - m) - n - q * (e + l * p)) * i)
     } else if size_bits(a) < INF { r = Raw.hide(1.0) - real(0x10000000000000) }
     if x < 0.0 { 0.0 - r } else { r }
 }
@@ -347,6 +351,13 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     let (z, zl) = two_mul(t, t)
     let (s, sl) = two_sum(2.0 * t, z)
     let (q, ql) = pair_sqrt(s, sl + zl)
+    if x > 1.5 {
+        // 1 / (x + q) is x - q, so the low part needs no division
+        let (v, vl) = two_sum(x, q)
+        let (h, l) = log_parts(bits(v))
+        let c = (vl + ql) * (x - q)
+        return h + (l + c)
+    }
     let (u, ul) = two_sum(1.0, t)
     let (v, vl) = pair_add(u, ul, q, ql)
     let (h, l) = pair_log(v, vl)

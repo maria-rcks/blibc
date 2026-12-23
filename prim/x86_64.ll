@@ -810,3 +810,10 @@ define void @blp_set_pkru(i32 %v) alwaysinline nounwind {
   call void asm sideeffect ".byte 0x0f, 0x01, 0xef", "{eax},{ecx},{edx},~{memory}"(i32 %v, i32 0, i32 0)
   ret void
 }
+
+; round to a whole number as the program has set it, without the flag for inexact
+declare double @llvm.nearbyint.f64(double)
+define double @blp_nearby(double %x) alwaysinline nounwind {
+  %r = call double @llvm.nearbyint.f64(double %x)
+  ret double %r
+}

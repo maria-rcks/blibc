@@ -77,7 +77,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 @export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a < 0x38000000 { return tiny32(x) }
-    if a >= 0x41100000 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
+    if a >= 0x41102cb4 { return if a > 0x7f800000 { x + x } else if a == 0x7f800000 { real32(0x3f800000 | (bits32(x) & 0x80000000)) } else { real32(0x3f800000 | (bits32(x) & 0x80000000)) - real32(0x32000000 | (bits32(x) & 0x80000000)) * Raw.hide(1.0).to_f32() } }
     let m = power_less_one(x.to_f64() * (2.0 * PER_E))
     (m / (m + 2.0)).to_f32()
 }
@@ -213,7 +213,17 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 // --- half turns
 
 /// Sizes below 2^23 less the nearest half, times pi, and which half that was.
-@inline(always) @overflow(wrap) fn half_turns(x: f32) -> (i32, f64) needs { Raw } { let d = x.to_f64(); let k = d * 2.0 + 6755399441055744.0; let f = k - 6755399441055744.0; (bits(k).to_u32().to_i32(), (d - f * 0.5) * PI) }
+@inline(always) @overflow(wrap) fn half_turns(x: f32) -> (i32, f64) needs { Raw } {
+    let d = x.to_f64()
+    let k = d * 2.0 + 6755399441055744.0
+    let f = k - 6755399441055744.0
+    let y = d - f * 0.5
+    let n = bits(k).to_u32().to_i32()
+    // when the program rounds in one direction, that was not the nearest
+    if y > 0.25 { return (n + 1, (y - 0.5) * PI) }
+    if y < -0.25 { return (n - 1, (y + 0.5) * PI) }
+    (n, y * PI)
+}
 @export("blc_sinpif") @overflow(wrap) pub fn c_sinpif(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x4b000000 { return if a >= 0x7f800000 { arc_end(x) } else { x * 0.0 } }
@@ -274,7 +284,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let v = (s + s * p) * g
     if left { return (2.0 - v).to_f32() }
     let r = v.to_f32()
-    if size32(r) < 0x00800000 { set_errno(ERANGE); underflow() }
+    if size32(r) < 0x00800000 { underflow() }
     r
 }
 /// log gamma of a double over 7, by Stirling.
@@ -324,4 +334,42 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     let r = (v / (p * q)).to_f32()
     if size32(r) < 0x00800000 { set_errno(ERANGE) }
     r
+}
+
+// --- tangent of a double, without a branch that depends on where in a turn the argument lies
+
+/// tan(y + yl), or -1 over it, for sizes up to pi / 4.
+@inline(always) @overflow(wrap) fn tan_near(y: f64, yl: f64, odd: bool) -> f64 needs { Raw } {
+    // y = k / 32 + b, and tan(b) = b + t
+    let kd = y * 32.0 + 6755399441055744.0
+    let k = bits(kd).to_u32().to_i32()
+    let b = y - (kd - 6755399441055744.0) * 0.03125
+    // when the program rounds in one direction, that may be the row beside it, and a tiny y would cancel
+    if sized(b) > 0.0156250001 { k = if b > 0.0 { k + 1 } else { k - 1 }; b = y - k.to_f64() * 0.03125 }
+    let z = b * b
+    let t = b * z * (0.3333333333333333 + z * (0.13333333333333333 + z * (0.05396825396825397 + z * 0.021869488536155203))) + yl
+    let at = Raw.f_tans() + ((k + 26) * 16).to_i64().to_u64()
+    let a = fd(at, 0)
+    let al = fd(at, 1)
+    // (a + tan b) / (1 - a tan b), both in two parts, or its negative inverse
+    let (s0, se) = two_sum(a, b)
+    let (s, sl) = quick_sum(s0, se + (al + t))
+    let (p, pe) = two_mul(a, b)
+    let (d0, de) = quick_sum(1.0, 0.0 - p)
+    let (d, dl) = quick_sum(d0, de - (pe + a * t + al * b))
+    let u = if odd { 0.0 - d } else { s }
+    let ul = if odd { 0.0 - dl } else { sl }
+    let v = if odd { s } else { d }
+    let vl = if odd { sl } else { dl }
+    let i = 1.0 / v
+    let q = u * i
+    let (m, me) = two_mul(q, v)
+    q + ((u - m) - me + (ul - q * vl)) * i
+}
+@export("blc_tan") @overflow(wrap) pub fn c_tan(x: f64) -> f64 needs { Raw } {
+    let e = size_bits(x)
+    if e < 0x3e40000000000000 { return tiny(x) }
+    if e >= INF { return no_answer(x) }
+    let (n, y, yl) = if e <= 0x3fe921fbffffffff { (0i32, x, 0.0 * x) } else { reduce(x) }
+    tan_near(y, yl, (n & 1) != 0)
 }

@@ -192,41 +192,6 @@ namespace libc;
 
 // --- tangent, and the arcs of sine and cosine
 
-fn tan_near(x0: f64, y0: f64, odd: bool) -> f64 {
-    let x = x0
-    let y = y0
-    let big = size_bits(x) >= 0x3fe5942800000000
-    let neg = sign_bit(x) != 0
-    if big {
-        if neg { x = 0.0 - x; y = 0.0 - y }
-        x = (7.85398163397448278999e-01 - x) + (3.06161699786838301793e-17 - y)
-        y = 0.0
-    }
-    let z = x * x
-    let w = z * z
-    let r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 + w * (3.59207910759131235356e-03 + w * (5.88041240820264096874e-04 + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))))
-    let v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 + w * (1.45620945432529025516e-03 + w * (2.46463134818469906812e-04 + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))))
-    let s = z * x
-    r = y + z * (s * (r + v) + y) + s * 3.33333333333334091986e-01
-    w = x + r
-    if big {
-        let one: f64 = if odd { -1.0 } else { 1.0 }
-        let a = one - 2.0 * (x + (r - w * w / (w + one)))
-        return if neg { 0.0 - a } else { a }
-    }
-    if !odd { return w }
-    let w0 = high_half(w)
-    let a = -1.0 / w
-    let a0 = high_half(a)
-    a0 + a * (1.0 + a0 * w0 + a0 * (r - (w0 - x)))
-}
-@export("blc_tan") pub fn c_tan(x: f64) -> f64 needs { Raw } {
-    let b = size_bits(x)
-    if b <= 0x3fe921fbffffffff { return if b < 0x3e40000000000000 { tiny(x) } else { tan_near(x, 0.0, false) } }
-    if b >= INF { return no_answer(x) }
-    let (n, a, c) = reduce(x)
-    tan_near(a, c, (n & 1) != 0)
-}
 priv const HALF_PI: f64 = 1.57079632679489655800e+00
 priv const HALF_PI_LOW: f64 = 6.12323399573676603587e-17
 @inline(always) fn arc(z: f64) -> f64 {

@@ -29,6 +29,8 @@ namespace libc;
 // --- rounding
 
 @export("blc_nearbyint") @overflow(wrap) pub fn c_nearbyint(x: f64) -> f64 needs { Raw } {
+    // one instruction does it on processors with AVX2
+    if fused() { return Raw.nearby(x) }
     let before = Raw.mxcsr()
     let r = Raw.hide(c_rint(x))
     if ((Raw.mxcsr() ^ before) & 0x20) != 0 { Raw.set_mxcsr(Raw.mxcsr() & ~0x20u32) }
