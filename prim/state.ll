@@ -10,10 +10,6 @@ define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64)
 @blc_first = internal global [4096 x i8] zeroinitializer, align 64
 define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }
 
-; the first seven slabs of the heap, wherever the 64 KiB boundary falls. Untouched, they cost nothing
-@blc_heap = internal global [524288 x i8] zeroinitializer, align 4096
-define i64 @blp_first_heap() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_heap to i64) }
-
 @blc_environ = internal global ptr null, align 8
 @environ = weak alias ptr, ptr @blc_environ
 @__environ = weak alias ptr, ptr @blc_environ
@@ -132,10 +128,12 @@ define i64 @blp_optopt() alwaysinline nounwind { ret i64 ptrtoint (ptr @optopt t
 @__preinit_array_end = external hidden global [0 x ptr]
 @__rela_iplt_start = extern_weak hidden global [0 x ptr]
 @__rela_iplt_end = extern_weak hidden global [0 x ptr]
+; where a program that can move has its table for the linker; 0 in one that can't
+@_DYNAMIC = extern_weak hidden global [0 x ptr]
 declare extern_weak hidden void @_init()
 declare extern_weak hidden void @_fini()
 define i64 @blp_array(i32 %which) alwaysinline nounwind {
-  switch i32 %which, label %none [ i32 0, label %a0 i32 1, label %a1 i32 2, label %a2 i32 3, label %a3 i32 4, label %a4 i32 5, label %a5 i32 6, label %a6 i32 7, label %a7 i32 8, label %a8 i32 9, label %a9 ]
+  switch i32 %which, label %none [ i32 0, label %a0 i32 1, label %a1 i32 2, label %a2 i32 3, label %a3 i32 4, label %a4 i32 5, label %a5 i32 6, label %a6 i32 7, label %a7 i32 8, label %a8 i32 9, label %a9 i32 10, label %a10 ]
 none:
   ret i64 0
 a0:
@@ -158,4 +156,6 @@ a8:
   ret i64 ptrtoint (ptr @_init to i64)
 a9:
   ret i64 ptrtoint (ptr @_fini to i64)
+a10:
+  ret i64 ptrtoint (ptr @_DYNAMIC to i64)
 }

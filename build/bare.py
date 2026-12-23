@@ -7,6 +7,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
   frames that this library doesn't have.
 - `x` is published as a weak alias of `blc_x`, and so is each `new old` line of ALIASES. Weak, so a
   program's own `x` wins and the library's inside calls still reach ours.
+- Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
 - Functions named *_v3 may use AVX2. Everything else runs on any x86-64.
 - No function may be turned into a call to the C library, since this is it.
 - Every `blp_` function must have the types Blood calls it with: the linker would not say a word.
@@ -19,6 +20,8 @@ V3 = '"target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt"'
 define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 names = {}
+# these run before the thread has its canary, or return after it changed; no check fits there
+EARLY = {'c_start_main', 'cpu_look', 'first_thread', 'tls_place', 'tls_start', 'tls_room'}
 renames = [l.split() for l in open(aliases) if l.strip() and not l.startswith('#')]
 for f in sorted(os.listdir(src)):
     if not f.endswith('.ll') or f.endswith('-rt.ll'):
@@ -32,6 +35,9 @@ for f in sorted(os.listdir(src)):
             l = ''
         elif re.match(r'^define .*_v3\$', l):
             l = l[:-1] + V3 + ' {' if l.endswith('{') else l
+        d = re.match(r'^define .*@"?blood\$[^"(]*libc\.(\w+)\$', l)
+        if d and l.endswith('{') and d[1] not in EARLY:
+            l = l[:-1] + 'sspstrong {'
         m = define.match(l)
         if not m:
             new.append(l)

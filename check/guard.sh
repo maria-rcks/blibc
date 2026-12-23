@@ -4,7 +4,15 @@ set -euo pipefail; cd "$(dirname "$0")/.."; t=out/check; mkdir -p $t
 clang -O1 -w -fstack-protector-all -fno-builtin -c check/guard.c -o $t/guard.o
 clang -static -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now out/lib/crt1.o $t/guard.o out/lib/libc.a -o $t/guard
 $t/guard
+# the heap at a new place each time, and the same defences in a program that can move
+[ "$($t/guard heap)" != "$($t/guard heap)" ] && echo "heap address: new each time"
+clang -O1 -w -fPIE -fstack-protector-all -fno-builtin -c check/guard.c -o $t/guard-pie.o
+clang -static-pie -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now,-z,text out/lib/rcrt1.o $t/guard-pie.o out/lib/libc.a -o $t/guard-pie; $t/guard-pie >$t/pie.out && echo "static-pie: the same"
+clang -static-pie -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now,-z,text,-z,pack-relative-relocs out/lib/rcrt1.o $t/guard-pie.o out/lib/libc.a -o $t/guard-relr; $t/guard-relr >$t/pie.out && echo "static-pie, packed relocations: the same"
+# no function with a buffer goes without a check of the canary
+echo "functions that check the canary: $(objdump -d --no-show-raw-insn out/w/libc.o | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /%fs:0x28/{print f}' | sort -u | wc -l)"
 [ "$($t/guard words)" != "$($t/guard words)" ] && echo "random words: new each time"
 if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
-  d=$(mktemp -d); sudo install -o root -m 4755 $t/guard $d/guard; echo "as itself:   $(SECRET=1 $t/guard x)"; echo "setuid root: $(SECRET=1 $d/guard x 2>&-)"; sudo rm -r $d
+  d=$(mktemp -d); sudo install -o root -m 4755 $t/guard $d/guard; e="SECRET=1 LD_X=1 LD_PRELOAD=/none TMPDIR=/x"; mine=$(env $e $t/guard x 2>/dev/null) root=$(env $e $d/guard x 2>&-); sudo rm -r $d
+  echo "as itself:   $mine"; echo "setuid root: $root"; [ "$root" = "set withheld 1 dangerous ones gone" ]
 fi

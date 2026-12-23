@@ -317,7 +317,8 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
                 let body = last
                 let l = c.n
                 let _ = emit(mut c, OP_SPLIT, l + 1, 0)
-                let _ = emit(mut c, OP_MARK, slot, 0)
+                // y: the turns that had to be there came before, so an empty one adds nothing
+                let _ = emit(mut c, OP_MARK, slot, 1)
                 repeat_steps(mut c, body, l)
                 let _ = emit(mut c, OP_MOVED, slot, 0)
                 let _ = emit(mut c, OP_JUMP, l, 0)
@@ -345,15 +346,23 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
         count = 1
     }
     let unit = if lo == 0 { from + 1 } else { from }
+    // a turn that may be left out and takes nothing is left out
+    let slot = c.loops
+    if empty && extra > 0 { c.loops += 1 }
     for _ in 0..extra {
         let s = emit(mut c, OP_SPLIT, c.n + 1, 0)
         if first_split == 0xffffffff { first_split = s }
+        if empty { let _ = emit(mut c, OP_MARK, slot, 1) }
         repeat_steps(mut c, unit, unit + len)
+        if empty { let _ = emit(mut c, OP_MOVED, slot, 0) }
         if c.err != 0 { return }
         count += 1
     }
     let i = first_split
-    for _ in 0..count { put_step(c, i, OP_SPLIT, i + 1, c.n); i += len + 1 }
+    for k in 0..count {
+        put_step(c, i, OP_SPLIT, i + 1, c.n)
+        i += len + (if empty && !(lo == 0 && k == 0) { 3 } else { 1 })
+    }
     let _ = base
 }
 /// One atom. Answers false for an anchor, which a basic pattern can't repeat.
@@ -607,7 +616,7 @@ struct Walk { t: Subject, end: u64, slots: u64, count: u32, seen: u64, base: u64
             let old = Raw.ld64(s)
             // a group that is entered again forgets the groups inside it
             // a loop's place also says whether this is its first turn
-            Raw.st64(s, if op == OP_MARK && old == std.u64.MAX { p | FIRST_TURN } else { p })
+            Raw.st64(s, if op == OP_MARK && old == std.u64.MAX && Raw.ld32(e + 8) == 0 { p | FIRST_TURN } else { p })
             if walk(mut w, i + 1, p) { ok = true; break }
             Raw.st64(s, old)
             break

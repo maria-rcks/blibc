@@ -104,7 +104,8 @@ namespace libc;
 // --- the calendar
 
 @inline(always) @overflow(wrap) fn floor_div(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
-/// Days from 1970-01-01 to a date, with months from 1: counted in 400-year turns from March.
+/// Days from 1970-01-01 to a date, with months from 1: counted in 400-year turns from March. This and
+/// the way back in `split` are Howard Hinnant's algorithms: see THIRD-PARTY.md.
 @overflow(wrap) fn days_from(y0: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y0 - 1 } else { y0 }
     let era = floor_div(y, 400)

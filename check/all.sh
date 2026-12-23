@@ -1,7 +1,11 @@
 #!/bin/bash
 # check/all.sh [LIBC_TEST]: every check, side by side, in about half a minute on 16 cores. Build first with KEEP=1.
-cd "$(dirname "$0")/.."; o=out/check/logs; mkdir -p $o
-for t in letters:1 numbers:1500 files:400 heap:80 times:2500 system:3 texts:400 patterns:1500 threads:2; do check/same.sh ${t%:*} ${t#*:} >$o/${t%:*} 2>&1 & done
-check/strings.sh 60000 >$o/strings 2>&1 & check/guard.sh >$o/guard 2>&1 &
-[ -n "${1:-}" ] && check/suite.sh "$1" >$o/suite 2>/dev/null &
-wait; cd $o; for f in letters numbers files heap times system texts patterns threads strings guard ${1:+suite}; do cut -c1-160 $f; done
+# Ends with 1 when a check fails, or differs from glibc in a way that check/known doesn't explain.
+cd "$(dirname "$0")/.."; o=out/check/logs; rm -rf $o; mkdir -p $o; list="letters numbers files heap times system texts patterns threads strings guard ulp ${1:+suite}"
+run() { local n=$1; shift; "$@" >$o/$n 2>&1; echo $? >$o/$n.code; }
+export GROUPS_TOO=1
+for t in letters:1 numbers:1500 files:400 heap:80 times:2500 system:3 texts:400 patterns:1500 threads:2; do run ${t%:*} check/same.sh ${t%:*} ${t#*:} & done
+run strings check/strings.sh 60000 & run guard check/guard.sh & run ulp check/ulp.sh 20 &
+[ -n "${1:-}" ] && run suite check/suite.sh "$1" &
+wait; bad=; for f in $list; do cut -c1-160 $o/$f; [ "$(cat $o/$f.code)" = 0 ] || bad="$bad $f"; done
+[ -z "$bad" ] && echo "all checks passed" || { echo "FAILED:$bad"; exit 1; }

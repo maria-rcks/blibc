@@ -188,16 +188,13 @@ priv const RT: u64 = 576           // in Raw.records(): ready, index, 34 words
 @export("blc_random") @overflow(wrap) pub fn c_random() -> i64 needs { Raw } { let l = Raw.records() + RT + 136; lock(l); if Raw.ld32(Raw.records() + RT) == 0 { random_fill(1) }; let v = random_next(); unlock(l); v.to_i64() }
 @export("blc_rand") pub fn c_rand() -> i32 needs { Raw } { c_random().to_i32() }
 @export("blc_rand_r") @overflow(wrap) pub fn c_rand_r(p: u64) -> i32 needs { Raw } {
-    // POSIX's example, three times, for the bits that a caller of glibc's gets
-    let n = Raw.ld32(p)
-    n = n * 1103515245 + 12345
-    let r = (n >> 16) & 2047
-    n = n * 1103515245 + 12345
-    r = (r << 10) ^ ((n >> 16) & 1023)
-    n = n * 1103515245 + 12345
-    r = (r << 10) ^ ((n >> 16) & 1023)
+    // the state steps as in the example of POSIX's rand(). Its low bits are poor, so the result is the
+    // state after MurmurHash3's last mixing, which reaches every bit. The numbers aren't glibc's
+    let n = Raw.ld32(p) * 1103515245 + 12345
     Raw.st32(p, n)
-    r.to_i32()
+    n = (n ^ (n >> 16)) * 0x85ebca6b
+    n = (n ^ (n >> 13)) * 0xc2b2ae35;
+    ((n ^ (n >> 16)) >> 1).to_i32()
 }
 
 // --- fmemopen: a cookie of the buffer, its size, how far it is filled, the place, and how it was opened

@@ -14,3 +14,5 @@ int main(int c, char **v) { FILE *a = popen(v[1], "r"), *b = popen(v[2], "r"), *
 E
 $t/glibc >$t/names; clang -O2 -w $t/cmp.c -o $t/cmp; seq 16 | xargs -P16 -I{} $t/cmp "$t/glibc {} $r /tmp x" "$t/blibc {} $r /tmp x" $t/names >$t/out; grep -v '^[a-z0-9]* [0-9]* [0-9]* [0-9]*$' $t/out | sort -u | cut -c1-900 | head -8 || true
 grep '^[a-z0-9]* [0-9]* [0-9]* [0-9]*$' $t/out | awk '{n[$1]+=$2;d[$1]+=$3;if($4>w[$1])w[$1]=$4} END{for(f in n)printf "%-6s %d values, %.4f%% differ, by %d at most\n",f,n[f],100*d[f]/n[f],w[f]}' | sort
+# more than two units in the last place, or another special value, is a failure
+! grep -qE 'differ in row|ended early' $t/out && awk '$4 > 2 && NF == 4 { bad = 1 } END { exit bad }' $t/out

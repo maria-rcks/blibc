@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-void *volatile keep; static __thread _Alignas(256) char wide[300]; static __thread int seven = 7;
+void *volatile keep; static const struct { int (*f)(const char *); } fixed = {puts}; static __thread _Alignas(256) char wide[300]; static __thread int seven = 7;
 static __attribute__((noinline, stack_protect)) void smash(int n) { char b[16]; memset((char *volatile)b, 'x', n); keep = b; }
 extern void *__memcpy_chk(void *, const void *, size_t, size_t); extern int __sprintf_chk(char *, int, size_t, const char *, ...);
 static void run(int k) {
@@ -23,14 +23,16 @@ static void run(int k) {
     case 5: __memcpy_chk(b, "0123456789", 10, 8); break;
     case 6: __sprintf_chk(b, 1, 4, "%s", "too long"); break;
     case 7: p = malloc(300000); free(p); free(p); break;
+    case 9: { uintptr_t *volatile w = (uintptr_t *)&fixed; *w = 0; break; } /* a constant with an address in it, written to after the start */
     case 8: p = malloc(40); q = malloc(40); free(p); free(q); free(p); break;
   }
 }
-static const char *what[] = {"stack overwritten", "freed twice", "freed in the middle", "freed from the stack", "free list overwritten", "copy too long", "text too long", "big block freed twice", "freed twice, later"};
+static const char *what[] = {"stack overwritten", "freed twice", "freed in the middle", "freed from the stack", "free list overwritten", "copy too long", "text too long", "big block freed twice", "freed twice, later", "constant overwritten"};
 int main(int c, char **v) {
   int bad = 0; uintptr_t canary, guard; __asm__("mov %%fs:0x28,%0" : "=r"(canary)); __asm__("mov %%fs:0x30,%0" : "=r"(guard));
   if (c > 1 && !strcmp(v[1], "words")) { printf("%lx %lx\n", canary, guard); return 0; }
-  if (c > 1) { printf("%s %s %d\n", getenv("SECRET") ? "set" : "unset", secure_getenv("SECRET") ? "given" : "withheld", fcntl(2, F_GETFD) >= 0); return 0; }
-  for (int k = 0; k < 9; k++) { fflush(0); pid_t p = fork(); if (!p) { close(2); run(k); _exit(0); } int st; waitpid(p, &st, 0); int ok = WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT; printf("%s: %s\n", what[k], ok ? "stopped" : "NOT STOPPED"); bad |= !ok; }
+  if (c > 1 && !strcmp(v[1], "heap")) { printf("%p %p\n", malloc(100), malloc(100000)); return 0; }
+  if (c > 1) { printf("%s %s %d %s\n", getenv("SECRET") ? "set" : "unset", secure_getenv("SECRET") ? "given" : "withheld", fcntl(2, F_GETFD) >= 0, getenv("LD_PRELOAD") || getenv("LD_X") || getenv("TMPDIR") ? "dangerous ones kept" : "dangerous ones gone"); return 0; }
+  for (int k = 0; k < 10; k++) { fflush(0); pid_t p = fork(); if (!p) { close(2); run(k); _exit(0); } int st; waitpid(p, &st, 0); int ok = WIFSIGNALED(st) && WTERMSIG(st) == (k == 9 ? SIGSEGV : SIGABRT); printf("%s: %s\n", what[k], ok ? "stopped" : "NOT STOPPED"); bad |= !ok; }
   int ok = canary && !(canary & 255) && guard; printf("random words: %s\n", ok ? "set" : "MISSING"); bad |= !ok; ok = (uintptr_t)wide % 256 == 0 && seven == 7 && !wide[299]; printf("thread-local alignment: %s\n", ok ? "right" : "WRONG"); return bad | !ok;
 }

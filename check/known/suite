@@ -1,0 +1,10 @@
+functional/iconv_open
+functional/random
+functional/swprintf
+functional/tgmath
+regression/iconv-roundtrips
+functional/fwscanf
+functional/wordexp
+regression/dn_expand-empty
+regression/dn_expand-ptr-0
+functional/crypt

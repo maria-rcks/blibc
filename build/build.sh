@@ -19,7 +19,8 @@ sed -nE 's/^@([A-Za-z0-9_]+) = weak .*/\1/p; s/^define weak .*@([A-Za-z0-9_]+)\(
 "$bin/clang" -c -O2 -march=x86-64 -fPIC -ffunction-sections -fdata-sections -Wno-override-module "$w/libc.bc" -o "$w/libc.o"
 "$bin/clang" -c crt/arch.s -o "$w/arch.o"
 "$bin/clang" -c crt/crt1.s -o "$lib/crt1.o"
-cp "$lib/crt1.o" "$lib/Scrt1.o"; cp "$lib/crt1.o" "$lib/rcrt1.o"
+cp "$lib/crt1.o" "$lib/Scrt1.o"
+"$bin/clang" -c crt/rcrt1.s -o "$lib/rcrt1.o"
 "$bin/clang" -c -x assembler /dev/null -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
 "$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o"
 for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"; done

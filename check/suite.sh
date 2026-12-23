@@ -12,3 +12,5 @@ one() { n=$1; k=$(echo "$n" | tr / -); o=$t/$k; f=$s/src/$n.c
 export -f one
 for d in "${@:-functional regression}"; do for x in $d; do (cd "$s/src" && ls $x/*.c); done; done | sed 's/\.c$//' | grep -vE 'dlopen|dso|tls_init|tls_align' | xargs -P"$(nproc)" -I{} bash -c 'one {}' | sort >"$t/result"
 cut -d' ' -f1 "$t/result" | sort | uniq -c; grep '^fail' "$t/result"
+# what glibc passes and we don't, or what doesn't link: only what check/known/suite names
+new=$(grep -E '^(fail\(glibc:0\)|nolink)' "$t/result" | sed -E 's/^[^ ]+ ([^:]+):.*/\1/' | grep -vxFf check/known/suite || true); [ -z "$new" ] || { echo "new:" $new; exit 1; }

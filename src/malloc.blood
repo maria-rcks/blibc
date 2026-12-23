@@ -41,7 +41,6 @@ priv const M_HINT: u64 = 4136
 priv const M_BIG: u64 = 4144       // bytes kept in the 32 entries below
 priv const M_ORPHANS: u64 = 4160   // for each class, slabs whose thread has ended
 priv const M_KEPT: u64 = 4480      // 32 freed mappings
-priv const FIRST_SLABS: u64 = 7
 priv const POOL_MAX: u64 = 64
 priv const BIG_MAX: u64 = 67108864
 priv const BIG_CLASSED: u64 = 1048576
@@ -100,13 +99,9 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
         return (s, false)
     }
     let a = Raw.ld64(g + M_AREA)
-    if a == 0 {
-        // the first seven are part of the program, so a small one asks the kernel for nothing
-        a = (Raw.first_heap() + SLAB - 1) & (0 - SLAB)
-        Raw.st64(g + M_AREA_END, a + FIRST_SLABS * SLAB)
-    }
     if a >= Raw.ld64(g + M_AREA_END) {
-        // one slab more than needed is cheaper than cutting the mapping to its boundary
+        // the kernel chooses the place, so the heap's address is new in each run.
+        // One slab more than needed is cheaper than cutting the mapping to its boundary
         let r = Raw.sys6(9, 0, 17 * SLAB, 3, 0x22, std.u64.MAX, 0)
         if r < 0 && r > -4096 { return (0, false) }
         a = (r.to_u64() + SLAB - 1) & (0 - SLAB)
@@ -120,7 +115,7 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     Raw.st64(s + S_MAGIC, 0)
     lock(g + M_LOCK)
     let n = Raw.ld64(g + M_POOLED)
-    let keep = n < POOL_MAX || (s >= Raw.first_heap() && s < Raw.first_heap() + (FIRST_SLABS + 1) * SLAB)
+    let keep = n < POOL_MAX
     if keep {
         Raw.st64(s + S_NEXT, Raw.ld64(g + M_POOL))
         Raw.st64(g + M_POOL, s)
@@ -498,7 +493,8 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
     if std.u64.mul_hi(a, b) != 0 { set_errno(ENOMEM); return 0 }
     Raw.pub_realloc(p, a * b)
 }
-@export("blc_mallopt") pub fn c_mallopt(what: i32, v: i32) -> i32 needs { Raw } { 1 }
+/// This allocator has no settings, and 0 says that nothing was set.
+@export("blc_mallopt") pub fn c_mallopt(what: i32, v: i32) -> i32 needs { Raw } { 0 }
 
 /// Gives every empty slab and freed mapping back to the kernel.
 @export("blc_malloc_trim") @overflow(wrap) pub fn c_malloc_trim(pad: u64) -> i32 needs { Raw } {
@@ -512,17 +508,10 @@ priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
         if h != 0 { Raw.st64(e, 0); let _ = Raw.sys2(11, h & (0 - SLAB), Raw.ld64(h + S_MAP_SIZE)); did = 1 }
     }
     Raw.st64(g + M_BIG, 0)
-    let low = Raw.first_heap()
-    let keep: u64 = 0
-    let kept: u64 = 0
     let s = Raw.ld64(g + M_POOL)
-    while s != 0 {
-        let next = Raw.ld64(s + S_NEXT)
-        if s >= low && s < low + (FIRST_SLABS + 1) * SLAB { Raw.st64(s + S_NEXT, keep); keep = s; kept += 1 } else { let _ = Raw.sys2(11, s & (0 - SLAB), SLAB); did = 1 }
-        s = next
-    }
-    Raw.st64(g + M_POOL, keep)
-    Raw.st64(g + M_POOLED, kept)
+    while s != 0 { let next = Raw.ld64(s + S_NEXT); let _ = Raw.sys2(11, s & (0 - SLAB), SLAB); did = 1; s = next }
+    Raw.st64(g + M_POOL, 0)
+    Raw.st64(g + M_POOLED, 0)
     unlock(g + M_LOCK)
     did
 }

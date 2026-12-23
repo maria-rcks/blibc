@@ -8,7 +8,9 @@ priv const AT_SECURE: u64 = 23
 priv const AT_RANDOM: u64 = 25
 priv const AT_HWCAP2: u64 = 26
 priv const AT_SYSINFO_EHDR: u64 = 33
+priv const PT_DYNAMIC: u32 = 2
 priv const PT_TLS: u32 = 7
+priv const PT_RELRO: u32 = 0x6474e552
 
 /// AVX2, FMA, BMI1, BMI2, MOVBE, F16C and LZCNT, and a kernel that saves the wide registers.
 @overflow(wrap) fn cpu_look() -> u64 needs { Raw } {
@@ -74,7 +76,26 @@ priv const PT_TLS: u32 = 7
 pub const FIRST_ROOM: u64 = 4096
 
 /// Some programs choose a function when they start: the linker leaves a list of who to ask.
-@overflow(wrap) fn choose_functions() needs { Raw } {
+@overflow(wrap) fn choose_functions(bias: u64) needs { Raw } {
+    let d = Raw.array(10)
+    if d != 0 {
+        // a program that can move keeps the list among its relocations
+        let at: [u64; 4] = [0; 4]
+        while Raw.ld64(d) != 0 {
+            let v = Raw.ld64(d + 8)
+            match Raw.ld64(d) { 7 => { at[0] = v }, 8 => { at[1] = v }, 23 => { at[2] = v }, 2 => { at[3] = v }, _ => {} }
+            d += 16
+        }
+        for i in 0..2 {
+            let r = at[i * 2] + bias
+            let last = r + at[i * 2 + 1]
+            while r < last {
+                if Raw.ld32(r + 8) == 37 { Raw.st64(Raw.ld64(r) + bias, Raw.call0(Raw.ld64(r + 16) + bias)) }
+                r += 24
+            }
+        }
+        return
+    }
     let p = Raw.array(6)
     let end = Raw.array(7)
     while p < end {
@@ -90,6 +111,28 @@ pub const FIRST_ROOM: u64 = 4096
         if f != 0 && f != 0xffffffffffffffff { let _ = Raw.call3(f, argc, argv, envp) }
         p += 8
     }
+}
+
+/// A program with borrowed rights must not obey variables that load code or choose files, and must not
+/// hand them on to what it starts. The names are those of ld.so's manual, and all that begin with LD_.
+@inline(never) @overflow(wrap) fn drop_variables(envp: u64) needs { Raw } {
+    let names = Raw.at("GCONV_PATH\0GETCONF_DIR\0GLIBC_TUNABLES\0HOSTALIASES\0LOCALDOMAIN\0LOCPATH\0MALLOC_ARENA_MAX\0MALLOC_ARENA_TEST\0MALLOC_CHECK_\0MALLOC_MMAP_MAX_\0MALLOC_MMAP_THRESHOLD_\0MALLOC_PERTURB_\0MALLOC_TOP_PAD_\0MALLOC_TRACE\0MALLOC_TRIM_THRESHOLD_\0NIS_PATH\0NLSPATH\0RESOLV_HOST_CONF\0RES_OPTIONS\0TMPDIR\0TZDIR\0\0")
+    let from = envp
+    let to = envp
+    loop {
+        let e = Raw.ld64(from)
+        if e == 0 { break }
+        let bad = Raw.ld8(e) == 0x4c && Raw.ld8(e + 1) == 0x44 && Raw.ld8(e + 2) == 0x5f
+        let n = names
+        while !bad && Raw.ld8(n) != 0 {
+            let k = length(n)
+            bad = compare_text(e, n, k) == 0 && Raw.ld8(e + k) == 0x3d
+            n += k + 1
+        }
+        if !bad { Raw.st64(to, e); to += 8 }
+        from += 8
+    }
+    while to < from { Raw.st64(to, 0); to += 8 }
 }
 
 /// A program with borrowed rights must not open its first file as standard output.
@@ -134,13 +177,16 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     Raw.st64(g + G_PAGE, page)
     Raw.st64(g + G_CPU, cpu_look())
     let bias: u64 = 0
+    let fixed: u64 = 0
+    let fixed_end: u64 = 0
     for pass in 0..2 {
         let i: u64 = 0
         while i < phnum {
             let ph = phdr + i * 56
             let kind = Raw.ld32(ph)
-            // a program that can move says where its own table was meant to be
-            if pass == 0 && kind == 6 { bias = phdr - Raw.ld64(ph + 16) }
+            // how far a program that can move was moved
+            if pass == 0 && kind == PT_DYNAMIC && Raw.array(10) != 0 { bias = Raw.array(10) - Raw.ld64(ph + 16) }
+            if pass == 1 && kind == PT_RELRO { fixed = Raw.ld64(ph + 16) + bias; fixed_end = fixed + Raw.ld64(ph + 40) }
             if pass == 1 && kind == PT_TLS {
                 Raw.st64(g + G_TLS_IMAGE, Raw.ld64(ph + 16) + bias)
                 Raw.st64(g + G_TLS_FILESZ, Raw.ld64(ph + 32))
@@ -151,8 +197,12 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
         }
     }
     first_thread(hwcap2, random)
-    choose_functions()
-    if Raw.ld32(g + G_SECURE) != 0 { hold_std_fds() }
+    choose_functions(bias)
+    // what only the start had to write, no stray write can reach from here on
+    fixed = fixed & (0 - page)
+    fixed_end = fixed_end & (0 - page)
+    if fixed_end > fixed { let _ = Raw.sys3(10, fixed, fixed_end - fixed, 1) }
+    if Raw.ld32(g + G_SECURE) != 0 { drop_variables(envp); hold_std_fds() }
     let name = Raw.ld64(argv)
     if name != 0 {
         Raw.st64(Raw.g_progfull(), name)

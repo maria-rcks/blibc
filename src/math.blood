@@ -70,6 +70,12 @@ priv const INF: u64 = 0x7ff0000000000000
     exp_core(x, 0.0, 0)
 }
 
+/// The top 12 bits of `tmp`, read as a signed number, as a double. `cvtsi2sd` writes only half of
+/// its register, so it waits for whoever wrote it last, which is often the call before.
+@inline(always) @overflow(wrap) fn exponent_of(tmp: u64) -> f64 {
+    let k = ((tmp >> 52) ^ 0x800) - 0x800
+    real(0x4338000000000000 + k) - real(0x4338000000000000)
+}
 @inline(always) @overflow(wrap) fn log_core(x: f64, fused: bool) -> f64 needs { Raw } {
     let ix = bits(x)
     if ix - 0x3fee000000000000 < 0x3090000000000 {
@@ -98,12 +104,11 @@ priv const INF: u64 = 0x7ff0000000000000
     }
     let tmp = ix - 0x3fe6000000000000
     let i = (tmp >> 45) & 127
-    let k = tmp.to_i64() >> 52
     let z = real(ix - (tmp & 0xfff0000000000000))
     let t = Raw.m_log_tab()
     let invc = row(t, i * 2)
     let r = if fused { std.f64.fma(z, invc, -1.0) } else { let u = Raw.m_log_tab2(); (z - row(u, i * 2) - row(u, i * 2 + 1)) * invc }
-    let kd = k.to_f64()
+    let kd = exponent_of(tmp)
     let w = kd * real(0x3fe62e42fefa3800) + row(t, i * 2 + 1)
     let hi = w + r
     let lo = w - hi + r + kd * real(0x3d2ef35793c76730)
@@ -159,7 +164,7 @@ fn log_v1(x: f64) -> f64 needs { Raw } { log_core(x, false) }
     // the logarithm, in two parts
     let tmp = ix - 0x3fe6955500000000
     let i = (tmp >> 45) & 127
-    let kd = (tmp.to_i64() >> 52).to_f64()
+    let kd = exponent_of(tmp)
     let iz = ix - (tmp & 0xfff0000000000000)
     let z = real(iz)
     let t = Raw.m_pow_tab()
