@@ -49,6 +49,10 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 12. **Half as wide steps between block sizes above 1 KiB, and a slab's pages in one call.** sqlite's pages of 4,360 bytes took 5,120. A size that has filled one slab gets the next one's 16 pages with one `madvise` instead of 16 faults (they still count as faults). sqlite 15.7 → 14.8 MB (glibc 10.6), its time in the kernel 12.4 → 11.2 ms (10.0). In its own time sqlite is level with glibc on this machine. Everything else moved within the noise.
 13. **Without AVX2: `rep movsb` for long copies, and a quick `strstr`.** The plain forms ignored the processor's fast string instructions, which glibc uses there, and `strstr` had no quick look at all. ns without AVX2, old → new (glibc): `strstr` in 64 KB 76,300 → 5,000 (10,400), `memcpy` of 4 KB 88 → 40 (43). The benchmark's plain rows now stand for a processor that has these instructions but not AVX2, for both libraries. With AVX-512, `memcmp` of 256 bytes 6.0 → 3.7 (3.6).
     - Not kept: other orders of steps in `strcmp` from 64 to 1,000 bytes, and short `strcpy` by branches in place of a mask. Neither moved more than the noise.
+14. **The loader binds with less work per name.** Measured with `bench/shared.sh`, in instructions and page faults first, because they don't move with the host.
+    - A filter of every library lies in one row, so a name goes past the libraries that don't have it without touching them. With more than 12 libraries, names already found are kept.
+    - The hash of a name the library itself defines is taken from its own GNU table. It has all bits but the lowest, and the bucket tells that one. Other names are hashed and compared eight bytes at a time. node's start: 400 → 320 million instructions (glibc 358), 67.2 → 55.0 ms (glibc 62.0 and 61.5 in the same two runs).
+    - Relocations that only add an address go through a loop of their own, a file without gaps is mapped by one call, small segments that are written get their pages at once, and the loader's functions lie side by side (`build/order.py`). 5 libraries: 54 → 30 faults (glibc 76, musl 42).
 
 ## The table after step 11
 

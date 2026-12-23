@@ -113,6 +113,21 @@ Microseconds from `vfork` to `waitpid` above an assembly program that only exits
 
 The host was slower in this hour than when this page said 22 and 28 µs: only numbers of one table can be compared. An early version of it claimed 10 µs and a clear lead over musl. That measurement was wrong: the assembly program always ran right after the slowest one, which made it look slower and everything else faster.
 
+Shared programs, with the loader's work: microseconds from `vfork` to `waitpid`, middle of 200 starts (38 for git, bash and python3, 16 for node), in random order. All but node are held on one core. The first four rows are small programs with that many libraries of 40 functions each. The others are Debian 13's own files, and only the loader's path in them was changed. `bench/shared.sh` repeats it.
+
+| | blibc | glibc 2.41 | musl 1.2.6 | |
+|---|---|---|---|---|
+| no library of its own | **103** | 238 | 107 | level with musl |
+| 1 library | **129** | 247 | 129 | level with musl |
+| 5 libraries | **193** | 320 | 218 | 1.13x faster |
+| 50 libraries | **1,203** | 1,559 | 1,580 | 1.30x faster |
+| `git --version` | **548** | 661 | | 1.21x faster |
+| `bash -c :` | **497** | 717 | | 1.44x faster |
+| `python3 -c pass` | 6,695 | 6,737 | | level |
+| `node -e 0` | **54,964** | 61,490 | | 1.12x faster |
+
+Between runs the times of git and python3 moved by up to 40% with the load of the host, for both libraries together. Every function is still bound at the start. Binding is about 5% of node's start, the largest program here, so lazy binding would gain little and leave the tables of addresses writable.
+
 ## The hardest parts ahead
 
 1. **The dynamic loader with glibc's versions.** Debian's `libstdc++`, `libgcc_s` and NSS modules use names marked `GLIBC_PRIVATE` and the loader's inner structures. No public document describes them. They can only be learned from the symbol tables of the programs and from behavior.
