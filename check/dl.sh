@@ -1,6 +1,6 @@
 #!/bin/bash
 # check/dl.sh [IMAGE]: check/dl built on Debian, and run on glibc and on blibc in containers: the same words, in the same order.
-set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/dl; rm -rf "$t"; mkdir -p "$t"; cp check/dl/* "$t/"; mkdir "$t/new"; cp out/lib/libc.so.6 "$t/new/"
+set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/dl; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"; cp check/dl/* "$t/"; mkdir "$t/new"; cp out/lib/libc.so.6 "$t/new/"
 docker image inspect blibc-build >/dev/null 2>&1 || docker build -q -t blibc-build - >/dev/null <<'D'
 FROM debian:trixie
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc g++ libc6-dev busybox-static strace >/dev/null 2>&1; mkdir /b; cp /bin/busybox /b/busybox

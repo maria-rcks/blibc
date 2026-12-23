@@ -3,7 +3,7 @@
 # bench/calls.c in front of it, and leaves in out/bench/calls: PROGRAM.calls, for bench/table.py --felt, and tr/PROGRAM.FUNCTION,
 # sequences of real calls for the program replay of bench/build.sh. Without names: all of them. Needs docker and the image that
 # check/debian.sh makes, and for T3 Code that of check/t3code.sh.
-set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/bench/calls img=${IMAGE:-blibc-debian}; rm -rf "$t"; mkdir -p "$t/tr"
+set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/bench/calls img=${IMAGE:-blibc-debian}; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was measured"; exit 1; }; mkdir -p "$t/tr"
 gcc -O2 -w -shared -fPIC -o "$t/calls.so" bench/calls.c || exit 1; cp bench/work.* "$t/"
 if [ -s out/bench/data/text ]; then head -c 1500000 out/bench/data/text; else cat bench/*.c src/*.blood; fi >"$t/lines"
 cat >"$t/in.sh" <<'I'

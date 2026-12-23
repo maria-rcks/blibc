@@ -2,7 +2,7 @@
 # check/defend.sh: the loader's protections. Every check runs three times in containers: on out/lib/libc.so.6, where it must hold, and
 # on the same sources with the protections cut out (check/defend/cut.py), where it must fail, so that a check that sees nothing is
 # found out. What a set-uid program does is compared with glibc. Damaged libraries and caches must never crash the loader.
-set -uo pipefail; cd "$(dirname "$0")/.."; root=$PWD t=$PWD/out/check/defend; docker run --rm --entrypoint /b/busybox -v "$PWD/out:/o" blibc-build rm -rf /o/check/defend 2>/dev/null; rm -rf "$t"; mkdir -p "$t"/{new,cut}; cp check/defend/* "$t/"; cp out/lib/libc.so.6 "$t/new/"; N=${1:-1500}
+set -uo pipefail; cd "$(dirname "$0")/.."; root=$PWD t=$PWD/out/check/defend; docker run --rm --entrypoint /b/busybox -v "$PWD/out:/o" blibc-build rm -rf /o/check/defend 2>/dev/null; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"/{new,cut}; cp check/defend/* "$t/"; cp out/lib/libc.so.6 "$t/new/"; N=${1:-1500}
 docker image inspect blibc-build >/dev/null 2>&1 || check/dl.sh >/dev/null 2>&1
 # the undefended library
 ( d=$(mktemp -d); cp -r build crt prim src package.blood symbols.txt symbols-math.txt versions.txt "$d/"; python3 check/defend/cut.py "$d/src" && (cd "$d" && build/build.sh >"$t/cut.log" 2>&1); cp "$d/out/lib/libc.so.6" "$t/cut/"; rm -rf "$d" ) & docker run --rm -v "$t:/t" blibc-build bash /t/build.sh & wait

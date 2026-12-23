@@ -2,7 +2,7 @@
 # check/t3code.sh: T3 Code (https://github.com/pingdotgg/t3code), unchanged, on the shared library, in containers. The published
 # server, its native modules, the agents' programs, and a whole turn of Claude against a stand-in for the API run on glibc and
 # on blibc, and must say the same. The first run downloads about 1 GB. Needs docker.
-set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/t3code; rm -rf "$t"; mkdir -p "$t"; cp check/t3code/* out/lib/libc.so.6 "$t/"
+set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/t3code; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"; cp check/t3code/* out/lib/libc.so.6 "$t/"
 docker image inspect blibc-t3code >/dev/null 2>&1 || docker build -q -t blibc-t3code - >/dev/null <<'D' || exit 1
 FROM node:24-trixie
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends busybox-static >/dev/null 2>&1; mkdir /b; cp /bin/busybox /b/busybox

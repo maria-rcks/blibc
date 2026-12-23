@@ -3,7 +3,7 @@
 # MPC. Prints each function's largest error for its real and imaginary part, ours and glibc's, in units in the last place.
 # Fails when a special value differs that check/known/cplx doesn't name, or when an error is over 1.5 units and over glibc's.
 # Needs libmpc-dev.
-set -uo pipefail; cd "$(dirname "$0")/.."; N=${1:-700} S=${2:-8} t=$PWD/out/check/cplx; rm -rf "$t"; mkdir -p "$t"
+set -uo pipefail; cd "$(dirname "$0")/.."; N=${1:-700} S=${2:-8} t=$PWD/out/check/cplx; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"
 gcc -w -O1 -fno-builtin -c check/cplx.c -o "$t/o.o" && gcc "$t/o.o" -lm -o "$t/glibc" & gcc -w -O2 -DJUDGE check/cplx.c -lmpc -lmpfr -lgmp -lm -o "$t/judge" & wait
 ld.lld -static -o "$t/blibc" out/lib/crt1.o "$t/o.o" out/lib/libc.a "$(gcc -print-libgcc-file-name)" || exit 1
 "$t/glibc" special >"$t/s.g" & "$t/blibc" special >"$t/s.b" & wait; python3 check/cplx.py "$t/s.g" "$t/s.b" >"$t/special"

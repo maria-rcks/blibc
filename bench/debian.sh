@@ -2,7 +2,7 @@
 # bench/debian.sh [ROUNDS]: Debian's own programs, unchanged, on Debian's glibc and on blibc, in turn. Prints the lines
 # of bench/run.sh's results: part, kind, library, row, value. In each container only glibc's files differ, as in
 # check/debian.sh, which must have run once to make the image. Needs docker. Time in microseconds, memory in KB.
-set -uo pipefail; cd "$(dirname "$0")/.."; n=${1:-5} t=$PWD/out/bench/debian img=${IMAGE:-blibc-debian}; rm -rf "$t"; mkdir -p "$t"
+set -uo pipefail; cd "$(dirname "$0")/.."; n=${1:-5} t=$PWD/out/bench/debian img=${IMAGE:-blibc-debian}; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was measured"; exit 1; }; mkdir -p "$t"
 gcc -O2 -w -static bench/spawn.c -o "$t/spawn"; cp bench/work.* out/lib/libc.so.6 "$t/"; head -c 1500000 out/bench/data/text >"$t/lines" 2>/dev/null
 cat >"$t/list" <<'L'
 python3/start	/usr/bin/python3 -c pass

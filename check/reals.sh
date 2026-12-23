@@ -5,7 +5,7 @@
 #                                 each with the percentage of answers that aren't the nearest number, and where ours was worst
 # PLAIN=1 takes the forms for processors without AVX2, and OUT another folder than out/check/reals.
 # Needs libmpfr-dev. NAMES, separated by spaces, limits it to these functions.
-set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-20000} S=${3:-1} only=${4:-} t=${OUT:-$PWD/out/check/reals}; rm -rf "$t"; mkdir -p "$t"
+set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-20000} S=${3:-1} only=${4:-} t=${OUT:-$PWD/out/check/reals}; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"
 G=$O/deb/libc6-dev/usr/lib/x86_64-linux-gnu GI=$O/deb/libc6-dev/usr/include M=$O/deb/musl-dev/usr/lib/x86_64-linux-musl g="$(gcc -print-libgcc-file-name) $(gcc -print-file-name=libgcc_eh.a)" k=$t/kernel
 mkdir -p "$k"; for d in linux asm-generic; do ln -sfn /usr/include/$d "$k/$d"; done; ln -sfn /usr/include/x86_64-linux-gnu/asm "$k/asm"
 minc="-nostdinc -isystem $O/deb/musl-dev/usr/include/x86_64-linux-musl -isystem $(gcc -print-file-name=include) -idirafter $k"
