@@ -61,6 +61,33 @@ poly('ln_poly', lambda r: nz(r, mpf(-1) / 2, lambda r: (mp.log1p(r) - r) / r ** 
 # --- arcs: asin(s) = s + s z P(z), z = s^2 up to 1/4; atan(q) = q + q z P(z), z = q^2 up to 1
 poly('asin', lambda z: nz(z, mpf(1) / 6, lambda z: (asin(sqrt(z)) / sqrt(z) - 1) / z), range(8), 0, 0.25, lambda z: z)
 poly('atan', lambda z: nz(z, mpf(-1) / 3, lambda z: (atan(sqrt(z)) / sqrt(z) - 1) / z), range(12), 0, 1, lambda z: z)
+# --- erf: x P(x^2) up to 1/2, then a polynomial for each 1/8 up to 4, around its middle
+poly('erf_small', lambda z: nz(z, 2 / sqrt(pi), lambda z: erf(sqrt(z)) / sqrt(z)), range(6), 0, 0.25)
+rows = []
+for i in range(4, 32):
+    m = mpf(2 * i + 1) / 16
+    c, w = remez(lambda d: erf(m + d), range(7), mpf(-1) / 16, mpf(1) / 16)
+    rows += c
+table('erf', rows)
+# --- erfc(x) = e^(-x^2) g(x): g by the exponent of x and its first three bits, from 1/2 to 16, around the middle of each piece
+rows, worst = [], 0
+for e in range(-1, 4):
+    for i in range(8):
+        w = mpf(2) ** (e - 3); m = mpf(2) ** e + (i + mpf(1) / 2) * w
+        c, bad = remez(lambda d: erfc(m + d) * exp((m + d) ** 2), range(7), -w / 2, w / 2, lambda d: m)
+        rows += c; worst = max(worst, bad)
+table('erfc', rows)
+print(f'erfc: 2^{bits(worst):.1f}', file=sys.stderr)
+# --- log gamma(x) - ((x - 1/2) log x - x + log(2 pi) / 2), times x, in 1/x^2: from 7 on
+poly('stirling', lambda z: nz(z, mpf(1) / 12, lambda z: (loggamma(1 / sqrt(z)) - ((1 / sqrt(z) - mpf(1) / 2) * log(1 / sqrt(z)) - 1 / sqrt(z) + log(2 * pi) / 2)) / sqrt(z)), range(4), 0, mpf(1) / 49)
+# --- gamma(2 + d) for d from 0 to 1, around the middle of each eighth
+rows, worst = [], 0
+for i in range(8):
+    m = 2 + mpf(2 * i + 1) / 16
+    c, bad = remez(lambda d: gamma(m + d), range(6), mpf(-1) / 16, mpf(1) / 16)
+    rows += c; worst = max(worst, bad)
+table('gamma', rows)
+print(f'gamma: 2^{bits(worst):.1f}', file=sys.stderr)
 print('; Written by build/floatdata.py: polynomials and tables for functions of a float. Don\'t edit.\ntarget datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"\ntarget triple = "x86_64-unknown-linux-gnu"')
 for n, v in tables.items():
     print(f'@blf_{n} = internal constant [{len(v)} x i64] [' + ', '.join(f'i64 {x}' for x in v) + '], align 64')
