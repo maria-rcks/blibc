@@ -46,16 +46,22 @@ priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use aga
     if try_only { EBUSY } else { mutex_wait(m, kind & K_SHARED, id, when) }
 }
 @inline(never) @overflow(wrap) fn mutex_wait(m: u64, shared: u32, id: i32, when: u64) -> i32 needs { Raw } {
-    // the owner is often done within a microsecond, and sleeping costs more than that
-    for i in 0..40 {
+    // the owner is often done within a microsecond, and sleeping costs more than that. Each look takes the
+    // word away from the owner, so there are few, and further and further apart
+    let gap: u32 = 4
+    while gap <= 64 {
+        for _ in 0..gap { Raw.pause() }
         let v = Raw.ald32(m)
         if v == 0 && Raw.cas32(m, 0, 1) == 0 { return 0 }
         if v == 2 { break }
-        for _ in 0..1 + (i & 7) { Raw.pause() }
+        gap = gap * 2
     }
     if bad_time(when) { return EINVAL }
-    while Raw.xchg32(m, 2) != 0 {
+    // somebody waits already: go to sleep without taking the word from the owner first
+    let taken = Raw.ald32(m) == 2 || Raw.xchg32(m, 2) != 0
+    while taken {
         if wait_on(m, 2, shared, id, when) == -110 { return ETIMEDOUT }
+        taken = Raw.xchg32(m, 2) != 0
     }
     0
 }

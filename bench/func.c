@@ -49,7 +49,12 @@ static void patterns(void) {
   static char big[20001]; for (int i = 0; i + 80 < 20000; i += strlen(txt[set - 1])) strcpy(big + i, txt[set - 1]);
   for (int k = 0; k < 4; k++) { regex_t r; regmatch_t m[3]; if (regcomp(&r, pat[set - 1][k], REG_EXTENDED)) continue; snprintf(nm, 40, "regexec/short/%d", k); ROW(nm, sink = regexec(&r, txt[set - 1], 3, m, 0)); snprintf(nm, 40, "regexec/20K/%d", k); ROW(nm, sink = regexec(&r, big, 0, 0, 0)); regfree(&r); } regex_t r; ROW("regcomp", regcomp(&r, pat[set - 1][2], REG_EXTENDED); regfree(&r));
 }
-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t c1 = PTHREAD_COND_INITIALIZER, c2 = PTHREAD_COND_INITIALIZER; static int turn, stop; static long shared_; static sem_t sa, sb;
+/* what threads fight over has cache lines of its own: otherwise the linker's order decides the race */
+#define LINE _Alignas(128)
+static LINE struct { pthread_mutex_t m; long n; } hot = {PTHREAD_MUTEX_INITIALIZER}; static LINE pthread_cond_t c1 = PTHREAD_COND_INITIALIZER; static LINE pthread_cond_t c2 = PTHREAD_COND_INITIALIZER; static LINE int turn; static LINE int stop;
+#define mu hot.m
+#define shared_ hot.n
+ static sem_t sa, sb;
 static void *nothing(void *a) { return a; } static void *contend(void *a) { while (!__atomic_load_n(&stop, 0)) { pthread_mutex_lock(&mu); shared_++; pthread_mutex_unlock(&mu); } return 0; }
 static void *pong(void *a) { pthread_mutex_lock(&mu); while (!stop) { while (turn != 1 && !stop) pthread_cond_wait(&c1, &mu); turn = 0; pthread_cond_signal(&c2); } pthread_mutex_unlock(&mu); return 0; } static void *spong(void *a) { for (;;) { sem_wait(&sa); if (stop) return 0; sem_post(&sb); } }
 static void threads(void) {
