@@ -120,7 +120,11 @@ pub const T_STACKS: u64 = 0x690
 pub const T_SIZE: u64 = 0x38c0
 
 /// Whether the processor is known to have AVX-512 in a form that is fast for bytes.
-@inline(always) pub fn v4() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V4) != 0 }
+@inline(always) pub fn v4() -> bool needs { Raw } {
+    let yes = (Raw.ld64(Raw.g()) & CPU_V4) != 0
+    if !yes { Raw.rarely() }
+    yes
+}
 /// Whether nobody has asked the processor yet, and the answer is that it has AVX2 and its companions.
 @inline(always) pub fn v3_after_all() -> bool needs { Raw } { Raw.ld64(Raw.g()) == 0 && cpu_ask() }
 /// Whether the processor is known to have AVX2 and its companions.

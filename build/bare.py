@@ -121,7 +121,7 @@ for f in sorted(os.listdir(src)):
         if len(calls) != 1:
             sys.exit(f'bare.py: the wrapper of {name} has a shape this script does not know')
         inner, target, args = calls[0].groups()
-        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {{')
+        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {"align 64 " if name in HOT else ""}{{')
         new.append(f'  %r = call fastcc {inner} @{target}({args})' + (' alwaysinline' if name in HOT else ''))
         new.append('  ret void' if ret == 'void' else f'  ret {ret} %r')
         new.append('}')
