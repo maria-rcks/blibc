@@ -16,7 +16,9 @@ Today it is above all a static library for x86-64, for programs compiled with gl
   <img src="docs/numbers-light.svg" alt="Start a small program: blibc 174 µs, musl 183 µs, glibc 341 µs. Read a 17 digit number: blibc 22 ns, LLVM 49 ns, glibc 75 ns, musl 204 ns. Search with a regex: blibc 34 µs, glibc 65 µs, musl 311 µs. SQLite, 60,000 rows: glibc 131 ms, blibc 131 ms, musl 187 ms. Heap, 16 busy threads: mimalloc 292 ms, blibc 340 ms, tcmalloc 383 ms, glibc 573 ms, jemalloc 596 ms, musl 5.5 s. Lua, 400,000 tables: glibc 201 ms, blibc 202 ms, musl 225 ms." width="760">
 </picture>
 
-Fastest in 301 of 1,197 tests, tied in 416, behind in 480. Behind mostly in handling text on processors without AVX-512, which is next.
+Fastest in 298 of 1,194 tests, tied in 416, behind in 480. Behind mostly in handling text on processors without AVX-512, which is next.
+
+In the mathematics of `float` and `double` alone it is fastest in 14 of 154, tied in 76 and behind in 64. Those of `long double` are mostly slower than glibc's, and more exact.
 
 [All tests](docs/table.md), and [the mathematics](docs/table-maths.md)
 
