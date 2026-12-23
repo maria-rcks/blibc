@@ -17,8 +17,8 @@ A static C library for Linux x86-64: 1,335 functions and 624 more names for them
 | Names on the network | `/etc/hosts` and DNS, without plugins |
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
-| Mathematics | everything of `<math.h>` and `<fenv.h>` for `double` and `float`, the functions of C23 too. For `long double` only what is exact: rounding, exponents, remainders, neighbours, `fmal`, `sqrtl`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
-| **Missing** | the shared library and the loader, `long double`, complex and `_Float128` mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, but for the Bessel functions of `long double`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
+| **Missing** | the shared library and the loader, complex and `_Float128` mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 

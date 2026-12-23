@@ -3,6 +3,9 @@ errno (asinh|atanh|log10p1f|asinpif|atanpif|exp2m1f|powf|powrf|pownf|compoundnf|
 errno (lgamma|lgammaf|lgamma_r|lgammaf_r|tgammaf?|rootnf?|y1f?|exp10f)	an overflow that rounds to the largest number, or an underflow to the smallest, in the directed modes: glibc's functions disagree with each other
 exact lgammaf?_r	the sign at -1.8e308, where gamma has no sign
 (value|errno|flags) (powf?|powrf?|pownf?|compoundnf?)	the largest number to the power 1, rounded up: one unit higher is infinity
-(value|errno|flags) (atan2|atan2f|atan2pi|atan2pif)	the smallest numbers rounded toward 0 or outward: glibc is one unit off, checked with MPFR
+(value|errno|flags) (atan2|atan2f|atan2pi|atan2pif|atan2pil)	the smallest numbers rounded toward 0 or outward: glibc is one unit off, checked with MPFR
 value (j0|j1|y0|y1)f?	near a zero: every library is off by many units there. Ours are msun's, as musl's are, and for float rounded from double
 errno significand[fl]?	inf, 0 and NaN have no error number that means anything
+(value|errno|flags) (powl|powrl|pownl)	(-infinity) to the power -2^63: glibc says infinity, it is 0
+value (compoundnl|tanhl|asinhl|tgammal|pownl|coshl|powl|powrl|lgammal|lgammal_r|sinhl|asinpil|erfcl|exp10m1l)	glibc is up to 4 units off here; ours were checked with MPFR
+(errno|flags) (sinhl|coshl|expm1l|exp2m1l|exp10m1l|cosl|compoundnl|pownl|rootnl|tgammal|expl|exp10l|exp2l|acosl|log2l|log10l|lgammal|lgammal_r)	results at the edge of the range, in the directed modes, and flags beside `invalid`

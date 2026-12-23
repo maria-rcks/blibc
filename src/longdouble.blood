@@ -37,8 +37,8 @@ priv const WHOLE: u64 = 0x8000000000000000
 
 // --- what C calls when something can't be answered
 
-@inline(never) fn wide_too_big(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let h = Wide { m: WHOLE, e: if neg { 0xfffe } else { 0x7ffe } }; h.mul(wide_pow2(16383)) }
-@inline(never) fn wide_too_small(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let t = Wide { m: WHOLE, e: if neg { 0x8001 } else { 1 } }; t.mul(wide_pow2(-16382)) }
+@inline(never) fn wide_too_big(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let h = Wide { m: WHOLE, e: if neg { 0xfffe } else { 0x7ffe } }; h.mul(wide(Raw.hide(2.0))) }
+@inline(never) fn wide_too_small(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); let t = Wide { m: WHOLE, e: if neg { 0x8001 } else { 1 } }; t.mul(wide(Raw.hide(real(0x0010000000000000)))) }
 @inline(never) fn wide_pole(neg: bool) -> Wide needs { Raw } { set_errno(ERANGE); (if neg { wide_one().neg() } else { wide_one() }).div(wide_nil()) }
 /// 0/0 for a number, and a number that isn't one quietly back.
 @inline(never) fn wide_no_answer(x: Wide) -> Wide needs { Raw } { if x.is_nan() { return x.add(x) }; set_errno(33); let d = wide_nil(); d.div(d) }
