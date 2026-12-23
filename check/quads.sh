@@ -6,6 +6,7 @@
 # Fails when a special value differs that check/quads.py doesn't let through, or when any of our answers is rounded wrongly.
 # Needs libmpc-dev.
 set -uo pipefail; cd "$(dirname "$0")/.."; export N=${1:-200} S=${2:-1} t=$PWD/out/check/quads; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"
+echo "#include <mpc.h>" | gcc -E - >/dev/null 2>&1 || { echo "$0: needs MPC and MPFR: install libmpc-dev"; exit 1; }
 gcc -w -O1 -fno-builtin -c check/quads.c -o "$t/o.o" && gcc "$t/o.o" -lm -o "$t/glibc" & gcc -w -O2 -DJUDGE check/quads.c -lmpc -lmpfr -lgmp -lquadmath -lm -o "$t/judge" & wait
 ld.lld -static -o "$t/blibc" out/lib/crt1.o "$t/o.o" out/lib/libc.a "$(gcc -print-libgcc-file-name)" && [ -x "$t/glibc" ] && [ -x "$t/judge" ] || { echo "a link failed"; exit 1; }
 "$t/glibc" special >"$t/s.g" & "$t/blibc" special >"$t/s.b" & wait; python3 check/quads.py "$t/s.g" "$t/s.b" >"$t/special"

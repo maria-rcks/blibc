@@ -32,7 +32,7 @@ static void dump(const struct argp *p, int d) { for (const struct argp_option *o
 int main(int c, char **v) {
   s = atoi(v[1]) * 7919 + 17; int n = atoi(v[2]); stderr = stdout; program_invocation_name = program_invocation_short_name = "prog"; static const char *F[] = {"", "dup-args", "short-opt-col=5,long-opt-col=9", "no-dup-args-note", "opt-doc-col=33 rmargin=90", "usage-indent=3,header-col=0", "wrong=5", "rmargin", "doc-opt-col=7,dup-args=0", "!"};
   // glibc keeps a layout for the next call, so there is one for each run
-  setenv("ARGP_HELP_FMT", F[atoi(v[1]) % 11], 1);
+  setenv("ARGP_HELP_FMT", F[atoi(v[1]) % (sizeof F / sizeof *F)], 1);
   for (int k = 0; k < 6; k++) argp_help(&ap, stdout, (unsigned[]){ARGP_HELP_STD_HELP, ARGP_HELP_USAGE, ARGP_HELP_LONG, ARGP_HELP_SHORT_USAGE | ARGP_HELP_POST_DOC, ARGP_HELP_PRE_DOC, ARGP_HELP_SEE}[k] & 0xff, "prog");
   for (int i = 0; i < n; i++) { struct argp *p = make(0); argp_program_version = pick(2) ? "v1" : 0; argp_program_bug_address = pick(2) ? "<someone>" : 0; printf("\n== %d %s\n", i, getenv("ARGP_HELP_FMT")); dump(p, 0); puts("");
     char *text; size_t size; FILE *mem = open_memstream(&text, &size); argp_help(p, mem, (unsigned[]){ARGP_HELP_STD_HELP, ARGP_HELP_USAGE, ARGP_HELP_LONG, ARGP_HELP_SHORT_USAGE | ARGP_HELP_POST_DOC, ARGP_HELP_USAGE | ARGP_HELP_STD_HELP, ARGP_HELP_SEE}[pick(6)] & 0xff, "prog"); fclose(mem); words(text); free(text);

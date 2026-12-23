@@ -1,10 +1,11 @@
 #!/bin/bash
 # check/same.sh NAME ROUNDS [SEEDS]: links one object of check/NAME.c with the system's libc (dynamic,
 # as programs use it) and with ours, runs both with the same seeds, and compares output, errors and exit codes.
+# SEEDS is 16 or the number of processors, so that a small machine tests no less than others.
 # PLAIN=1 takes the forms for processors without AVX2. It fails when a line differs that check/known/NAME
 # doesn't hold: there, each line is one of ours that may differ from glibc's, after a remark that says why.
 set -euo pipefail; cd "$(dirname "$0")/.."
-n=$1 r=$2 k=${3:-$(nproc)} b=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1) t=out/check/$1; rm -rf "$t"; mkdir -p "$t"/{a,b}
+n=$1 r=$2 k=${3:-$(($(nproc) > 16 ? $(nproc) : 16))} b=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1) t=out/check/$1; rm -rf "$t"; mkdir -p "$t"/{a,b}
 "$b/clang" -O1 -w -fno-builtin -c "check/$n.c" -o "$t/$n.o"
 "$b/clang" "$t/$n.o" -lm -lresolv -o "$t/glibc"
 extra=(); [ -n "${PLAIN:-}" ] && { "$b/clang" -O1 -w -c check/plain.c -o "$t/plain.o"; extra=("$t/plain.o"); }
