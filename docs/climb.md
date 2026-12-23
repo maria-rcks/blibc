@@ -81,5 +81,7 @@ Commit 8005985: 184 rows won, 253 level, 448 lost. Since then a difference under
 
 ## The table after step 21
 
-Commit 12c2acf, two passes taken together: 275 rows won, 336 level, 356 lost. Before, at commit 8005985 and with 82 rows fewer: 184 won, 253 level, 448 lost. 212 of the lost rows are text functions with AVX-512 or AVX2 hidden, 68 are text functions with everything, and 42 are memory, size or page faults. Of the 34 recorded sequences 16 are won and 3 lost: `memchr` and `strncmp` in bash, and `memmove` in sqlite3.
+Commit 12c2acf, two passes taken together: 229 rows won, 319 level, 419 lost. 275 of the lost rows are text functions with AVX-512 or AVX2 hidden, 68 are text functions with everything, and 42 are memory, size or page faults. Of the 34 recorded sequences 16 are won and 3 lost: `memchr` and `strncmp` in bash, and `memmove` in sqlite3.
 A row of one program differed by up to 43% between two passes on this shared host, so the two are pooled: sqlite and Lua's tables each had another winner in each pass, and are level.
+
+**A correction.** From step 4 on, the 241 rows `strings, avx2` were unfair: the benchmark hid AVX-512 from glibc by a setting, but started blibc as it was, with AVX-512. This table first said 68 won, 103 level and 70 lost there, and 275, 336 and 356 in all. With AVX-512 hidden from both it is 22, 86 and 133. The counts of the tables before, 184 won, 253 level and 448 lost at commit 8005985, have the same fault and can't be compared with this one. blibc now has a program of its own for these rows, as it had for those without AVX2.

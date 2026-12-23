@@ -102,7 +102,7 @@ if mode == '--readme':
     tests = [(title, unit, {names[l]: v / div for l, v in rows[k].items() if l in names}) for title, unit, k, div in pick]
     root = pathlib.Path(__file__).parent.parent
     # the mathematics have a table of their own, with x in the last column but one
-    both = [verdict(ratio(v)) for v in rows.values()] + [verdict(float(m[1])) for m in re.finditer(r'^\| `.*\| ([\d.]+) \| \w* \|$', (root / 'docs/table-maths.md').read_text(), re.M)]
+    both = [verdict(ratio(v)) for v in rows.values()] + [verdict(float(m[1])) for m in re.finditer(r'^\| `[^|]*(?: \|[^|]*){4,} \| ([\d.]+) \| (?:won|level|lost) \|$', (root / 'docs/table-maths.md').read_text(), re.M)]
     n = lambda w: f'{both.count(w):,}'
     line = f"Fastest in {n('won')} of {sum(x is not None for x in both):,} tests, tied in {n('level')}, behind in {n('lost')}."
     for theme, svg in races.races('blibc', tests).items(): (root / f'docs/numbers-{theme}.svg').write_text(svg)

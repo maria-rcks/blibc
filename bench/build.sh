@@ -24,7 +24,8 @@ echo 'int write(int, const void *, unsigned long); int main(void) { write(1, "he
 int main(int c, char **v) { char *volatile p = malloc(100); snprintf(p, 100, "%s, %d words, %.2f", "hello", c, c * 1.5); puts(p); free(p); return 0; }' >"$B/print.c"
 printf '.globl _start\n_start: mov $231, %%eax\nxor %%edi, %%edi\nsyscall\n' >"$B/none.s"; gcc -c "$B/none.s" -o "$B/none.o"; ld.lld -static -o "$B/bin/none" "$B/none.o"
 cc func "-O2 -fno-builtin -falign-functions=4096 -falign-loops=64" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc idle "-O2 -fno-builtin" bench/idle.c; cc replay "-O2 -fno-builtin -falign-functions=4096 -falign-loops=64" bench/replay.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
-gcc -O1 -w -DMODE=4 -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o" -Ttext=0x400000 -Tbss=0x800000
+# the same as a processor without AVX-512 sees it, and one without AVX2. For glibc, bench/run.sh hides them by a setting
+for m in avx2:2 plain:4; do n=${m%:*}; gcc -O1 -w -DMODE=${m#*:} -c check/plain.c -o "$B/$n.o"; link blibc "$B/bin/func-$n.blibc" "$B/o/func/func.c.o" "$B/$n.o" -Ttext=0x400000 -Tbss=0x800000; done
 PIN='-Ttext=0x400000 -Tbss=0x800000'; each func $LIBS llvm; each replay $LIBS llvm; PIN=; each alloc $HEAPS; each idle $HEAPS; each hello $LIBS; each print $LIBS llvm
 for p in hello print; do gcc -o "$B/bin/$p.glibc-dynamic" "$B/o/$p/$p.c.o" -L"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-rpath,"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-dynamic-linker,"$O/deb/libc6/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"; ld.lld --dynamic-linker "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" -o "$B/bin/$p.musl-dynamic" "$M/crt1.o" "$M/crti.o" "$B/om/$p/$p.c.o" "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" "$M/crtn.o"; done
 # the allocator programs of mimalloc-bench that are C

@@ -14,7 +14,7 @@ llvm='^(memcpy|memmove|memset|memcmp|memchr|strlen|strchr|strcmp|strcpy|strstr|s
 for ((r = 0; r < N; r++)); do
   if has strings; then
     for l in blibc glibc musl llvm; do taskset -c $cpu "$b/func.$l" "$S" "" m | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add strings best $l; done
-    GLIBC_TUNABLES=glibc.cpu.hwcaps=$off5 taskset -c $cpu "$b/func.glibc" "$S" "" m | add strings avx2 glibc; taskset -c $cpu "$b/func.blibc" "$S" "" m | add strings avx2 blibc
+    GLIBC_TUNABLES=glibc.cpu.hwcaps=$off5 taskset -c $cpu "$b/func.glibc" "$S" "" m | add strings avx2 glibc; taskset -c $cpu "$b/func-avx2.blibc" "$S" "" m | add strings avx2 blibc
     GLIBC_TUNABLES=glibc.cpu.hwcaps=$off2 taskset -c $cpu "$b/func.glibc" "$S" "" m | add strings plain glibc; taskset -c $cpu "$b/func-plain.blibc" "$S" "" m | add strings plain blibc
   fi
   if has recorded && [ -d "$B/calls/tr" ]; then for l in blibc glibc musl llvm; do taskset -c $cpu "$b/replay.$l" "$B"/calls/tr/* | sed 's/\./\//' | { [ $l = llvm ] && grep -v strncmp || cat; } | add recorded best $l; done; fi
