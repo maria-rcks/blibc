@@ -1,0 +1,267 @@
+/// `scanf`: one engine that reads from a stream; text in memory is a stream too.
+namespace libc;
+
+struct In { f: u64, n: u64 }
+@inline(always) @overflow(wrap) fn next(mut i: In) -> i32 needs { Raw } { let c = get(i.f); if c >= 0 { i.n += 1 }; c }
+@inline(always) @overflow(wrap) fn back(mut i: In, c: i32) needs { Raw } { if c >= 0 { let _ = unget(c, i.f); i.n -= 1 } }
+
+/// Collects the characters of a number: whole numbers in `base`, or floating point when `base` is 1.
+/// Answers how many there are, 0 when they make no number.
+@overflow(wrap) fn collect_number(mut i: In, b: u64, room: u64, width: u64, base0: u64) -> u64 needs { Raw } {
+    let k: u64 = 0
+    let left = width
+    let base = base0
+    let c = next(mut i)
+    let ok = false
+    if left > 0 && (c == 0x2d || c == 0x2b) { Raw.st8(b, c.to_u8()); k = 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+    if base == 1 {
+        let hex = false
+        let dot = false
+        let exp = false
+        let l = c | 32
+        if c > 0 && (l == 0x69 || l == 0x6e) {
+            // inf, infinity, nan, nan(...)
+            let word = if l == 0x69 { Raw.at("infinity\0") } else { Raw.at("nan\0") }
+            let at: u64 = 0
+            while c >= 0 && left > 0 && Raw.ld8(word + at) != 0 && (c | 32) == Raw.ld8(word + at).to_i32() { if k < room { Raw.st8(b + k, c.to_u8()); k += 1 }; at += 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+            if left > 0 { back(mut i, c) }
+            Raw.st8(b + k, 0)
+            return if at == 3 || at == 8 { k } else { 0 }
+        }
+        while c >= 0 && left > 0 {
+            let d = c.to_u8()
+            let e = d | 32
+            let digit = is_digit(d) || (hex && !exp && e >= 0x61 && e <= 0x66)
+            if digit { ok = true }
+            else if d == 0x2e && !dot && !exp { dot = true }
+            else if e == 0x78 && !hex && !dot && ok && k > 0 && Raw.ld8(b + k - 1) == 0x30 && (k == 1 || (k == 2 && !is_digit(Raw.ld8(b)))) { hex = true; ok = false }
+            else if !exp && ok && e == (if hex { 0x70 } else { 0x65 }) { exp = true; ok = false }
+            else if (d == 0x2d || d == 0x2b) && exp && (Raw.ld8(b + k - 1) | 32) == (if hex { 0x70 } else { 0x65 }) {}
+            else { break }
+            if k < room { Raw.st8(b + k, d); k += 1 }
+            left -= 1
+            c = if left > 0 { next(mut i) } else { -1 }
+        }
+        // like glibc, an exponent without digits counts for nothing, and doesn't spoil the number
+        if exp { ok = true }
+    } else {
+        if left > 0 && c == 0x30 {
+            Raw.st8(b + k, 0x30); k += 1; left -= 1; ok = true
+            c = if left > 0 { next(mut i) } else { -1 }
+            let l = c | 32
+            if left > 0 && c > 0 && ((l == 0x78 && (base == 0 || base == 16)) || (l == 0x62 && (base == 2 || base == 20))) {
+                // like glibc, 0x and 0b alone leave the 0
+                Raw.st8(b + k, c.to_u8()); k += 1; left -= 1
+                base = if l == 0x78 { 16 } else { 2 }
+                c = if left > 0 { next(mut i) } else { -1 }
+            } else if base == 0 || base == 20 { base = 8 }
+        }
+        if base == 0 || base == 20 { base = 10 }
+        while c >= 0 && left > 0 && digit_value(c.to_u8()) < base { if k < room { Raw.st8(b + k, c.to_u8()); k += 1 }; ok = true; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+    }
+    if left > 0 { back(mut i, c) }
+    Raw.st8(b + k, 0)
+    if ok { k } else { 0 }
+}
+
+@overflow(wrap) fn scan(f: u64, fmt: u64, va: u64, new: bool) -> i32 needs { Raw } {
+    let i = In { f: f, n: 0 }
+    let done: i32 = 0
+    let p = fmt
+    let room: u64 = 1500
+    let buf: [u8; 1504] = [0u8; 1504]
+    let b = Raw.addr(mut buf)
+    loop {
+        let x = Raw.ld8(p)
+        if x == 0 { return done }
+        if is_space(x) {
+            while is_space(Raw.ld8(p)) { p += 1 }
+            loop { let c = next(mut i); if c < 0 { break }; if !is_space(c.to_u8()) { back(mut i, c); break } }
+            continue
+        }
+        if x != 0x25 || Raw.ld8(p + 1) == 0x25 {
+            if x == 0x25 {
+                p += 1
+                let c = next(mut i)
+                while c >= 0 && is_space(c.to_u8()) { c = next(mut i) }
+                if c < 0 { return if done == 0 { -1 } else { done } }
+                back(mut i, c)
+            }
+            let c = next(mut i)
+            if c < 0 { return if done == 0 { -1 } else { done } }
+            if c != Raw.ld8(p).to_i32() { back(mut i, c); return done }
+            p += 1
+            continue
+        }
+        p += 1
+        let skip = false
+        let alloc = false
+        let pos: u64 = 0
+        if is_digit(Raw.ld8(p)) {
+            let q = p
+            let n = number(mut q)
+            if Raw.ld8(q) == 0x24 { pos = n.to_u64(); p = q + 1 }
+        }
+        loop { let c = Raw.ld8(p); if c == 0x2a { skip = true } else if c == 0x27 || c == 0x49 { } else { break }; p += 1 }
+        let width = if is_digit(Raw.ld8(p)) { number(mut p).to_u64() } else { 0 }
+        // lengths as in `Spec`; m asks for memory
+        let size: u32 = 0
+        loop {
+            let c = Raw.ld8(p)
+            if c == 0x68 { size = if size == 2 { 1 } else { 2 } }
+            else if c == 0x6c { size = if size == 3 { 4 } else { 3 } }
+            else if c == 0x71 || c == 0x6a || c == 0x7a || c == 0x74 { size = 4 }
+            else if c == 0x4c { size = 5 }
+            else if c == 0x6d || (c == 0x61 && !new && (Raw.ld8(p + 1) == 0x73 || Raw.ld8(p + 1) == 0x53 || Raw.ld8(p + 1) == 0x5b)) { alloc = true }
+            else { break }
+            p += 1
+        }
+        let c = Raw.ld8(p)
+        if c == 0 { return done }
+        p += 1
+        if c == 0x43 { c = 0x63; size = 3 } else if c == 0x53 { c = 0x73; size = 3 }
+        if c == 0x6e {
+            if !skip { store(scan_arg(va, pos), i.n, size) }
+            continue
+        }
+        if c != 0x63 && c != 0x5b {
+            let s = next(mut i)
+            while s >= 0 && is_space(s.to_u8()) { s = next(mut i) }
+            if s < 0 { return if done == 0 { -1 } else { done } }
+            back(mut i, s)
+        }
+        if c == 0x63 || c == 0x73 || c == 0x5b {
+            // which bytes belong to it
+            let set: [u8; 256] = [0u8; 256]
+            let sp = Raw.addr(mut set)
+            if c == 0x5b {
+                let not = Raw.ld8(p) == 0x5e
+                if not { p += 1 }
+                let v: u8 = if not { 0 } else { 1 }
+                let _ = fill(sp, 1 - v, 256)
+                let first = true
+                loop {
+                    let d = Raw.ld8(p)
+                    if d == 0 { return done }
+                    if d == 0x5d && !first { p += 1; break }
+                    if Raw.ld8(p + 1) == 0x2d && Raw.ld8(p + 2) != 0x5d && Raw.ld8(p + 2) != 0 && Raw.ld8(p + 2) >= d {
+                        let e = Raw.ld8(p + 2).to_u64()
+                        for k in d.to_u64()..=e { Raw.st8(sp + k, v) }
+                        p += 3
+                    } else { Raw.st8(sp + d.to_u64(), v); p += 1 }
+                    first = false
+                }
+            }
+            let most = if width != 0 { width } else if c == 0x63 { 1 } else { std.u64.MAX }
+            let unit: u64 = if size == 3 { 4 } else { 1 }
+            let out: u64 = 0
+            let slot: u64 = 0
+            let cap: u64 = 64
+            if !skip {
+                slot = scan_arg(va, pos)
+                if alloc { out = Raw.pub_malloc(cap * unit); if out == 0 { return -1 } } else { out = slot }
+            }
+            let k: u64 = 0
+            let w: u64 = 0
+            let ch: i32 = 0
+            while k < most {
+                ch = next(mut i)
+                if ch < 0 { break }
+                if (c == 0x73 && is_space(ch.to_u8())) || (c == 0x5b && Raw.ld8(sp + ch.to_u64()) == 0) { back(mut i, ch); break }
+                if !skip {
+                    if alloc && w + 2 > cap {
+                        cap = cap * 2
+                        let q = Raw.pub_realloc(out, cap * unit)
+                        if q == 0 { Raw.pub_free(out); return -1 }
+                        out = q
+                    }
+                    if unit == 1 { Raw.st8(out + w, ch.to_u8()); w += 1 } else {
+                        // wide text: put the bytes of one character together
+                        let v = ch.to_u32()
+                        if v < 0x80 || v >= 0xc0 {
+                            let more: u32 = if v < 0xe0 { 1 } else if v < 0xf0 { 2 } else { 3 }
+                            if v >= 0xc0 && utf8() {
+                                v = v & (0x3f >> more)
+                                for _ in 0..more { let t = next(mut i); if t < 0 { break }; k += 0; v = (v << 6) | (t.to_u32() & 63) }
+                            }
+                        }
+                        Raw.st32(out + w * 4, v)
+                        w += 1
+                    }
+                }
+                k += 1
+            }
+            if k == 0 {
+                if alloc && !skip { Raw.pub_free(out) }
+                return if ch < 0 && done == 0 { -1 } else { done }
+            }
+            if !skip {
+                if c != 0x63 { if unit == 1 { Raw.st8(out + w, 0) } else { Raw.st32(out + w * 4, 0) } }
+                if alloc { Raw.st64(slot, out) }
+                done += 1
+            }
+            continue
+        }
+        let base: u64 = match c { 0x64 | 0x75 => 10, 0x69 => if new { 20 } else { 0 }, 0x78 | 0x58 | 0x70 => 16, 0x6f => 8, 0x62 => 2, 0x65 | 0x45 | 0x66 | 0x46 | 0x67 | 0x47 | 0x61 | 0x41 => 1, _ => 99 }
+        if base == 99 { return done }
+        if c == 0x70 {
+            // what printf writes for a null pointer
+            let s = next(mut i)
+            if s == 0x28 {
+                let word = Raw.at("nil)\0")
+                let j: u64 = 0
+                while j < 4 { if next(mut i) != Raw.ld8(word + j).to_i32() { return done }; j += 1 }
+                if !skip { Raw.st64(scan_arg(va, pos), 0); done += 1 }
+                continue
+            }
+            back(mut i, s)
+        }
+        let k = collect_number(mut i, b, room, if width == 0 { std.u64.MAX } else { width }, base)
+        if k == 0 { return if get_ended(i.f) && done == 0 && Raw.ld8(b) == 0 { -1 } else { done } }
+        if skip { continue }
+        let to = scan_arg(va, pos)
+        let e = errno()
+        if base == 1 {
+            if size == 5 { c_strtold_to(b, 0, to) }
+            else if size == 3 { Raw.st64(to, c_strtod(b, 0).to_bits()) }
+            else { Raw.st32(to, c_strtof(b, 0).to_bits()) }
+        } else {
+            let v: u64 = if c == 0x64 || c == 0x69 { to_signed(b, 0, if base == 20 { 0 } else { base.to_i32() }, new).to_u64() } else { to_unsigned(b, 0, base.to_i32(), new) }
+            store(to, v, if c == 0x70 { 4 } else { size })
+        }
+        set_errno(e)
+        done += 1
+    }
+}
+@overflow(wrap) fn get_ended(f: u64) -> bool needs { Raw } { (Raw.ld32(f + F_FLAGS) & 0x10) != 0 }
+/// The next pointer, or number `pos`: pointers all travel in the same registers, so counting is enough.
+@overflow(wrap) fn scan_arg(va: u64, pos: u64) -> u64 needs { Raw } {
+    if pos == 0 { return va_word(va) }
+    let c: [u8; 24] = [0u8; 24]
+    let p = Raw.addr(mut c)
+    let _ = copy(p, va, 24)
+    let v: u64 = 0
+    for _ in 0..pos { v = va_word(p) }
+    v
+}
+@overflow(wrap) fn store(to: u64, v: u64, size: u32) needs { Raw } { if size == 1 { Raw.st8(to, v.to_u8()) } else if size == 2 { Raw.st16(to, v.to_u16()) } else if size == 0 { Raw.st32(to, v.to_u32()) } else { Raw.st64(to, v) } }
+
+@overflow(wrap) fn scan_text(s: u64, fmt: u64, va: u64, new: bool) -> i32 needs { Raw } {
+    let t: [u8; 256] = [0u8; 256]
+    let f = Raw.addr(mut t)
+    Raw.st32(f + F_MODE, FM_READ | FM_MEM | FM_SET | FM_READING)
+    Raw.st64(f + F_BUF, s)
+    Raw.st64(f + F_RBASE, s)
+    Raw.st64(f + F_RPTR, s)
+    let e = s + length(s)
+    Raw.st64(f + F_REND, e)
+    Raw.st64(f + F_BUF_END, e)
+    scan(f, fmt, va, new)
+}
+@overflow(wrap) fn scan_file(f: u64, fmt: u64, va: u64, new: bool) -> i32 needs { Raw } { hold(f); let r = scan(f, fmt, va, new); release(f); r }
+@export("blc_vsscanf") pub fn c_vsscanf(s: u64, fmt: u64, va: u64) -> i32 needs { Raw } { scan_text(s, fmt, va, false) }
+@export("blc_vfscanf") pub fn c_vfscanf(f: u64, fmt: u64, va: u64) -> i32 needs { Raw } { scan_file(f, fmt, va, false) }
+@export("blc_vscanf") pub fn c_vscanf(fmt: u64, va: u64) -> i32 needs { Raw } { scan_file(Raw.ld64(Raw.v_stdin()), fmt, va, false) }
+@export("blc___isoc23_vsscanf") pub fn c_isoc23_vsscanf(s: u64, fmt: u64, va: u64) -> i32 needs { Raw } { scan_text(s, fmt, va, true) }
+@export("blc___isoc23_vfscanf") pub fn c_isoc23_vfscanf(f: u64, fmt: u64, va: u64) -> i32 needs { Raw } { scan_file(f, fmt, va, true) }
+@export("blc___isoc23_vscanf") pub fn c_isoc23_vscanf(fmt: u64, va: u64) -> i32 needs { Raw } { scan_file(Raw.ld64(Raw.v_stdin()), fmt, va, true) }

@@ -14,6 +14,7 @@ pub const F_BUF_END: u64 = 64
 pub const F_PREV: u64 = 96
 pub const F_CHAIN: u64 = 104
 pub const F_FD: u64 = 112
+pub const F_WIDE: u64 = 192        // u32: 1 wide characters, -1 bytes, 0 not yet known
 pub const F_LOCK: u64 = 216        // u32, then the owner's thread block and how often it holds it
 pub const F_DEPTH: u64 = 220
 pub const F_OWNER: u64 = 224

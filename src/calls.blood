@@ -161,12 +161,10 @@ namespace libc;
 @export("blc_acct") pub fn c_acct(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(163, a0)) }
 @export("blc_swapon") pub fn c_swapon(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(167, a0, a1)) }
 @export("blc_swapoff") pub fn c_swapoff(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(168, a0)) }
-@export("blc_bl_reboot") pub fn c_reboot_(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(169, a0, a1, a2, a3)) }
 @export("blc_init_module") pub fn c_init_module(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(175, a0, a1, a2)) }
 @export("blc_delete_module") pub fn c_delete_module(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(176, a0, a1)) }
 @export("blc_pivot_root") pub fn c_pivot_root(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(155, a0, a1)) }
 @export("blc_sigaltstack") pub fn c_sigaltstack(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(131, a0, a1)) }
 @export("blc_capget") pub fn c_capget(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(125, a0, a1)) }
 @export("blc_capset") pub fn c_capset(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(126, a0, a1)) }
-@export("blc_bl_ptrace") pub fn c_ptrace_(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(101, a0, a1, a2, a3)) }
 @export("blc_adjtimex") pub fn c_adjtimex(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(159, a0)) }

@@ -1,0 +1,162 @@
+/// Terminals. C's struct termios has room for 32 control characters and two speeds; the kernel's has
+/// 19 and keeps the speed in the flags.
+namespace libc;
+
+@export("blc_tcgetattr") @overflow(wrap) pub fn c_tcgetattr(fd: u64, t: u64) -> i32 needs { Raw } {
+    let k: [u8; 40] = [0u8; 40]
+    let p = Raw.addr(mut k)
+    let r = ret32(Raw.sys3(16, fd, 0x5401, p))
+    if r != 0 { return r }
+    let _ = copy(t, p, 17)
+    let _ = copy(t + 17, p + 17, 19)
+    let _ = fill(t + 36, 0, 13)
+    let speed = Raw.ld32(p + 8) & 0x100f
+    Raw.st32(t + 52, speed)
+    Raw.st32(t + 56, speed)
+    0
+}
+@export("blc_tcsetattr") @overflow(wrap) pub fn c_tcsetattr(fd: u64, when: i32, t: u64) -> i32 needs { Raw } {
+    if when < 0 || when > 2 { set_errno(EINVAL); return -1 }
+    let k: [u8; 40] = [0u8; 40]
+    let p = Raw.addr(mut k)
+    let _ = copy(p, t, 36)
+    ret32(Raw.sys3(16, fd, 0x5402 + when.to_u64(), p))
+}
+@export("blc_cfgetospeed") @overflow(wrap) pub fn c_cfgetospeed(t: u64) -> u32 needs { Raw } { Raw.ld32(t + 8) & 0x100f }
+@export("blc_cfsetospeed") @overflow(wrap) pub fn c_cfsetospeed(t: u64, v: u32) -> i32 needs { Raw } {
+    if (v & 0xffffeff0) != 0 || v > 0x100f || (v > 15 && v < 0x1001) { set_errno(EINVAL); return -1 }
+    Raw.st32(t + 8, (Raw.ld32(t + 8) & 0xffffeff0) | v)
+    Raw.st32(t + 56, v)
+    0
+}
+@export("blc_cfsetispeed") @overflow(wrap) pub fn c_cfsetispeed(t: u64, v: u32) -> i32 needs { Raw } {
+    if v == 0 { return 0 }
+    if (v & 0xffffeff0) != 0 || v > 0x100f || (v > 15 && v < 0x1001) { set_errno(EINVAL); return -1 }
+    Raw.st32(t + 8, (Raw.ld32(t + 8) & 0xffffeff0) | v)
+    Raw.st32(t + 52, v)
+    0
+}
+@export("blc_cfsetspeed") @overflow(wrap) pub fn c_cfsetspeed(t: u64, v: u32) -> i32 needs { Raw } {
+    // a rate in bits a second is understood too
+    let code = v
+    match v { 50 => { code = 1 }, 75 => { code = 2 }, 110 => { code = 3 }, 134 => { code = 4 }, 150 => { code = 5 }, 200 => { code = 6 }, 300 => { code = 7 }, 600 => { code = 8 }, 1200 => { code = 9 }, 1800 => { code = 10 }, 2400 => { code = 11 }, 4800 => { code = 12 }, 9600 => { code = 13 }, 19200 => { code = 14 }, 38400 => { code = 15 }, 57600 => { code = 0x1001 }, 115200 => { code = 0x1002 }, 230400 => { code = 0x1003 }, 460800 => { code = 0x1004 }, 921600 => { code = 0x1007 }, _ => {}, }
+    let r = c_cfsetospeed(t, code)
+    if r != 0 { r } else { c_cfsetispeed(t, code) }
+}
+@export("blc_cfmakeraw") @overflow(wrap) pub fn c_cfmakeraw(t: u64) needs { Raw } {
+    Raw.st32(t, Raw.ld32(t) & 0xfffffa14)
+    Raw.st32(t + 4, Raw.ld32(t + 4) & 0xfffffffe)
+    Raw.st32(t + 12, Raw.ld32(t + 12) & 0xffff7fb4)
+    Raw.st32(t + 8, (Raw.ld32(t + 8) & 0xfffffecf) | 0x30)
+    Raw.st8(t + 17 + 6, 1)
+    Raw.st8(t + 17 + 5, 0)
+}
+@export("blc_tcsendbreak") pub fn c_tcsendbreak(fd: u64, n: i32) -> i32 needs { Raw } { if n <= 0 { ret32(Raw.sys3(16, fd, 0x5409, 0)) } else { ret32(Raw.sys3(16, fd, 0x5425, ((n + 99) / 100).to_u64())) } }
+@export("blc_tcdrain") pub fn c_tcdrain(fd: u64) -> i32 needs { Raw } { ret32(cancellable(16, fd, 0x5409, 1, 0, 0, 0)) }
+@export("blc_tcflush") pub fn c_tcflush(fd: u64, q: u64) -> i32 needs { Raw } { ret32(Raw.sys3(16, fd, 0x540b, q)) }
+@export("blc_tcflow") pub fn c_tcflow(fd: u64, a: u64) -> i32 needs { Raw } { ret32(Raw.sys3(16, fd, 0x540a, a)) }
+@overflow(wrap) fn ask_int(fd: u64, what: u64) -> i32 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    if ret(Raw.sys3(16, fd, what, p)) < 0 { -1 } else { Raw.ld32(p).to_i32() }
+}
+@export("blc_tcgetpgrp") pub fn c_tcgetpgrp(fd: u64) -> i32 needs { Raw } { ask_int(fd, 0x540f) }
+@export("blc_tcgetsid") pub fn c_tcgetsid(fd: u64) -> i32 needs { Raw } { ask_int(fd, 0x5429) }
+@export("blc_tcsetpgrp") pub fn c_tcsetpgrp(fd: u64, g: u32) -> i32 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    Raw.st32(p, g)
+    ret32(Raw.sys3(16, fd, 0x5410, p))
+}
+
+/// The name of a terminal, checked against the open file: a link in /proc can be stale.
+@export("blc_ttyname_r") @overflow(wrap) pub fn c_ttyname_r(fd: u32, out: u64, n: u64) -> i32 needs { Raw } {
+    let e0 = errno()
+    if c_isatty(fd.to_u64()) == 0 { let e = errno(); set_errno(e0); return e }
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    let _ = c_strcpy(p, Raw.at("/proc/self/fd/\0"))
+    let q = put_digits(p + 60, fd.to_u64(), 10, false)
+    if q == p + 60 { q -= 1; Raw.st8(q, 0x30) }
+    let _ = copy(p + 14, q, p + 60 - q)
+    Raw.st8(p + 14 + (p + 60 - q), 0)
+    let r = Raw.sys3(89, p, out, n)
+    if r < 0 { return (0 - r).to_i32() }
+    if r.to_u64() >= n { return ERANGE }
+    Raw.st8(out + r.to_u64(), 0)
+    let s: [u8; 288] = [0u8; 288]
+    let st = Raw.addr(mut s)
+    if Raw.sys2(4, out, st) != 0 || Raw.sys2(5, fd.to_u64(), st + 144) != 0 || Raw.ld64(st) != Raw.ld64(st + 144) || Raw.ld64(st + 8) != Raw.ld64(st + 152) { return 19 }
+    0
+}
+@export("blc_ttyname") @overflow(wrap) pub fn c_ttyname(fd: u32) -> u64 needs { Raw } {
+    let p = Raw.g() + G_NAMES
+    let e = c_ttyname_r(fd, p, 64)
+    if e != 0 { set_errno(e); 0 } else { p }
+}
+@export("blc_ctermid") @overflow(wrap) pub fn c_ctermid(p: u64) -> u64 needs { Raw } { if p == 0 { Raw.at("/dev/tty\0") } else { c_strcpy(p, Raw.at("/dev/tty\0")) } }
+
+@export("blc_posix_openpt") pub fn c_posix_openpt(flags: u64) -> i32 needs { Raw } { do_open(0xffffffffffffff9c, Raw.at("/dev/ptmx\0"), flags, 0) }
+@export("blc_getpt") pub fn c_getpt() -> i32 needs { Raw } { c_posix_openpt(2) }
+@export("blc_grantpt") pub fn c_grantpt(fd: u64) -> i32 needs { Raw } { if ask_int(fd, 0x80045430) == -1 { if errno() == ENOTTY { set_errno(EINVAL) }; -1 } else { 0 } }
+@export("blc_unlockpt") pub fn c_unlockpt(fd: u64) -> i32 needs { Raw } {
+    let b: [u8; 4] = [0u8; 4]
+    let r = ret32(Raw.sys3(16, fd, 0x40045431, Raw.addr(mut b)))
+    if r < 0 && errno() == ENOTTY { set_errno(EINVAL) }
+    r
+}
+@export("blc_ptsname_r") @overflow(wrap) pub fn c_ptsname_r(fd: u64, out: u64, n: u64) -> i32 needs { Raw } {
+    let k = ask_int(fd, 0x80045430)
+    if k < 0 { return errno() }
+    let b: [u8; 32] = [0u8; 32]
+    let p = Raw.addr(mut b)
+    let _ = c_strcpy(p, Raw.at("/dev/pts/\0"))
+    add_decimal(p + 9, k.to_u64())
+    if length(p) >= n { set_errno(ERANGE); return ERANGE }
+    let _ = c_strcpy(out, p)
+    0
+}
+@export("blc_ptsname") @overflow(wrap) pub fn c_ptsname(fd: u64) -> u64 needs { Raw } { let p = Raw.g() + G_NAMES; if c_ptsname_r(fd, p, 64) != 0 { 0 } else { p } }
+/// Writes a number and a final zero at `p`.
+@overflow(wrap) pub fn add_decimal(p: u64, v: u64) needs { Raw } {
+    let b: [u8; 24] = [0u8; 24]
+    let e = Raw.addr(mut b) + 24
+    let q = put_digits(e, v, 10, false)
+    if q == e { q -= 1; Raw.st8(q, 0x30) }
+    let _ = copy(p, q, e - q)
+    Raw.st8(p + (e - q), 0)
+}
+@export("blc_openpty") @overflow(wrap) pub fn c_openpty(m: u64, s: u64, name: u64, t: u64, w: u64) -> i32 needs { Raw } {
+    let a = c_posix_openpt(0x102)
+    if a < 0 { return -1 }
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    let c: i32 = if c_unlockpt(a.to_u64()) == 0 && c_ptsname_r(a.to_u64(), p, 64) == 0 { do_open(0xffffffffffffff9c, p, 0x102, 0) } else { -1 }
+    if c < 0 { let _ = Raw.sys1(3, a.to_u64()); return -1 }
+    if t != 0 { let _ = c_tcsetattr(c.to_u64(), 0, t) }
+    if w != 0 { let _ = Raw.sys3(16, c.to_u64(), 0x5414, w) }
+    if name != 0 { let _ = c_strcpy(name, p) }
+    Raw.st32(m, a.to_u32())
+    Raw.st32(s, c.to_u32())
+    0
+}
+@export("blc_login_tty") pub fn c_login_tty(fd: u64) -> i32 needs { Raw } {
+    let _ = Raw.sys0(112)
+    if ret(Raw.sys3(16, fd, 0x540e, 0)) < 0 { return -1 }
+    for i in 0..3 { let _ = Raw.sys2(33, fd, i) }
+    if fd > 2 { let _ = Raw.sys1(3, fd) }
+    0
+}
+@export("blc_forkpty") @overflow(wrap) pub fn c_forkpty(m: u64, name: u64, t: u64, w: u64) -> i32 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    if c_openpty(p, p + 4, name, t, w) < 0 { return -1 }
+    let a = Raw.ld32(p).to_u64()
+    let s = Raw.ld32(p + 4).to_u64()
+    let r = c_fork()
+    if r == 0 { let _ = Raw.sys1(3, a); if c_login_tty(s) != 0 { c__exit(1) }; return 0 }
+    let _ = Raw.sys1(3, s)
+    if r < 0 { let _ = Raw.sys1(3, a); return -1 }
+    Raw.st32(m, a.to_u32())
+    r
+}

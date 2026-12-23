@@ -1,0 +1,366 @@
+/// Shell patterns: `fnmatch` and `glob`.
+namespace libc;
+
+priv const M_PATH: i32 = 1
+priv const M_RAW: i32 = 2          // a backslash is only a backslash
+priv const M_DOT: i32 = 4
+priv const M_LEAD: i32 = 8
+priv const M_FOLD: i32 = 16
+priv const M_EXT: i32 = 32
+
+/// One character at `p` and how many bytes it takes. A byte that isn't UTF-8 stands for itself, out of
+/// the range of real characters.
+@overflow(wrap) pub fn char_at(p: u64) -> (u32, u64) needs { Raw } {
+    let c = Raw.ld8(p).to_u32()
+    if c < 0x80 || !utf8() { return (c, 1) }
+    let n: u64 = if c >= 0xc2 && c < 0xe0 { 2 } else if c >= 0xe0 && c < 0xf0 { 3 } else if c >= 0xf0 && c < 0xf5 { 4 } else { return (0x40000000 | c, 1) }
+    let v = c & (0xff >> (n.to_u32() + 1))
+    for i in 1..n {
+        let d = Raw.ld8(p + i).to_u32()
+        if (d & 0xc0) != 0x80 { return (0x40000000 | c, 1) }
+        v = (v << 6) | (d & 63)
+    }
+    if (n == 3 && v < 0x800) || (n == 4 && (v < 0x10000 || v > 0x10ffff)) || (v >= 0xd800 && v < 0xe000) { return (0x40000000 | c, 1) }
+    (v, n)
+}
+@inline(always) @overflow(wrap) fn same(a: u32, b: u32, fold: bool) -> bool needs { Raw } { a == b || (fold && fold_char(a) == fold_char(b)) }
+
+/// Whether `c` is in the set after a `[` at `p`. Answers where the set ends, or 0 if it isn't one.
+@overflow(wrap) fn in_set(p0: u64, c: u32, flags: i32) -> (u64, bool) needs { Raw } {
+    let p = p0
+    let not = Raw.ld8(p) == 0x21 || Raw.ld8(p) == 0x5e
+    if not { p += 1 }
+    let found = false
+    let first = true
+    let fold = (flags & M_FOLD) != 0
+    loop {
+        let x = Raw.ld8(p)
+        if x == 0 || (x == 0x2f && (flags & M_PATH) != 0) { return (0, false) }
+        if x == 0x5d && !first { return (p + 1, found != not) }
+        first = false
+        if x == 0x5b && (Raw.ld8(p + 1) == 0x3a || Raw.ld8(p + 1) == 0x3d || Raw.ld8(p + 1) == 0x2e) {
+            let kind = Raw.ld8(p + 1)
+            let q = p + 2
+            while Raw.ld8(q) != 0 && !(Raw.ld8(q) == kind && Raw.ld8(q + 1) == 0x5d) { q += 1 }
+            if Raw.ld8(q) != 0 {
+                if kind == 0x3a {
+                    if class_has(p + 2, q - p - 2, c) || (fold && (class_has(p + 2, q - p - 2, upper_char(c)) || class_has(p + 2, q - p - 2, lower_char(c)))) { found = true }
+                    p = q + 2
+                    continue
+                }
+                if kind == 0x3d { let (v, _) = char_at(p + 2); if same(v, c, fold) { found = true }; p = q + 2; continue }
+            }
+        }
+        let (lo, n) = set_char(p, flags)
+        p += n
+        let hi = lo
+        if Raw.ld8(p) == 0x2d && Raw.ld8(p + 1) != 0x5d && Raw.ld8(p + 1) != 0 { let (h, k) = set_char(p + 1, flags); hi = h; p += 1 + k }
+        if c >= lo && c <= hi { found = true }
+        else if fold { let u = upper_char(c); let l = lower_char(c); if (u >= lo && u <= hi) || (l >= lo && l <= hi) { found = true } }
+    }
+}
+@overflow(wrap) fn set_char(p: u64, flags: i32) -> (u32, u64) needs { Raw } {
+    if Raw.ld8(p) == 0x5b && Raw.ld8(p + 1) == 0x2e {
+        let (v, n) = char_at(p + 2)
+        if Raw.ld8(p + 2 + n) == 0x2e && Raw.ld8(p + 3 + n) == 0x5d { return (v, n + 4) }
+    }
+    if Raw.ld8(p) == 0x5c && (flags & M_RAW) == 0 && Raw.ld8(p + 1) != 0 { let (v, n) = char_at(p + 1); return (v, n + 1) }
+    char_at(p)
+}
+
+/// Whether the text from `s` to `end` fits the pattern from `p0` to `pe`. `start` says a dot here is a leading one.
+@overflow(wrap) fn pattern_fits(p0: u64, pe: u64, s0: u64, end: u64, flags: i32, start0: bool) -> bool needs { Raw } {
+    let p = p0
+    let s = s0
+    let start = start0
+    // where to go back to: the last star, and the text it has taken so far
+    let star: u64 = 0
+    let from: u64 = 0
+    let fold = (flags & M_FOLD) != 0
+    loop {
+        let ok = false
+        let dot = start && s < end && Raw.ld8(s) == 0x2e && (flags & M_DOT) != 0
+        if p < pe {
+            let c = Raw.ld8(p)
+            if (flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28 && (c == 0x3f || c == 0x2a || c == 0x2b || c == 0x40 || c == 0x21) && ext_end(p + 2, pe) != 0 {
+                if pattern_fits_ext(c, p + 2, pe, s, end, flags, start) { return true }
+            } else if c == 0x2a {
+                if !dot {
+                    while p < pe && Raw.ld8(p) == 0x2a && !((flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28) { p += 1 }
+                    if p == pe {
+                        if (flags & M_PATH) == 0 || (flags & M_LEAD) != 0 && find(s, 0x2f, end - s) != 0 { return true }
+                        return find(s, 0x2f, end - s) == 0
+                    }
+                    star = p
+                    from = s
+                    continue
+                }
+            } else if s < end {
+                let (v, n) = char_at(s)
+                if c == 0x3f {
+                    if !dot && !(v == 0x2f && (flags & M_PATH) != 0) { p += 1; ok = true }
+                } else if c == 0x5b {
+                    let (q, yes) = in_set(p + 1, v, flags)
+                    if q == 0 || q > pe { if v == 0x5b { p += 1; ok = true } }
+                    else if yes && !dot && !(v == 0x2f && (flags & M_PATH) != 0) { p = q; ok = true }
+                } else {
+                    let esc: u64 = if c == 0x5c && (flags & M_RAW) == 0 && p + 1 < pe { 1 } else { 0 }
+                    let (w, k) = char_at(p + esc)
+                    if same(w, v, fold) { p += esc + k; ok = true }
+                }
+                if ok { start = v == 0x2f && (flags & M_PATH) != 0; s += n; continue }
+            }
+        } else if s >= end { return true }
+        else if (flags & M_LEAD) != 0 && Raw.ld8(s) == 0x2f { return true }
+        // give the last star one more character
+        if star == 0 || from >= end || (Raw.ld8(from) == 0x2f && (flags & M_PATH) != 0) { return false }
+        let (_, n) = char_at(from)
+        from += n
+        s = from
+        p = star
+        start = false
+    }
+}
+/// Where the group that starts at `p` closes, or 0.
+@overflow(wrap) fn ext_end(p0: u64, pe: u64) -> u64 needs { Raw } {
+    let depth: u32 = 1
+    let p = p0
+    while p < pe {
+        let c = Raw.ld8(p)
+        if c == 0x5c && p + 1 < pe { p += 2; continue }
+        if c == 0x5b { let (q, _) = in_set(p + 1, 0, 0); if q != 0 { p = q; continue } }
+        if c == 0x28 { depth += 1 }
+        if c == 0x29 { depth -= 1; if depth == 0 { return p } }
+        p += 1
+    }
+    0
+}
+@overflow(wrap) fn pattern_fits_ext(kind: u8, p: u64, pe: u64, s: u64, end: u64, flags: i32, start: bool) -> bool needs { Raw } {
+    let close = ext_end(p, pe)
+    let rest = close + 1
+    let inner = flags & (M_LEAD ^ -1)
+    if (kind == 0x3f || kind == 0x2a) && pattern_fits(rest, pe, s, end, flags, start) { return true }
+    let e = s
+    loop {
+        // does the group take exactly the text up to e?
+        let any = false
+        let a = p
+        while a <= close {
+            let b = a
+            let depth: u32 = 0
+            while b < close { let c = Raw.ld8(b); if c == 0x5c { b += 2; continue }; if c == 0x28 { depth += 1 }; if c == 0x29 { depth -= 1 }; if c == 0x7c && depth == 0 { break }; b += 1 }
+            if b > close { b = close }
+            if pattern_fits(a, b, s, e, inner, start) { any = true; break }
+            a = b + 1
+        }
+        if kind == 0x21 { if !any && pattern_fits(rest, pe, e, end, flags, start && e == s) { return true } }
+        else if any {
+            if pattern_fits(rest, pe, e, end, flags, start && e == s) { return true }
+            if (kind == 0x2a || kind == 0x2b) && e != s && pattern_fits_ext(0x2a, p, pe, e, end, flags, false) { return true }
+        }
+        if e >= end || (Raw.ld8(e) == 0x2f && (flags & M_PATH) != 0) { return false }
+        let (_, n) = char_at(e)
+        e += n
+    }
+}
+@export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags: i32) -> i32 needs { Raw } { if pattern_fits(p, p + length(p), s, s + length(s), flags, true) { 0 } else { 1 } }
+
+// --- glob: glob_t is a count, the list, how many empty places come first, flags, and five functions
+
+priv const GL_MARK: i32 = 2
+priv const GL_NOSORT: i32 = 4
+priv const GL_DOOFFS: i32 = 8
+priv const GL_NOCHECK: i32 = 16
+priv const GL_APPEND: i32 = 32
+priv const GL_NOESCAPE: i32 = 64
+priv const GL_PERIOD: i32 = 128
+priv const GL_ALTDIR: i32 = 512
+priv const GL_BRACE: i32 = 1024
+priv const GL_NOMAGIC: i32 = 2048
+priv const GL_TILDE: i32 = 4096
+priv const GL_ONLYDIR: i32 = 8192
+priv const GL_TILDE_CHECK: i32 = 16384
+
+struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
+
+@overflow(wrap) fn glob_add(mut o: Globs, path: u64, dir: bool) needs { Raw } {
+    let n = length(path)
+    let mark = dir && (o.flags & GL_MARK) != 0 && n > 0 && Raw.ld8(path + n - 1) != 0x2f
+    let p = Raw.pub_malloc(n + 2)
+    let count = Raw.ld64(o.g)
+    let offs = Raw.ld64(o.g + 16)
+    let l = if p == 0 { 0 } else { Raw.pub_realloc(Raw.ld64(o.g + 8), (offs + count + 2) * 8) }
+    if l == 0 { o.fail = 1; return }
+    let _ = copy(p, path, n + 1)
+    if mark { Raw.st8(p + n, 0x2f); Raw.st8(p + n + 1, 0) }
+    if Raw.ld64(o.g + 8) == 0 { let _ = fill(l, 0, offs * 8) }
+    Raw.st64(l + (offs + count) * 8, p)
+    Raw.st64(l + (offs + count + 1) * 8, 0)
+    Raw.st64(o.g + 8, l)
+    Raw.st64(o.g, count + 1)
+}
+/// Whether a part of a pattern has anything to match, and not only itself.
+@overflow(wrap) fn has_magic(p0: u64, end: u64, raw: bool) -> bool needs { Raw } {
+    let p = p0
+    while p < end {
+        let c = Raw.ld8(p)
+        if c == 0x2a || c == 0x3f { return true }
+        if c == 0x5b { let (q, _) = in_set(p + 1, 0, if raw { M_RAW } else { 0 }); if q != 0 && q <= end { return true } }
+        if c == 0x5c && !raw { return true }
+        p += 1
+    }
+    false
+}
+@overflow(wrap) fn file_kind(o: Globs, path: u64) -> i32 needs { Raw } {
+    let s: [u8; 144] = [0u8; 144]
+    let st = Raw.addr(mut s)
+    let alt = (o.flags & GL_ALTDIR) != 0
+    let r = if alt { Raw.call2(Raw.ld64(o.g + 64), path, st).to_i32().to_i64() } else { Raw.sys2(4, path, st) }
+    if r != 0 { r = if alt { Raw.call2(Raw.ld64(o.g + 56), path, st).to_i32().to_i64() } else { Raw.sys2(6, path, st) }; if r != 0 { return 0 } }
+    if (Raw.ld32(st + 24) & 0xf000) == 0x4000 { 2 } else { 1 }
+}
+/// `buf` holds the path so far, `n` bytes; `p` is what is left of the pattern.
+@overflow(wrap) fn glob_walk(mut o: Globs, buf: u64, n0: u64, p0: u64) needs { Raw } {
+    let p = p0
+    let n = n0
+    let raw = (o.flags & GL_NOESCAPE) != 0
+    if o.fail != 0 { return }
+    while Raw.ld8(p) == 0x2f { if n < 4095 { Raw.st8(buf + n, 0x2f); n += 1 }; p += 1 }
+    Raw.st8(buf + n, 0)
+    if Raw.ld8(p) == 0 {
+        if n > 0 { let k = file_kind(o, buf); if k != 0 { glob_add(mut o, buf, k == 2) } }
+        return
+    }
+    let e = find_or_end(p, 0x2f)
+    let last = Raw.ld8(e) == 0
+    if !has_magic(p, e, raw) {
+        if n + (e - p) >= 4095 { return }
+        let _ = copy(buf + n, p, e - p)
+        n += e - p
+        Raw.st8(buf + n, 0)
+        if last { let k = file_kind(o, buf); if k == 2 || (k == 1 && (o.flags & GL_ONLYDIR) == 0) || (k == 1) { glob_add(mut o, buf, k == 2) } }
+        else { glob_walk(mut o, buf, n, e) }
+        return
+    }
+    let alt = (o.flags & GL_ALTDIR) != 0
+    let name = if n == 0 { Raw.at(".\0") } else { buf }
+    let d = if alt { Raw.call1(Raw.ld64(o.g + 48), name) } else { c_opendir(name) }
+    if d == 0 {
+        let en = errno()
+        if en != 20 && en != 2 || o.err == 0 && (o.flags & 1) != 0 && en != 2 && en != 20 {
+            if (o.err != 0 && Raw.call2(o.err, name, en.to_u64()).to_i32() != 0) || (o.flags & 1) != 0 { o.fail = 2 }
+        }
+        return
+    }
+    let flags = (if raw { M_RAW } else { 0 }) | (if (o.flags & GL_PERIOD) != 0 { 0 } else { M_DOT })
+    loop {
+        let r = if alt { Raw.call1(Raw.ld64(o.g + 40), d) } else { c_readdir(d) }
+        if r == 0 || o.fail != 0 { break }
+        let kind = Raw.ld8(r + 18)
+        if !last && kind != 0 && kind != 4 && kind != 10 { continue }
+        let f = r + 19
+        // GLOB_PERIOD lets a star find .hidden, but not . and ..
+        if Raw.ld8(f) == 0x2e && Raw.ld8(p) != 0x2e && (Raw.ld8(f + 1) == 0 || (Raw.ld8(f + 1) == 0x2e && Raw.ld8(f + 2) == 0)) { continue }
+        if !pattern_fits(p, e, f, f + length(f), flags, true) { continue }
+        let k = length(f)
+        if n + k >= 4095 { continue }
+        let _ = copy(buf + n, f, k + 1)
+        if last {
+            let dir = if kind == 4 { true } else if (kind == 0 || kind == 10) && (o.flags & (GL_MARK | GL_ONLYDIR)) != 0 { file_kind(o, buf) == 2 } else { false }
+            if dir || (o.flags & GL_ONLYDIR) == 0 { glob_add(mut o, buf, dir) }
+        } else { glob_walk(mut o, buf, n + k, e) }
+    }
+    if alt { let _ = Raw.call1(Raw.ld64(o.g + 32), d) } else { let _ = c_closedir(d) }
+}
+@export("blc_glob_order") @overflow(wrap) pub fn c_glob_order(a: u64, b: u64) -> i32 needs { Raw } { c_strcoll(Raw.ld64(a), Raw.ld64(b)) }
+
+@overflow(wrap) fn glob_one(mut o: Globs, pattern: u64) needs { Raw } {
+    let before = Raw.ld64(o.g)
+    let b: [u8; 4096] = [0u8; 4096]
+    let buf = Raw.addr(mut b)
+    let p = pattern
+    let q: u64 = 0
+    if (o.flags & (GL_TILDE | GL_TILDE_CHECK)) != 0 && Raw.ld8(p) == 0x7e {
+        let e = find_or_end(p, 0x2f)
+        let home: u64 = 0
+        if e == p + 1 { home = c_getenv(Raw.at("HOME\0")); if home == 0 { home = home_of(0) } } else {
+            let nm: [u8; 256] = [0u8; 256]
+            let np = Raw.addr(mut nm)
+            if e - p < 250 { let _ = copy(np, p + 1, e - p - 1); home = home_of(np) }
+        }
+        if home != 0 {
+            q = Raw.pub_malloc(length(home) + length(e) + 1)
+            if q == 0 { o.fail = 1; return }
+            let _ = c_strcpy(q, home)
+            let _ = c_strcat(q, e)
+            p = q
+        } else if (o.flags & GL_TILDE_CHECK) != 0 { o.fail = 3; return }
+    }
+    glob_walk(mut o, buf, 0, p)
+    let n = Raw.ld64(o.g) - before
+    if o.fail == 0 && n == 0 {
+        if (o.flags & GL_NOCHECK) != 0 || ((o.flags & GL_NOMAGIC) != 0 && Raw.ld8(p) != 0 && !has_magic(p, p + length(p), (o.flags & GL_NOESCAPE) != 0)) { glob_add(mut o, pattern, false) } else { o.fail = 3 }
+    } else if n > 1 && (o.flags & GL_NOSORT) == 0 { c_qsort(Raw.ld64(o.g + 8) + (Raw.ld64(o.g + 16) + before) * 8, n, 8, Raw.glob_order()) }
+    if q != 0 { Raw.pub_free(q) }
+}
+/// {a,b} is written out before anything is matched. False when there is nothing to write out.
+@overflow(wrap) fn glob_braces(mut o: Globs, p: u64) -> bool needs { Raw } {
+    let raw = (o.flags & GL_NOESCAPE) != 0
+    let s = p
+    loop {
+        let c = Raw.ld8(s)
+        if c == 0 { return false }
+        if c == 0x5c && !raw && Raw.ld8(s + 1) != 0 { s += 2; continue }
+        if c == 0x7b { if Raw.ld8(s + 1) == 0x7d { s += 2; continue }; break }
+        s += 1
+    }
+    // the end of this brace
+    let depth: u32 = 0
+    let e = s
+    let close: u64 = 0
+    while Raw.ld8(e) != 0 {
+        let c = Raw.ld8(e)
+        if c == 0x5c && !raw && Raw.ld8(e + 1) != 0 { e += 2; continue }
+        if c == 0x7b { depth += 1 }
+        if c == 0x7d { depth -= 1; if depth == 0 { close = e; break } }
+        e += 1
+    }
+    if close == 0 { return false }
+    let whole = length(p)
+    let q = Raw.pub_malloc(whole + 1)
+    if q == 0 { o.fail = 1; return true }
+    let _ = copy(q, p, s - p)
+    let a = s + 1
+    let any = false
+    while a <= close {
+        let b = a
+        depth = 0
+        while b < close { let c = Raw.ld8(b); if c == 0x5c && !raw { b += 2; continue }; if c == 0x7b { depth += 1 }; if c == 0x7d { depth -= 1 }; if c == 0x2c && depth == 0 { break }; b += 1 }
+        let _ = copy(q + (s - p), a, b - a)
+        let _ = c_strcpy(q + (s - p) + (b - a), close + 1)
+        let check = o.flags
+        o.flags = o.flags & ((GL_NOCHECK | GL_NOMAGIC) ^ -1)
+        if !glob_braces(mut o, q) { glob_one(mut o, q) }
+        o.flags = check
+        if o.fail == 3 { o.fail = 0 } else if o.fail != 0 { break } else { any = true }
+        a = b + 1
+    }
+    Raw.pub_free(q)
+    if o.fail == 0 && !any { if (o.flags & (GL_NOCHECK | GL_NOMAGIC)) != 0 { glob_add(mut o, p, false) } else { o.fail = 3 } }
+    true
+}
+@export("blc_glob") @overflow(wrap) pub fn c_glob(p: u64, flags: i32, err: u64, g: u64) -> i32 needs { Raw } {
+    if (flags & GL_APPEND) == 0 { Raw.st64(g, 0); Raw.st64(g + 8, 0) }
+    if (flags & GL_DOOFFS) == 0 { Raw.st64(g + 16, 0) }
+    Raw.st32(g + 24, flags.to_u32())
+    let o = Globs { g: g, flags: flags, err: err, fail: 0 }
+    if (flags & GL_BRACE) == 0 || !glob_braces(mut o, p) { glob_one(mut o, p) }
+    if (flags & GL_DOOFFS) != 0 && Raw.ld64(g + 8) == 0 { Raw.st64(g + 8, c_calloc(Raw.ld64(g + 16) + 1, 8)) }
+    o.fail
+}
+@export("blc_globfree") @overflow(wrap) pub fn c_globfree(g: u64) needs { Raw } {
+    let l = Raw.ld64(g + 8)
+    if l != 0 { for i in 0..Raw.ld64(g) { Raw.pub_free(Raw.ld64(l + (Raw.ld64(g + 16) + i) * 8)) }; Raw.pub_free(l) }
+    Raw.st64(g + 8, 0)
+    Raw.st64(g, 0)
+}

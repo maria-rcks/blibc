@@ -1,0 +1,488 @@
+/// Characters beyond ASCII, and the two locales that differ in them: C (bytes over 127 are nothing)
+/// and UTF-8. The tables hold what glibc says about each character (build/unicode.py).
+namespace libc;
+
+/// Whether text is UTF-8 for this thread.
+@inline(always) @overflow(wrap) pub fn utf8() -> bool needs { Raw } {
+    let own = Raw.ld64(Raw.tp() + T_LOCALE)
+    if own != 0 { Raw.ld32(own) != 0 } else { Raw.ld32(Raw.g() + G_UTF8) != 0 }
+}
+
+/// What is known about a character: 12 class bits, and its width plus one above them.
+@overflow(wrap) fn facts(c: u32) -> u32 needs { Raw } {
+    if c > 0x10ffff { return 0 }
+    let lo: u64 = 0
+    let hi = Raw.u_kinds_n()
+    let t = Raw.u_kinds()
+    while hi - lo > 1 { let m = (lo + hi) / 2; if (Raw.ld32(t + m * 4) >> 11) <= c { lo = m } else { hi = m } }
+    Raw.ld32(Raw.u_values() + (Raw.ld32(t + lo * 4) & 2047).to_u64() * 4)
+}
+@overflow(wrap) fn cased(t: u64, n: u64, c: u32) -> u32 needs { Raw } {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let e = t + m * 16
+        let first = Raw.ld32(e)
+        let step = Raw.ld32(e + 12)
+        let last = first + (Raw.ld32(e + 4) - 1) * step
+        if c < first { hi = m } else if c > last { lo = m + 1 } else { return if (c - first) % step == 0 { c + Raw.ld32(e + 8) } else { c } }
+    }
+    c
+}
+@overflow(wrap) pub fn upper_char(c: u32) -> u32 needs { Raw } { if c < 0x80 { upper(c.to_u8()).to_u32() } else if utf8() { cased(Raw.u_up(), Raw.u_up_n(), c) } else { c } }
+@overflow(wrap) pub fn lower_char(c: u32) -> u32 needs { Raw } { if c < 0x80 { lower(c.to_u8()).to_u32() } else if utf8() { cased(Raw.u_low(), Raw.u_low_n(), c) } else { c } }
+/// One form for all cases of a letter.
+pub fn fold_char(c: u32) -> u32 needs { Raw } { lower_char(upper_char(c)) }
+@overflow(wrap) fn is_class(c: u32, i: u32) -> bool needs { Raw } { (c < 0x80 || utf8()) && ((facts(c) >> i) & 1) != 0 }
+
+priv const CLASSES_TEXT: str = "upper\0lower\0alpha\0digit\0xdigit\0space\0print\0graph\0blank\0cntrl\0punct\0alnum\0"
+/// The number of a class by its name of `n` bytes, or -1.
+@overflow(wrap) fn class_named(name: u64, n: u64) -> i32 needs { Raw } {
+    let p = Raw.at(CLASSES_TEXT)
+    for i in 0i32..12i32 {
+        let k = length(p)
+        if k == n && compare(p, name, n) == 0 { return i }
+        p += k + 1
+    }
+    -1
+}
+pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = class_named(name, n); i >= 0 && is_class(c, i.to_u32()) }
+
+@export("blc_iswupper") pub fn c_iswupper(c: u32) -> i32 needs { Raw } { if is_class(c, 0) { 1 } else { 0 } }
+@export("blc_iswlower") pub fn c_iswlower(c: u32) -> i32 needs { Raw } { if is_class(c, 1) { 1 } else { 0 } }
+@export("blc_iswalpha") pub fn c_iswalpha(c: u32) -> i32 needs { Raw } { if is_class(c, 2) { 1 } else { 0 } }
+@export("blc_iswdigit") pub fn c_iswdigit(c: u32) -> i32 needs { Raw } { if is_class(c, 3) { 1 } else { 0 } }
+@export("blc_iswxdigit") pub fn c_iswxdigit(c: u32) -> i32 needs { Raw } { if is_class(c, 4) { 1 } else { 0 } }
+@export("blc_iswspace") pub fn c_iswspace(c: u32) -> i32 needs { Raw } { if is_class(c, 5) { 1 } else { 0 } }
+@export("blc_iswprint") pub fn c_iswprint(c: u32) -> i32 needs { Raw } { if is_class(c, 6) { 1 } else { 0 } }
+@export("blc_iswgraph") pub fn c_iswgraph(c: u32) -> i32 needs { Raw } { if is_class(c, 7) { 1 } else { 0 } }
+@export("blc_iswblank") pub fn c_iswblank(c: u32) -> i32 needs { Raw } { if is_class(c, 8) { 1 } else { 0 } }
+@export("blc_iswcntrl") pub fn c_iswcntrl(c: u32) -> i32 needs { Raw } { if is_class(c, 9) { 1 } else { 0 } }
+@export("blc_iswpunct") pub fn c_iswpunct(c: u32) -> i32 needs { Raw } { if is_class(c, 10) { 1 } else { 0 } }
+@export("blc_iswalnum") pub fn c_iswalnum(c: u32) -> i32 needs { Raw } { if is_class(c, 11) { 1 } else { 0 } }
+@export("blc_towupper") pub fn c_towupper(c: u32) -> u32 needs { Raw } { upper_char(c) }
+@export("blc_towlower") pub fn c_towlower(c: u32) -> u32 needs { Raw } { lower_char(c) }
+@export("blc_wctype") @overflow(wrap) pub fn c_wctype(name: u64) -> u64 needs { Raw } { (class_named(name, length(name)) + 1).to_u64() }
+@export("blc_iswctype") @overflow(wrap) pub fn c_iswctype(c: u32, t: u64) -> i32 needs { Raw } { if t != 0 && is_class(c, t.to_u32() - 1) { 1 } else { 0 } }
+@export("blc_wctrans") pub fn c_wctrans(name: u64) -> u64 needs { Raw } { if c_strcmp(name, Raw.at("toupper\0")) == 0 { 1 } else if c_strcmp(name, Raw.at("tolower\0")) == 0 { 2 } else { 0 } }
+@export("blc_towctrans") pub fn c_towctrans(c: u32, t: u64) -> u32 needs { Raw } { if t == 1 { upper_char(c) } else if t == 2 { lower_char(c) } else { c } }
+@export("blc_wcwidth") @overflow(wrap) pub fn c_wcwidth(c: u32) -> i32 needs { Raw } { if c >= 0x80 && !utf8() { return -1 }; (facts(c) >> 12).to_i32() - 1 }
+@export("blc_wcswidth") @overflow(wrap) pub fn c_wcswidth(s: u64, n: u64) -> i32 needs { Raw } {
+    let sum: i32 = 0
+    for i in 0..n {
+        let c = Raw.ld32(s + i * 4)
+        if c == 0 { break }
+        let w = c_wcwidth(c)
+        if w < 0 { return -1 }
+        sum += w
+    }
+    sum
+}
+
+// --- between bytes and characters. An mbstate_t is 8 bytes: how many are still to come, and the value so far
+
+@export("blc_mbrtowc") @overflow(wrap) pub fn c_mbrtowc(out: u64, s: u64, n: u64, state: u64) -> i64 needs { Raw } {
+    let st = if state == 0 { Raw.g() + G_MBSTATE } else { state }
+    if s == 0 { let r: i64 = if Raw.ld32(st) != 0 { set_errno(EILSEQ); -1 } else { 0 }; Raw.st64(st, 0); return r }
+    if n == 0 { return -2 }
+    let left = Raw.ld32(st)
+    let v = Raw.ld32(st + 4)
+    let i: u64 = 0
+    if left == 0 {
+        let c = Raw.ld8(s).to_u32()
+        if c < 0x80 { if out != 0 { Raw.st32(out, c) }; return if c == 0 { 0 } else { 1 } }
+        if !utf8() || c < 0xc2 || c > 0xf4 { set_errno(EILSEQ); return -1 }
+        left = if c < 0xe0 { 1 } else if c < 0xf0 { 2 } else { 3 }
+        // the length stays with the value, to tell a long form of a short character
+        v = (c & (0x3f >> left)) | (left << 24)
+        i = 1
+    }
+    while i < n {
+        let d = Raw.ld8(s + i).to_u32()
+        let whole = (v >> 24)
+        let bits = ((v & 0xffffff) << 6) | (d & 63)
+        // the second byte decides whether the whole can still be a character
+        let second = left == whole
+        let bad = (d & 0xc0) != 0x80 || (second && whole == 2 && (bits < 0x20 || (bits >= 0x360 && bits < 0x380))) || (second && whole == 3 && (bits < 0x10 || bits >= 0x110))
+        if bad { Raw.st64(st, 0); set_errno(EILSEQ); return -1 }
+        v = bits | (whole << 24)
+        left -= 1
+        i += 1
+        if left == 0 {
+            Raw.st64(st, 0)
+            if out != 0 { Raw.st32(out, v & 0xffffff) }
+            return i.to_i64()
+        }
+    }
+    Raw.st32(st, left)
+    Raw.st32(st + 4, v)
+    -2
+}
+@export("blc_mbrlen") @overflow(wrap) pub fn c_mbrlen(s: u64, n: u64, st: u64) -> i64 needs { Raw } { c_mbrtowc(0, s, n, if st == 0 { Raw.g() + G_MBSTATE + 8 } else { st }) }
+@export("blc_mbsinit") pub fn c_mbsinit(st: u64) -> i32 needs { Raw } { if st == 0 || Raw.ld32(st) == 0 { 1 } else { 0 } }
+@export("blc_mbtowc") @overflow(wrap) pub fn c_mbtowc(out: u64, s: u64, n: u64) -> i32 needs { Raw } {
+    if s == 0 { return 0 }
+    let b: [u8; 8] = [0u8; 8]
+    let r = c_mbrtowc(out, s, n, Raw.addr(mut b))
+    if r < 0 { if r == -2 { set_errno(EILSEQ) }; -1 } else { r.to_i32() }
+}
+@export("blc_mblen") pub fn c_mblen(s: u64, n: u64) -> i32 needs { Raw } { c_mbtowc(0, s, n) }
+/// Writes one character. Answers how many bytes, or -1.
+@overflow(wrap) fn put_char(p: u64, c: u32) -> i64 needs { Raw } {
+    if c < 0x80 { Raw.st8(p, c.to_u8()); return 1 }
+    if !utf8() || c > 0x10ffff || (c >= 0xd800 && c < 0xe000) { set_errno(EILSEQ); return -1 }
+    put_utf8(p, c).to_i64()
+}
+@export("blc_wcrtomb") pub fn c_wcrtomb(p: u64, c: u32, st: u64) -> i64 needs { Raw } { if p == 0 { 1 } else { put_char(p, c) } }
+@export("blc_wctomb") pub fn c_wctomb(p: u64, c: u32) -> i32 needs { Raw } { if p == 0 { 0 } else { put_char(p, c).to_i32() } }
+@export("blc_btowc") pub fn c_btowc(c: i32) -> u32 needs { Raw } { if c >= 0 && c < 128 { c.to_u32() } else { 0xffffffff } }
+@export("blc_wctob") pub fn c_wctob(c: u32) -> i32 needs { Raw } { if c < 128 { c.to_i32() } else { -1 } }
+@export("blc_mbsnrtowcs") @overflow(wrap) pub fn c_mbsnrtowcs(out: u64, at: u64, bytes: u64, n: u64, state: u64) -> i64 needs { Raw } {
+    let own: [u8; 8] = [0u8; 8]
+    let st = if state != 0 { state } else { Raw.g() + G_MBSTATE + 16 }
+    let sp = Raw.addr(mut own)
+    if out == 0 { Raw.st64(sp, Raw.ld64(st)); st = sp }
+    let s = Raw.ld64(at)
+    let left = bytes
+    let k: u64 = 0
+    let c: [u8; 4] = [0u8; 4]
+    let cp = Raw.addr(mut c)
+    while (out == 0 || k < n) && left > 0 {
+        let r = c_mbrtowc(cp, s, left, st)
+        if r == -1 { if out != 0 { Raw.st64(at, s) }; return -1 }
+        if r == -2 { s += left; break }
+        if out != 0 { Raw.st32(out + k * 4, Raw.ld32(cp)) }
+        if r == 0 { if out != 0 { Raw.st64(at, 0) }; return k.to_i64() }
+        s += r.to_u64()
+        left -= r.to_u64()
+        k += 1
+    }
+    if out != 0 { Raw.st64(at, s) }
+    k.to_i64()
+}
+@export("blc_mbsrtowcs") pub fn c_mbsrtowcs(out: u64, at: u64, n: u64, st: u64) -> i64 needs { Raw } { c_mbsnrtowcs(out, at, std.u64.MAX, n, st) }
+@export("blc_mbstowcs") @overflow(wrap) pub fn c_mbstowcs(out: u64, s: u64, n: u64) -> i64 needs { Raw } {
+    let b: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut b)
+    Raw.st64(p, s)
+    c_mbsnrtowcs(out, p, std.u64.MAX, n, p + 8)
+}
+@export("blc_wcsnrtombs") @overflow(wrap) pub fn c_wcsnrtombs(out: u64, at: u64, chars: u64, n: u64, st: u64) -> i64 needs { Raw } {
+    let s = Raw.ld64(at)
+    let k: u64 = 0
+    let b: [u8; 8] = [0u8; 8]
+    let bp = Raw.addr(mut b)
+    let i: u64 = 0
+    while i < chars {
+        let c = Raw.ld32(s)
+        let r = put_char(bp, c)
+        if r < 0 { if out != 0 { Raw.st64(at, s) }; return -1 }
+        if out != 0 {
+            if k + r.to_u64() > n { break }
+            let _ = copy(out + k, bp, r.to_u64())
+        }
+        if c == 0 { if out != 0 { Raw.st64(at, 0) }; return k.to_i64() }
+        k += r.to_u64()
+        s += 4
+        i += 1
+    }
+    if out != 0 { Raw.st64(at, s) }
+    k.to_i64()
+}
+@export("blc_wcsrtombs") pub fn c_wcsrtombs(out: u64, at: u64, n: u64, st: u64) -> i64 needs { Raw } { c_wcsnrtombs(out, at, std.u64.MAX, n, st) }
+@export("blc_wcstombs") pub fn c_wcstombs(out: u64, s: u64, n: u64) -> i64 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    Raw.st64(p, s)
+    c_wcsnrtombs(out, p, std.u64.MAX, n, 0)
+}
+
+// --- wide strings
+
+@export("blc_wcslen") @overflow(wrap) pub fn c_wcslen(s: u64) -> u64 needs { Raw } { let n: u64 = 0; while Raw.ld32(s + n * 4) != 0 { n += 1 }; n }
+@export("blc_wcsnlen") @overflow(wrap) pub fn c_wcsnlen(s: u64, m: u64) -> u64 needs { Raw } { let n: u64 = 0; while n < m && Raw.ld32(s + n * 4) != 0 { n += 1 }; n }
+@export("blc_wcscpy") @overflow(wrap) pub fn c_wcscpy(d: u64, s: u64) -> u64 needs { Raw } { copy(d, s, c_wcslen(s) * 4 + 4) }
+@export("blc_wcpcpy") @overflow(wrap) pub fn c_wcpcpy(d: u64, s: u64) -> u64 needs { Raw } { let n = c_wcslen(s) * 4; copy(d, s, n + 4) + n }
+@export("blc_wcpncpy") @overflow(wrap) pub fn c_wcpncpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } { let k = c_wcsnlen(s, n); let _ = copy(d, s, k * 4); fill(d + k * 4, 0, (n - k) * 4) }
+@export("blc_wcsncpy") pub fn c_wcsncpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } { let _ = c_wcpncpy(d, s, n); d }
+@export("blc_wcscat") @overflow(wrap) pub fn c_wcscat(d: u64, s: u64) -> u64 needs { Raw } { let _ = c_wcscpy(d + c_wcslen(d) * 4, s); d }
+@export("blc_wcsncat") @overflow(wrap) pub fn c_wcsncat(d: u64, s: u64, n: u64) -> u64 needs { Raw } { let e = d + c_wcslen(d) * 4; let k = c_wcsnlen(s, n); let _ = copy(e, s, k * 4); Raw.st32(e + k * 4, 0); d }
+@export("blc_wcsncmp") @overflow(wrap) pub fn c_wcsncmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    for i in 0..n {
+        let x = Raw.ld32(a + i * 4).to_i32()
+        let y = Raw.ld32(b + i * 4).to_i32()
+        if x != y { return if x < y { -1 } else { 1 } }
+        if x == 0 { return 0 }
+    }
+    0
+}
+@export("blc_wcscmp") pub fn c_wcscmp(a: u64, b: u64) -> i32 needs { Raw } { c_wcsncmp(a, b, std.u64.MAX) }
+@export("blc_wcsncasecmp") @overflow(wrap) pub fn c_wcsncasecmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    for i in 0..n {
+        let x = lower_char(Raw.ld32(a + i * 4)).to_i32()
+        let y = lower_char(Raw.ld32(b + i * 4)).to_i32()
+        if x != y { return if x < y { -1 } else { 1 } }
+        if x == 0 { return 0 }
+    }
+    0
+}
+@export("blc_wcscasecmp") pub fn c_wcscasecmp(a: u64, b: u64) -> i32 needs { Raw } { c_wcsncasecmp(a, b, std.u64.MAX) }
+@export("blc_wcsxfrm") @overflow(wrap) pub fn c_wcsxfrm(d: u64, s: u64, n: u64) -> u64 needs { Raw } { let k = c_wcslen(s); if k < n { let _ = copy(d, s, k * 4 + 4) }; k }
+@export("blc_wcschr") @overflow(wrap) pub fn c_wcschr(s: u64, c: u32) -> u64 needs { Raw } { let p = s; loop { let x = Raw.ld32(p); if x == c { return p }; if x == 0 { return 0 }; p += 4 } }
+@export("blc_wcschrnul") @overflow(wrap) pub fn c_wcschrnul(s: u64, c: u32) -> u64 needs { Raw } { let p = s; loop { let x = Raw.ld32(p); if x == c || x == 0 { return p }; p += 4 } }
+@export("blc_wcsrchr") @overflow(wrap) pub fn c_wcsrchr(s: u64, c: u32) -> u64 needs { Raw } { let p = s; let r: u64 = 0; loop { let x = Raw.ld32(p); if x == c { r = p }; if x == 0 { return r }; p += 4 } }
+@export("blc_wcsspn") @overflow(wrap) pub fn c_wcsspn(s: u64, set: u64) -> u64 needs { Raw } { let n: u64 = 0; while Raw.ld32(s + n * 4) != 0 && c_wcschr(set, Raw.ld32(s + n * 4)) != 0 { n += 1 }; n }
+@export("blc_wcscspn") @overflow(wrap) pub fn c_wcscspn(s: u64, set: u64) -> u64 needs { Raw } { let n: u64 = 0; while Raw.ld32(s + n * 4) != 0 && c_wcschr(set, Raw.ld32(s + n * 4)) == 0 { n += 1 }; n }
+@export("blc_wcspbrk") @overflow(wrap) pub fn c_wcspbrk(s: u64, set: u64) -> u64 needs { Raw } { let p = s + c_wcscspn(s, set) * 4; if Raw.ld32(p) == 0 { 0 } else { p } }
+@export("blc_wcstok") @overflow(wrap) pub fn c_wcstok(s: u64, set: u64, save: u64) -> u64 needs { Raw } {
+    let p = if s != 0 { s } else { Raw.ld64(save) }
+    if p == 0 { return 0 }
+    p += c_wcsspn(p, set) * 4
+    if Raw.ld32(p) == 0 { Raw.st64(save, 0); return 0 }
+    let e = p + c_wcscspn(p, set) * 4
+    if Raw.ld32(e) != 0 { Raw.st32(e, 0); Raw.st64(save, e + 4) } else { Raw.st64(save, 0) }
+    p
+}
+@export("blc_wcsstr") @overflow(wrap) pub fn c_wcsstr(h: u64, x: u64) -> u64 needs { Raw } {
+    let n = c_wcslen(h) * 4
+    let m = c_wcslen(x) * 4
+    let p = h
+    loop {
+        // the bytes may also be found between two characters
+        let q = search(p, n - (p - h), x, m)
+        if q == 0 || ((q - h) & 3) == 0 { return q }
+        p = q + 1
+    }
+}
+@export("blc_wcsdup") @overflow(wrap) pub fn c_wcsdup(s: u64) -> u64 needs { Raw } { let n = c_wcslen(s) * 4 + 4; let p = Raw.pub_malloc(n); if p == 0 { 0 } else { copy(p, s, n) } }
+@export("blc_wmemcpy") @overflow(wrap) pub fn c_wmemcpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } { copy(d, s, n * 4) }
+@export("blc_wmempcpy") @overflow(wrap) pub fn c_wmempcpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } { copy(d, s, n * 4) + n * 4 }
+@export("blc_wmemset") @overflow(wrap) pub fn c_wmemset(d: u64, c: u32, n: u64) -> u64 needs { Raw } { for i in 0..n { Raw.st32(d + i * 4, c) }; d }
+@export("blc_wmemchr") @overflow(wrap) pub fn c_wmemchr(s: u64, c: u32, n: u64) -> u64 needs { Raw } { for i in 0..n { if Raw.ld32(s + i * 4) == c { return s + i * 4 } }; 0 }
+@export("blc_wmemcmp") @overflow(wrap) pub fn c_wmemcmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } { for i in 0..n { let x = Raw.ld32(a + i * 4).to_i32(); let y = Raw.ld32(b + i * 4).to_i32(); if x != y { return if x < y { -1 } else { 1 } } }; 0 }
+
+/// The start of a wide number as plain text: what isn't ASCII ends it.
+@overflow(wrap) fn narrow(s: u64, b: u64, room: u64) needs { Raw } {
+    let i: u64 = 0
+    while i + 1 < room { let c = Raw.ld32(s + i * 4); if c == 0 || c > 127 { break }; Raw.st8(b + i, c.to_u8()); i += 1 }
+    Raw.st8(b + i, 0)
+}
+@overflow(wrap) fn wide_number(s: u64, end: u64, base: i32, kind: i32) -> u64 needs { Raw } {
+    let t: [u8; 1032] = [0u8; 1032]
+    let b = Raw.addr(mut t)
+    narrow(s, b, 1024)
+    let e = b + 1024
+    let v: u64 = if kind == 0 { to_signed(b, e, base, false).to_u64() } else if kind == 1 { to_unsigned(b, e, base, false) } else if kind == 2 { c_strtod(b, e).to_bits() } else { c_strtof(b, e).to_bits().to_u64() }
+    if end != 0 { Raw.st64(end, s + (Raw.ld64(e) - b) * 4) }
+    v
+}
+@export("blc_wcstol") pub fn c_wcstol(s: u64, e: u64, b: i32) -> i64 needs { Raw } { wide_number(s, e, b, 0).to_i64() }
+@export("blc_wcstoul") pub fn c_wcstoul(s: u64, e: u64, b: i32) -> u64 needs { Raw } { wide_number(s, e, b, 1) }
+@export("blc_wcstod") pub fn c_wcstod(s: u64, e: u64) -> f64 needs { Raw } { std.f64.from_bits(wide_number(s, e, 0, 2)) }
+@export("blc_wcstof") pub fn c_wcstof(s: u64, e: u64) -> f32 needs { Raw } { std.f32.from_bits(wide_number(s, e, 0, 3).to_u32()) }
+
+// --- wide streams: the bytes on the stream are the locale's
+
+@export("blc_fputwc") @overflow(wrap) pub fn c_fputwc(c: u32, f: u64) -> u32 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    let n = put_char(p, c)
+    hold(f)
+    let ok = n > 0 && put(f, p, n.to_u64()) == n.to_u64()
+    if n < 0 { flag(f, 0x20) }
+    if Raw.ld32(f + F_WIDE) == 0 { Raw.st32(f + F_WIDE, 1) }
+    release(f)
+    if ok { c } else { 0xffffffff }
+}
+@overflow(wrap) fn get_wide(f: u64) -> u32 needs { Raw } {
+    let s: [u8; 16] = [0u8; 16]
+    let st = Raw.addr(mut s)
+    if Raw.ld32(f + F_WIDE) == 0 { Raw.st32(f + F_WIDE, 1) }
+    let some = false
+    loop {
+        let c = get(f)
+        if c < 0 { if some { flag(f, 0x20); set_errno(EILSEQ) }; return 0xffffffff }
+        Raw.st8(st + 8, c.to_u8())
+        let r = c_mbrtowc(st + 12, st + 8, 1, st)
+        if r == -1 { flag(f, 0x20); if some { let _ = unget(c, f) }; return 0xffffffff }
+        if r >= 0 { return Raw.ld32(st + 12) }
+        some = true
+    }
+}
+@export("blc_fgetwc") pub fn c_fgetwc(f: u64) -> u32 needs { Raw } { hold(f); let c = get_wide(f); release(f); c }
+@export("blc_ungetwc") @overflow(wrap) pub fn c_ungetwc(c: u32, f: u64) -> u32 needs { Raw } {
+    if c == 0xffffffff { return c }
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    let n = put_char(p, c)
+    if n < 0 { return 0xffffffff }
+    hold(f)
+    let i = n.to_u64()
+    let ok = true
+    while i > 0 { i -= 1; if unget(Raw.ld8(p + i).to_i32(), f) < 0 { ok = false } }
+    release(f)
+    if ok { c } else { 0xffffffff }
+}
+@export("blc_fgetws") @overflow(wrap) pub fn c_fgetws(p: u64, n: i32, f: u64) -> u64 needs { Raw } {
+    if n <= 0 { return 0 }
+    hold(f)
+    let i: u64 = 0
+    while i + 1 < n.to_u64() { let c = get_wide(f); if c == 0xffffffff { break }; Raw.st32(p + i * 4, c); i += 1; if c == 10 { break } }
+    let bad = (Raw.ld32(f + F_FLAGS) & 0x20) != 0
+    release(f)
+    if (i == 0 && n > 1) || bad { return 0 }
+    Raw.st32(p + i * 4, 0)
+    p
+}
+@export("blc_fputws") @overflow(wrap) pub fn c_fputws(s: u64, f: u64) -> i32 needs { Raw } {
+    hold(f)
+    let i: u64 = 0
+    let r: i32 = 1
+    while Raw.ld32(s + i * 4) != 0 { if c_fputwc(Raw.ld32(s + i * 4), f) == 0xffffffff { r = -1; break }; i += 1 }
+    release(f)
+    r
+}
+@export("blc_getwchar") pub fn c_getwchar() -> u32 needs { Raw } { c_fgetwc(Raw.ld64(Raw.v_stdin())) }
+@export("blc_putwchar") pub fn c_putwchar(c: u32) -> u32 needs { Raw } { c_fputwc(c, Raw.ld64(Raw.v_stdout())) }
+@export("blc_fwide") @overflow(wrap) pub fn c_fwide(f: u64, mode: i32) -> i32 needs { Raw } {
+    let now = Raw.ld32(f + F_WIDE).to_i32()
+    if now == 0 && mode != 0 { now = if mode > 0 { 1 } else { -1 }; Raw.st32(f + F_WIDE, now.to_u32()) }
+    now
+}
+
+// --- locales. Each of the 12 categories has one of three names: 0 C, 1 C.UTF-8, 2 en_US.UTF-8
+
+@overflow(wrap) fn locale_number(s: u64) -> i32 needs { Raw } {
+    let c = Raw.ld8(s)
+    if c_strcmp(s, Raw.at("C\0")) == 0 || c_strcmp(s, Raw.at("POSIX\0")) == 0 { return 0 }
+    let dot = find_or_end(s, 0x2e)
+    if c_strcasecmp(dot, Raw.at(".UTF-8\0")) != 0 && c_strcasecmp(dot, Raw.at(".utf8\0")) != 0 { return -1 }
+    if dot == s + 1 && c == 0x43 { return 1 }
+    if dot == s + 5 && compare(s, Raw.at("en_US"), 5) == 0 { 2 } else { -1 }
+}
+/// What the environment asks for in one category.
+@overflow(wrap) fn locale_wanted(cat: u64) -> u64 needs { Raw } {
+    let v = c_getenv(Raw.at("LC_ALL\0"))
+    if v == 0 || Raw.ld8(v) == 0 { v = c_getenv(category(cat)) }
+    if v == 0 || Raw.ld8(v) == 0 { v = c_getenv(Raw.at("LANG\0")) }
+    if v == 0 || Raw.ld8(v) == 0 { Raw.at("C\0") } else { v }
+}
+@overflow(wrap) fn category(cat: u64) -> u64 needs { Raw } {
+    let p = Raw.at("LC_CTYPE\0LC_NUMERIC\0LC_TIME\0LC_COLLATE\0LC_MONETARY\0LC_MESSAGES\0LC_ALL\0LC_PAPER\0LC_NAME\0LC_ADDRESS\0LC_TELEPHONE\0LC_MEASUREMENT\0LC_IDENTIFICATION\0")
+    for _ in 0..cat { p += length(p) + 1 }
+    p
+}
+/// A name in the library's own memory, spelt as the program spelt it.
+@overflow(wrap) fn locale_keep(s: u64) -> u64 needs { Raw } {
+    let n = locale_number(s)
+    if n == 0 { return Raw.at("C\0") }
+    let old = Raw.ld8(find_or_end(s, 0x2e) + 1)
+    let dash = Raw.ld8(find_or_end(s, 0x2d)) != 0
+    if n == 1 { if old == 0x55 && dash { Raw.at("C.UTF-8\0") } else if old == 0x55 { Raw.at("C.UTF8\0") } else if dash { Raw.at("C.utf-8\0") } else { Raw.at("C.utf8\0") } }
+    else if old == 0x55 && dash { Raw.at("en_US.UTF-8\0") } else if old == 0x55 { Raw.at("en_US.UTF8\0") } else if dash { Raw.at("en_US.utf-8\0") } else { Raw.at("en_US.utf8\0") }
+}
+@overflow(wrap) fn locale_name(cat: u64) -> u64 needs { Raw } { let v = Raw.ld64(Raw.g() + G_LOCALES + cat * 8); if v == 0 { Raw.at("C\0") } else { v } }
+@export("blc_setlocale") @overflow(wrap) pub fn c_setlocale(cat: i32, name: u64) -> u64 needs { Raw } {
+    if cat < 0 || cat > 12 { set_errno(EINVAL); return 0 }
+    let g = Raw.g()
+    let c = cat.to_u64()
+    if name != 0 {
+        // everything is looked at before anything is changed
+        let new: [u8; 104] = [0u8; 104]
+        let np = Raw.addr(mut new)
+        let several = cat == 6 && Raw.ld8(find_or_end(name, 0x3b)) != 0
+        for i in 0..13 {
+            if i == 6 || (cat != 6 && i != c) { continue }
+            let want = if Raw.ld8(name) == 0 { locale_wanted(i) } else { name }
+            let b: [u8; 64] = [0u8; 64]
+            let bp = Raw.addr(mut b)
+            if several {
+                // LC_CTYPE=...;LC_TIME=...
+                let k = category(i)
+                let kn = length(k)
+                let p = name
+                while compare_text(p, k, kn) != 0 || Raw.ld8(p + kn) != 0x3d { p = find_or_end(p, 0x3b); if Raw.ld8(p) == 0 { return 0 }; p += 1 }
+                p += kn + 1
+                let n = find_or_end(p, 0x3b) - p
+                if n > 60 { return 0 }
+                let _ = copy(bp, p, n)
+                Raw.st8(bp + n, 0)
+                want = bp
+            }
+            if locale_number(want) < 0 { return 0 }
+            Raw.st64(np + i * 8, locale_keep(want))
+        }
+        for i in 0..13 { if Raw.ld64(np + i * 8) != 0 { Raw.st64(g + G_LOCALES + i * 8, Raw.ld64(np + i * 8)) } }
+        Raw.st32(g + G_UTF8, if locale_number(locale_name(0)) > 0 { 1 } else { 0 })
+    }
+    if cat != 6 { return locale_name(c) }
+    let same = true
+    for i in 1..13 { if i != 6 && c_strcmp(locale_name(i), locale_name(0)) != 0 { same = false } }
+    if same { return locale_name(0) }
+    let out = Raw.locale_text()
+    Raw.st8(out, 0)
+    let e = out
+    for i in 0..13 {
+        if i == 6 { continue }
+        if i != 0 { e = c_stpcpy(e, Raw.at(";\0")) }
+        e = c_stpcpy(c_stpcpy(c_stpcpy(e, category(i)), Raw.at("=\0")), locale_name(i))
+    }
+    out
+}
+// a locale_t is 32 bytes: whether it is UTF-8, and its name
+@export("blc_newlocale") @overflow(wrap) pub fn c_newlocale(mask: i32, name: u64, base: u64) -> u64 needs { Raw } {
+    if name == 0 { set_errno(EINVAL); return 0 }
+    let want = if Raw.ld8(name) == 0 { locale_wanted(0) } else { name }
+    let n = locale_number(want)
+    if n < 0 { set_errno(ENOENT); return 0 }
+    let l = if base != 0 { base } else { c_calloc(1, 32) }
+    if l == 0 { return 0 }
+    if (mask & 1) != 0 { Raw.st32(l, if n > 0 { 1 } else { 0 }) }
+    l
+}
+@export("blc_duplocale") pub fn c_duplocale(l: u64) -> u64 needs { Raw } {
+    let p = c_calloc(1, 32)
+    if p == 0 { return 0 }
+    Raw.st32(p, if l == std.u64.MAX { Raw.ld32(Raw.g() + G_UTF8) } else { Raw.ld32(l) })
+    p
+}
+@export("blc_freelocale") pub fn c_freelocale(l: u64) needs { Raw } { Raw.pub_free(l) }
+@export("blc_uselocale") @overflow(wrap) pub fn c_uselocale(l: u64) -> u64 needs { Raw } {
+    let p = Raw.tp() + T_LOCALE
+    let old = Raw.ld64(p)
+    if l != 0 { Raw.st64(p, if l == std.u64.MAX { 0 } else { l }) }
+    if old == 0 { std.u64.MAX } else { old }
+}
+@export("blc___ctype_get_mb_cur_max") pub fn c_mb_cur_max() -> u64 needs { Raw } { if utf8() { 6 } else { 1 } }
+@export("blc_nl_langinfo") @overflow(wrap) pub fn c_nl_langinfo(what: i32) -> u64 needs { Raw } {
+    let i = what & 0xffff
+    if what == 14 { return if utf8() { Raw.at("UTF-8\0") } else { Raw.at("ANSI_X3.4-1968\0") } }
+    if (what >> 16) == 2 {
+        if i < 7 { return short_name(DAYS, i, 7) }
+        if i < 14 { return nth(DAYS, i - 7, 7) }
+        if i < 26 { return short_name(MONTHS, i - 14, 12) }
+        if i < 38 { return nth(MONTHS, i - 26, 12) }
+        return match i { 38 => Raw.at("AM\0"), 39 => Raw.at("PM\0"), 40 => Raw.at("%a %b %e %H:%M:%S %Y\0"), 41 => Raw.at("%m/%d/%y\0"), 42 => Raw.at("%H:%M:%S\0"), 43 => Raw.at("%I:%M:%S %p\0"), _ => Raw.at("\0") }
+    }
+    match what { 0x10000 => Raw.at(".\0"), 0x50000 => Raw.at("^[yY]\0"), 0x50001 => Raw.at("^[nN]\0"), 0x4000f => Raw.at("-\0"), _ => Raw.at("\0") }
+}
+/// The first three letters of a day or month, in a table made at first use.
+@overflow(wrap) fn short_name(list: str, i: i32, n: i32) -> u64 needs { Raw } {
+    let p = Raw.locale_text() + 768 + (if n == 7 { i } else { i + 7 }).to_u64() * 4
+    let s = nth(list, i, n)
+    Raw.st8(p, Raw.ld8(s))
+    Raw.st8(p + 1, Raw.ld8(s + 1))
+    Raw.st8(p + 2, Raw.ld8(s + 2))
+    p
+}
+/// struct lconv: ten strings, then fourteen numbers that all say "not available".
+@export("blc_localeconv") @overflow(wrap) pub fn c_localeconv() -> u64 needs { Raw } {
+    let p = Raw.locale_text() + 900
+    for i in 0..10 { Raw.st64(p + i * 8, Raw.at("\0")) }
+    Raw.st64(p, Raw.at(".\0"))
+    let _ = fill(p + 80, 127, 14)
+    p
+}
+@export("blc_strcoll") pub fn c_strcoll(a: u64, b: u64) -> i32 needs { Raw } { compare_text(a, b, std.u64.MAX) }
+@export("blc_wcscoll") pub fn c_wcscoll(a: u64, b: u64) -> i32 needs { Raw } { c_wcscmp(a, b) }

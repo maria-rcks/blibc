@@ -62,6 +62,18 @@ declare void @blc_on_cancel(i32, i64, i64)
 declare void @blc_on_ids(i32)
 define i64 @blp_thread_entry() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_thread_entry to i64) }
 define i64 @blp_on_cancel() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_cancel to i64) }
+; setlocale's answer for mixed locales, short day and month names, struct lconv
+@blc_locale_text = internal global [1024 x i8] zeroinitializer, align 8
+define i64 @blp_locale_text() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_locale_text to i64) }
+declare i32 @blc_glob_order(i64, i64)
+define i64 @blp_glob_order() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_glob_order to i64) }
+; answers that functions like getpwnam and getmntent own, and where the system log is
+@blc_records = internal global [5120 x i8] zeroinitializer, align 64
+define i64 @blp_records() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_records to i64) }
+@error_message_count = weak global i32 0, align 4
+@error_print_progname = weak global ptr null, align 8
+@error_one_per_line = weak global i32 0, align 4
+define i64 @blp_error_count() alwaysinline nounwind { ret i64 ptrtoint (ptr @error_message_count to i64) }
 declare void @blc_once_undo(i64)
 define i64 @blp_once_undo() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_once_undo to i64) }
 define i64 @blp_on_ids() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_ids to i64) }

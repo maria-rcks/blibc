@@ -108,3 +108,210 @@ define weak x86_fp80 @strtold(i64 %s, i64 %e) nounwind {
   %r = load x86_fp80, ptr %b, align 16
   ret x86_fp80 %r
 }
+declare i32 @blc_vsscanf(i64, i64, i64)
+declare i32 @blc___isoc23_vsscanf(i64, i64, i64)
+define weak i32 @sscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vsscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc99_sscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vsscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc23_sscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___isoc23_vsscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc_vfscanf(i64, i64, i64)
+declare i32 @blc___isoc23_vfscanf(i64, i64, i64)
+define weak i32 @fscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vfscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc99_fscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vfscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc23_fscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___isoc23_vfscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc_vscanf(i64, i64)
+declare i32 @blc___isoc23_vscanf(i64, i64)
+define weak i32 @scanf(i64 %a0, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vscanf(i64 %a0, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc99_scanf(i64 %a0, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vscanf(i64 %a0, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc23_scanf(i64 %a0, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___isoc23_vscanf(i64 %a0, i64 %v)
+  ret i32 %r
+}
+declare i32 @blc_execl_all(i32, i64, i64, i64)
+declare void @blc_vsyslog(i32, i64, i64)
+declare void @blc_verr_all(i32, i32, i32, i64, i64)
+declare void @blc_verror_all(i32, i32, i64, i32, i64, i64)
+declare i64 @blc___errno_location()
+define weak i32 @execl(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_execl_all(i32 0, i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @execle(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_execl_all(i32 1, i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @execlp(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_execl_all(i32 2, i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak void @syslog(i32 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_vsyslog(i32 %a0, i64 %a1, i64 %v)
+  ret void
+}
+define weak void @__syslog_chk(i32 %a0, i32 %a1, i64 %a2, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_vsyslog(i32 %a0, i64 %a2, i64 %v)
+  ret void
+}
+define internal i32 @blc_errno_now() nounwind {
+  %a = call i64 @blc___errno_location()
+  %p = inttoptr i64 %a to ptr
+  %e = load i32, ptr %p, align 4
+  ret i32 %e
+}
+define weak void @err(i32 %c, i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 %c, i32 1, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @verr(i32 %c, i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 %c, i32 1, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @errx(i32 %c, i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 %c, i32 0, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @verrx(i32 %c, i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 %c, i32 0, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @warn(i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 -1, i32 1, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @vwarn(i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 -1, i32 1, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @warnx(i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 -1, i32 0, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @vwarnx(i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 -1, i32 0, i32 %e, i64 %f, i64 %v)
+  ret void
+}
+define weak void @errc(i32 %c, i32 %n, i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 %c, i32 1, i32 %n, i64 %f, i64 %v)
+  ret void
+}
+define weak void @verrc(i32 %c, i32 %n, i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 %c, i32 1, i32 %n, i64 %f, i64 %v)
+  ret void
+}
+define weak void @warnc(i32 %n, i64 %f, ...) nounwind {
+  %e = call i32 @blc_errno_now()
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verr_all(i32 -1, i32 1, i32 %n, i64 %f, i64 %v)
+  ret void
+}
+define weak void @vwarnc(i32 %n, i64 %f, i64 %v) nounwind {
+  %e = call i32 @blc_errno_now()
+  call void @blc_verr_all(i32 -1, i32 1, i32 %n, i64 %f, i64 %v)
+  ret void
+}
+define weak void @error(i32 %c, i32 %n, i64 %f, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verror_all(i32 %c, i32 %n, i64 0, i32 0, i64 %f, i64 %v)
+  ret void
+}
+define weak void @error_at_line(i32 %c, i32 %n, i64 %file, i32 %line, i64 %f, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  call void @blc_verror_all(i32 %c, i32 %n, i64 %file, i32 %line, i64 %f, i64 %v)
+  ret void
+}

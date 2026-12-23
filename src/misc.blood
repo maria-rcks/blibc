@@ -1,0 +1,389 @@
+/// What fits nowhere else: the system log, daemons, System V objects, old interfaces.
+namespace libc;
+
+priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, options, facility, mask, name
+@export("blc_openlog") @overflow(wrap) pub fn c_openlog(name: u64, opts: u32, facility: u32) needs { Raw } {
+    let p = Raw.records() + LOG
+    Raw.st64(p + 24, name)
+    Raw.st32(p + 8, opts)
+    if facility != 0 && (facility & 0xfffffc07) == 0 { Raw.st32(p + 12, facility) }
+    if (opts & 8) != 0 { let _ = log_connect() }
+}
+@export("blc_closelog") @overflow(wrap) pub fn c_closelog() needs { Raw } { let p = Raw.records() + LOG; if Raw.ld64(p) != 0 { let _ = Raw.sys1(3, Raw.ld64(p) - 1); Raw.st64(p, 0) }; Raw.st64(p + 24, 0) }
+@export("blc_setlogmask") @overflow(wrap) pub fn c_setlogmask(m: u32) -> i32 needs { Raw } { let p = Raw.records() + LOG + 16; let old = Raw.ld32(p); if m != 0 { Raw.st32(p, m ^ 255) }; (old ^ 255).to_i32() }
+@overflow(wrap) fn log_connect() -> bool needs { Raw } {
+    let p = Raw.records() + LOG
+    if Raw.ld64(p) != 0 { return true }
+    let fd = Raw.sys3(41, 1, 0x80002, 0)
+    if fd < 0 { return false }
+    let b: [u8; 110] = [0u8; 110]
+    let a = Raw.addr(mut b)
+    Raw.st16(a, 1)
+    let _ = c_strcpy(a + 2, Raw.at("/dev/log\0"))
+    if Raw.sys3(42, fd.to_u64(), a, 110) < 0 { let _ = Raw.sys1(3, fd.to_u64()); return false }
+    Raw.st64(p, fd.to_u64() + 1)
+    true
+}
+@export("blc_vsyslog") @overflow(wrap) pub fn c_vsyslog(pri: u32, fmt: u64, va: u64) needs { Raw } {
+    let p = Raw.records() + LOG
+    if ((Raw.ld32(p + 16) >> (pri & 7)) & 1) != 0 || (pri & 0xfffffc00) != 0 { return }
+    let e = errno()
+    lock(p + 20)
+    let opts = Raw.ld32(p + 8)
+    let fac = if (pri & 0x3f8) != 0 { 0 } else if Raw.ld32(p + 12) != 0 { Raw.ld32(p + 12) } else { 8 }
+    let b: [u8; 2048] = [0u8; 2048]
+    let s = Raw.addr(mut b)
+    Raw.st8(s, 0x3c)
+    add_decimal(s + 1, (pri | fac).to_u64())
+    let _ = c_strcat(s, Raw.at(">\0"))
+    let t: [u8; 72] = [0u8; 72]
+    let tm = Raw.addr(mut t)
+    let _ = c_time(tm + 56)
+    let _ = c_gmtime_r(tm + 56, tm)
+    let _ = c_localtime_r(tm + 56, tm)
+    let k = length(s)
+    k += c_strftime(s + k, 40, Raw.at("%h %e %T \0"), tm)
+    let head = k
+    let name = if Raw.ld64(p + 24) != 0 { Raw.ld64(p + 24) } else { Raw.ld64(Raw.g_progname()) }
+    k += c_strlcpy(s + k, name, 256)
+    if (opts & 1) != 0 { Raw.st8(s + k, 0x5b); add_decimal(s + k + 1, Raw.sys0(39).to_u64()); k += length(s + k); Raw.st8(s + k, 0x5d); k += 1 }
+    Raw.st8(s + k, 0x3a)
+    Raw.st8(s + k + 1, 32)
+    k += 2
+    set_errno(e)
+    let n = c_vsnprintf(s + k, 2048 - k - 1, fmt, va)
+    if n > 0 { k += if n.to_u64() < 2048 - k - 1 { n.to_u64() } else { 2048 - k - 2 } }
+    if k > 0 && Raw.ld8(s + k - 1) == 10 { k -= 1 }
+    let sent = log_connect() && Raw.sys6(44, Raw.ld64(p) - 1, s, k, 0x4000, 0, 0) >= 0
+    if !sent && Raw.ld64(p) != 0 {
+        // the logger was restarted: once more
+        let _ = Raw.sys1(3, Raw.ld64(p) - 1)
+        Raw.st64(p, 0)
+        sent = log_connect() && Raw.sys6(44, Raw.ld64(p) - 1, s, k, 0x4000, 0, 0) >= 0
+    }
+    Raw.st8(s + k, 10)
+    if (opts & 0x20) != 0 { let _ = Raw.sys3(1, 2, s + head, k - head + 1) }
+    if !sent && (opts & 2) != 0 { let fd = Raw.sys4(257, 0, Raw.at("/dev/console\0"), 0x80101, 0); if fd >= 0 { let _ = Raw.sys3(1, fd.to_u64(), s + head, k - head + 1); let _ = Raw.sys1(3, fd.to_u64()) } }
+    unlock(p + 20)
+    set_errno(e)
+}
+@export("blc___vsyslog_chk") pub fn c_vsyslog_chk(pri: u32, how: i32, fmt: u64, va: u64) needs { Raw } { c_vsyslog(pri, fmt, va) }
+
+@export("blc_daemon") pub fn c_daemon(stay: i32, keep: i32) -> i32 needs { Raw } {
+    let r = c_fork()
+    if r < 0 { return -1 }
+    if r > 0 { c__exit(0) }
+    if ret(Raw.sys0(112)) < 0 { return -1 }
+    if stay == 0 { let _ = Raw.sys1(80, Raw.at("/\0")) }
+    if keep == 0 {
+        let fd = Raw.sys4(257, 0, Raw.at("/dev/null\0"), 2, 0)
+        if ret(fd) < 0 { return -1 }
+        for i in 0..3 { let _ = Raw.sys2(33, fd.to_u64(), i) }
+        if fd > 2 { let _ = Raw.sys1(3, fd.to_u64()) }
+    }
+    0
+}
+
+/// err, warn and their relatives: "PROGRAM: text: reason". kind 1 adds the reason, `code` below 0 returns.
+@export("blc_verr_all") @overflow(wrap) pub fn c_verr_all(code: i32, kind: i32, e: i32, fmt: u64, va: u64) needs { Raw } {
+    let f = Raw.ld64(Raw.v_stderr())
+    let b: [u8; 1024] = [0u8; 1024]
+    let p = Raw.addr(mut b)
+    let _ = c_strlcpy(p, Raw.ld64(Raw.g_progname()), 200)
+    let _ = c_strcat(p, Raw.at(": \0"))
+    let n = length(p)
+    if fmt != 0 { let _ = c_vsnprintf(p + n, 1024 - n, fmt, va) }
+    let _ = c_fputs(p, f)
+    if kind == 1 { if fmt != 0 { let _ = c_fputs(Raw.at(": \0"), f) }; let _ = c_fputs(c_strerror(e), f) }
+    let _ = c_fputc(10, f)
+    if code >= 0 { c_exit(code) }
+}
+/// GNU's error(): flushes standard output, then "PROGRAM: text: reason", and may end the program.
+@export("blc_verror_all") @overflow(wrap) pub fn c_verror_all(code: i32, e: i32, file: u64, line: u32, fmt: u64, va: u64) needs { Raw } {
+    let _ = c_fflush(Raw.ld64(Raw.v_stdout()))
+    let f = Raw.ld64(Raw.v_stderr())
+    let _ = c_fputs(Raw.ld64(Raw.g_progfull()), f)
+    let _ = c_fputs(if file == 0 { Raw.at(": \0") } else { Raw.at(":\0") }, f)
+    if file != 0 {
+        let b: [u8; 24] = [0u8; 24]
+        let p = Raw.addr(mut b)
+        add_decimal(p, line.to_u64())
+        let _ = c_fputs(file, f)
+        let _ = c_fputs(Raw.at(":\0"), f)
+        let _ = c_fputs(p, f)
+        let _ = c_fputs(Raw.at(": \0"), f)
+    }
+    let _ = c_vfprintf(f, fmt, va)
+    let c = Raw.v_error_count()
+    Raw.st32(c, Raw.ld32(c) + 1)
+    if e != 0 { let _ = c_fputs(Raw.at(": \0"), f); let _ = c_fputs(c_strerror(e), f) }
+    let _ = c_fputc(10, f)
+    if code != 0 { c_exit(code) }
+}
+
+/// execl and friends: `va` holds the words after the first. kind 0 path, 1 with an environment, 2 along PATH.
+@export("blc_execl_all") @overflow(wrap) pub fn c_execl_all(kind: i32, path: u64, first: u64, va: u64) -> i32 needs { Raw } {
+    let c: [u8; 24] = [0u8; 24]
+    let p = Raw.addr(mut c)
+    let _ = copy(p, va, 24)
+    let n: u64 = 1
+    if first != 0 { while va_word(p) != 0 { n += 1 } }
+    let size = (n + 1) * 8
+    let r = Raw.sys6(9, 0, size, 3, 0x22, std.u64.MAX, 0)
+    if ret(r) < 0 { return -1 }
+    let a = r.to_u64()
+    Raw.st64(a, first)
+    if first != 0 { let i: u64 = 1; loop { let w = va_word(va); Raw.st64(a + i * 8, w); if w == 0 { break }; i += 1 } }
+    let e = if kind == 1 { va_word(va) } else { Raw.ld64(Raw.g_environ()) }
+    let x = if kind == 2 { c_execvpe(path, a, e) } else { ret32(Raw.sys3(59, path, a, e)) }
+    let _ = Raw.sys2(11, a, size)
+    x
+}
+
+@export("blc_shmget") pub fn c_shmget(k: u64, n: u64, f: u64) -> i32 needs { Raw } { ret32(Raw.sys3(29, k, n, f)) }
+@export("blc_shmat") pub fn c_shmat(id: u64, p: u64, f: u64) -> i64 needs { Raw } { ret(Raw.sys3(30, id, p, f)) }
+@export("blc_shmctl") pub fn c_shmctl(id: u64, c: u64, b: u64) -> i32 needs { Raw } { ret32(Raw.sys3(31, id, c, b)) }
+@export("blc_shmdt") pub fn c_shmdt(p: u64) -> i32 needs { Raw } { ret32(Raw.sys1(67, p)) }
+@export("blc_semget") pub fn c_semget(k: u64, n: u64, f: u64) -> i32 needs { Raw } { ret32(Raw.sys3(64, k, n, f)) }
+@export("blc_semop") pub fn c_semop(id: u64, p: u64, n: u64) -> i32 needs { Raw } { ret32(Raw.sys3(65, id, p, n)) }
+@export("blc_semtimedop") pub fn c_semtimedop(id: u64, p: u64, n: u64, t: u64) -> i32 needs { Raw } { ret32(Raw.sys4(220, id, p, n, t)) }
+@export("blc_semctl") pub fn c_semctl(id: u64, n: u64, c: u64, v: u64) -> i32 needs { Raw } { ret32(Raw.sys4(66, id, n, c, v)) }
+@export("blc_msgget") pub fn c_msgget(k: u64, f: u64) -> i32 needs { Raw } { ret32(Raw.sys2(68, k, f)) }
+@export("blc_msgsnd") pub fn c_msgsnd(id: u64, p: u64, n: u64, f: u64) -> i32 needs { Raw } { ret32(cancellable(69, id, p, n, f, 0, 0)) }
+@export("blc_msgrcv") pub fn c_msgrcv(id: u64, p: u64, n: u64, t: u64, f: u64) -> i64 needs { Raw } { ret(cancellable(70, id, p, n, t, f, 0)) }
+@export("blc_msgctl") pub fn c_msgctl(id: u64, c: u64, b: u64) -> i32 needs { Raw } { ret32(Raw.sys3(71, id, c, b)) }
+@export("blc_ftok") @overflow(wrap) pub fn c_ftok(path: u64, id: u32) -> i32 needs { Raw } {
+    let b: [u8; 144] = [0u8; 144]
+    let s = Raw.addr(mut b)
+    if c_stat(path, s) < 0 { return -1 };
+    ((Raw.ld64(s + 8).to_u32() & 0xffff) | ((Raw.ld64(s).to_u32() & 255) << 16) | (id << 24)).to_i32()
+}
+
+@export("blc_klogctl") pub fn c_klogctl(t: u64, p: u64, n: u64) -> i32 needs { Raw } { ret32(Raw.sys3(103, t, p, n)) }
+@export("blc_reboot") pub fn c_reboot(how: u64) -> i32 needs { Raw } { ret32(Raw.sys4(169, 0xfee1dead, 672274793, how, 0)) }
+@export("blc_settimeofday") pub fn c_settimeofday(tv: u64, tz: u64) -> i32 needs { Raw } { ret32(Raw.sys2(164, tv, tz)) }
+@export("blc_stime") pub fn c_stime(t: u64) -> i32 needs { Raw } { let b: [u8; 16] = [0u8; 16]; let p = Raw.addr(mut b); Raw.st64(p, Raw.ld64(t)); ret32(Raw.sys2(227, 0, p)) }
+@export("blc_wait3") pub fn c_wait3(st: u64, f: u64, u: u64) -> i32 needs { Raw } { c_wait4(std.u64.MAX, st, f, u) }
+@export("blc_recv") pub fn c_recv(fd: u64, p: u64, n: u64, f: u64) -> i64 needs { Raw } { c_recvfrom(fd, p, n, f, 0, 0) }
+@export("blc_send") pub fn c_send(fd: u64, p: u64, n: u64, f: u64) -> i64 needs { Raw } { c_sendto(fd, p, n, f, 0, 0) }
+@export("blc_sched_getaffinity") @overflow(wrap) pub fn c_sched_getaffinity(pid: u64, n: u64, set: u64) -> i32 needs { Raw } {
+    let r = ret(Raw.sys3(204, pid, if n < 0x7fffffff { n } else { 0x7fffffff }, set))
+    if r < 0 { return -1 }
+    let _ = fill(set + r.to_u64(), 0, n - r.to_u64())
+    0
+}
+@export("blc___sched_cpucount") @overflow(wrap) pub fn c_cpucount(n: u64, set: u64) -> i32 needs { Raw } { let k: u64 = 0; for i in 0..n / 8 { k += std.u64.popcount(Raw.ld64(set + i * 8)) }; k.to_i32() }
+@export("blc___sched_cpualloc") @overflow(wrap) pub fn c_cpualloc(n: u64) -> u64 needs { Raw } { Raw.pub_malloc((n + 63) / 64 * 8) }
+@export("blc___sched_cpufree") pub fn c_cpufree(p: u64) needs { Raw } { Raw.pub_free(p) }
+@export("blc_sched_getcpu") pub fn c_sched_getcpu() -> i32 needs { Raw } { let b: [u8; 8] = [0u8; 8]; let p = Raw.addr(mut b); if ret(Raw.sys3(309, p, 0, 0)) < 0 { -1 } else { Raw.ld32(p).to_i32() } }
+@export("blc_sched_rr_get_interval") pub fn c_rr_interval(pid: u64, t: u64) -> i32 needs { Raw } { ret32(Raw.sys2(148, pid, t)) }
+@export("blc_clock_getcpuclockid") @overflow(wrap) pub fn c_clock_getcpuclockid(pid: u32, out: u64) -> i32 needs { Raw } {
+    let id = ((pid ^ 0xffffffff) << 3) | 2
+    let b: [u8; 16] = [0u8; 16]
+    let r = Raw.sys2(229, id.to_i32().to_i64().to_u64(), Raw.addr(mut b))
+    if r == -22 { return ESRCH }
+    if r != 0 { return (0 - r).to_i32() }
+    Raw.st32(out, id)
+    0
+}
+@export("blc_gethostid") @overflow(wrap) pub fn c_gethostid() -> i64 needs { Raw } {
+    let fd = Raw.sys4(257, 0, Raw.at("/etc/hostid\0"), 0x80000, 0)
+    if fd < 0 { return 0 }
+    let b: [u8; 4] = [0u8; 4]
+    let p = Raw.addr(mut b)
+    let _ = Raw.sys3(0, fd.to_u64(), p, 4)
+    let _ = Raw.sys1(3, fd.to_u64())
+    Raw.ld32(p).to_i32().to_i64()
+}
+@export("blc_getdomainname") @overflow(wrap) pub fn c_getdomainname(p: u64, n: u64) -> i32 needs { Raw } { let b: [u8; 400] = [0u8; 400]; let u = Raw.addr(mut b); let _ = Raw.sys1(63, u); let _ = c_strncpy(p, u + 325, n); 0 }
+@export("blc_setdomainname") pub fn c_setdomainname(p: u64, n: u64) -> i32 needs { Raw } { ret32(Raw.sys2(171, p, n)) }
+@export("blc_getloadavg") @overflow(wrap) pub fn c_getloadavg(out: u64, n: i32) -> i32 needs { Raw } {
+    let b: [u8; 128] = [0u8; 128]
+    let p = Raw.addr(mut b)
+    if ret(Raw.sys1(99, p)) < 0 { return -1 }
+    let k = if n > 3 { 3 } else if n < 0 { 0 } else { n }
+    for i in 0..k.to_u64() { Raw.st64(out + i * 8, (Raw.ld64(p + 8 + i * 8).to_f64() / 65536.0).to_bits()) }
+    k
+}
+@export("blc_gnu_dev_major") @overflow(wrap) pub fn c_dev_major(d: u64) -> u32 needs { Raw } { (((d >> 8) & 0xfff) | ((d >> 32) & 0xfffff000)).to_u32() }
+@export("blc_gnu_dev_minor") @overflow(wrap) pub fn c_dev_minor(d: u64) -> u32 needs { Raw } { ((d & 255) | ((d >> 12) & 0xffffff00)).to_u32() }
+@export("blc_gnu_dev_makedev") @overflow(wrap) pub fn c_dev_makedev(a: u32, b: u32) -> u64 needs { Raw } { let x = a.to_u64(); let y = b.to_u64(); ((x & 0xfff) << 8) | ((x & 0xfffff000) << 32) | (y & 255) | ((y & 0xffffff00) << 12) }
+@export("blc___poll_chk") @overflow(wrap) pub fn c_poll_chk(p: u64, n: u64, ms: u64, room: u64) -> i32 needs { Raw } { if room / 8 < n { c_chk_fail() }; c_poll(p, n, ms) }
+@export("blc___fread_chk") @overflow(wrap) pub fn c_fread_chk(p: u64, room: u64, size: u64, n: u64, f: u64) -> u64 needs { Raw } { if std.u64.mul_hi(size, n) != 0 || size * n > room { c_chk_fail() }; c_fread(p, size, n, f) }
+@export("blc___fgets_chk") @overflow(wrap) pub fn c_fgets_chk(p: u64, room: u64, n: i32, f: u64) -> u64 needs { Raw } { if n > 0 && n.to_u64() > room { c_chk_fail() }; c_fgets(p, n, f) }
+@export("blc___read_chk") pub fn c_read_chk(fd: u64, p: u64, n: u64, room: u64) -> i64 needs { Raw } { if n > room { c_chk_fail() }; c_read(fd, p, n) }
+@export("blc___pread_chk") pub fn c_pread_chk(fd: u64, p: u64, n: u64, off: u64, room: u64) -> i64 needs { Raw } { if n > room { c_chk_fail() }; c_pread64(fd, p, n, off) }
+@export("blc___recv_chk") pub fn c_recv_chk(fd: u64, p: u64, n: u64, room: u64, f: u64) -> i64 needs { Raw } { if n > room { c_chk_fail() }; c_recv(fd, p, n, f) }
+@export("blc___readlink_chk") pub fn c_readlink_chk(path: u64, p: u64, n: u64, room: u64) -> i64 needs { Raw } { if n > room { c_chk_fail() }; c_readlink(path, p, n) }
+@export("blc___readlinkat_chk") pub fn c_readlinkat_chk(d: u64, path: u64, p: u64, n: u64, room: u64) -> i64 needs { Raw } { if n > room { c_chk_fail() }; c_readlinkat(d, path, p, n) }
+@export("blc___getcwd_chk") pub fn c_getcwd_chk(p: u64, n: u64, room: u64) -> u64 needs { Raw } { if n > room { c_chk_fail() }; c_getcwd(p, n) }
+@export("blc___gethostname_chk") pub fn c_gethostname_chk(p: u64, n: u64, room: u64) -> i32 needs { Raw } { if n > room { c_chk_fail() }; c_gethostname(p, n) }
+@export("blc___fdelt_chk") pub fn c_fdelt_chk(d: i64) -> i64 needs { Raw } { if d < 0 || d >= 1024 { c_chk_fail() }; d / 64 }
+@export("blc___cmsg_nxthdr") @overflow(wrap) pub fn c_cmsg_nxthdr(m: u64, c: u64) -> u64 needs { Raw } {
+    let n = Raw.ld64(c)
+    if n < 16 { return 0 }
+    let p = c + ((n + 7) & 0xfffffffffffffff8)
+    let end = Raw.ld64(m + 32) + Raw.ld64(m + 40)
+    if p + 16 > end || p + ((Raw.ld64(p) + 7) & 0xfffffffffffffff8) > end { 0 } else { p }
+}
+@export("blc_sigisemptyset") pub fn c_sigisemptyset(m: u64) -> i32 needs { Raw } { if Raw.ld64(m) == 0 { 1 } else { 0 } }
+@export("blc_sigandset") pub fn c_sigandset(o: u64, a: u64, b: u64) -> i32 needs { Raw } { let v = Raw.ld64(a) & Raw.ld64(b); let _ = fill(o, 0, 128); Raw.st64(o, v); 0 }
+@export("blc_sigorset") pub fn c_sigorset(o: u64, a: u64, b: u64) -> i32 needs { Raw } { let v = Raw.ld64(a) | Raw.ld64(b); let _ = fill(o, 0, 128); Raw.st64(o, v); 0 }
+@overflow(wrap) fn one_signal(sig: i32, how: u64) -> i32 needs { Raw } { let b: [u8; 128] = [0u8; 128]; let m = Raw.addr(mut b); if set_bit(m, sig, 1) < 0 { return -1 }; c_sigprocmask(how, m, 0) }
+@export("blc_sighold") pub fn c_sighold(s: i32) -> i32 needs { Raw } { one_signal(s, 0) }
+@export("blc_sigrelse") pub fn c_sigrelse(s: i32) -> i32 needs { Raw } { one_signal(s, 1) }
+@export("blc_sigignore") pub fn c_sigignore(s: i32) -> i32 needs { Raw } { if set_handler(s, 1, 0) == std.u64.MAX { -1 } else { 0 } }
+@export("blc_sigset") pub fn c_sigset(s: i32, f: u64) -> u64 needs { Raw } {
+    let b: [u8; 256] = [0u8; 256]
+    let m = Raw.addr(mut b)
+    if set_bit(m, s, 1) < 0 { return std.u64.MAX }
+    if f == 2 { if c_sigprocmask(0, m, m + 128) < 0 { return std.u64.MAX }; if set_bit(m + 128, s, 2) == 1 { return 2 }; let a: [u8; 152] = [0u8; 152]; let p = Raw.addr(mut a); let _ = c_sigaction(s, 0, p); return Raw.ld64(p) }
+    let old = set_handler(s, f, 0)
+    if old == std.u64.MAX || c_sigprocmask(1, m, m + 128) < 0 { return std.u64.MAX }
+    if set_bit(m + 128, s, 2) == 1 { 2 } else { old }
+}
+@export("blc___xpg_sigpause") pub fn c_xpg_sigpause(s: i32) -> i32 needs { Raw } { let b: [u8; 128] = [0u8; 128]; let m = Raw.addr(mut b); if c_sigprocmask(0, 0, m) < 0 || set_bit(m, s, 0) < 0 { return -1 }; c_sigsuspend(m) }
+@export("blc_siginterrupt") @overflow(wrap) pub fn c_siginterrupt(s: i32, on: i32) -> i32 needs { Raw } { let b: [u8; 152] = [0u8; 152]; let a = Raw.addr(mut b); if c_sigaction(s, 0, a) < 0 { return -1 }; let f = Raw.ld32(a + 136); Raw.st32(a + 136, if on != 0 { f & 0xefffffff } else { f | 0x10000000 }); c_sigaction(s, a, 0) }
+@export("blc_pselect") @overflow(wrap) pub fn c_pselect(n: u64, r: u64, w: u64, x: u64, t: u64, mask: u64) -> i32 needs { Raw } {
+    let b: [u8; 32] = [0u8; 32]
+    let p = Raw.addr(mut b)
+    if t != 0 { Raw.st64(p, Raw.ld64(t)); Raw.st64(p + 8, Raw.ld64(t + 8)) }
+    Raw.st64(p + 16, mask)
+    Raw.st64(p + 24, 8)
+    ret32(cancellable(270, n, r, w, x, if t == 0 { 0 } else { p }, p + 16))
+}
+@export("blc_epoll_pwait") pub fn c_epoll_pwait(e: u64, v: u64, n: u64, ms: u64, m: u64) -> i32 needs { Raw } { ret32(cancellable(281, e, v, n, ms, m, 8)) }
+@export("blc_epoll_create") pub fn c_epoll_create(n: i32) -> i32 needs { Raw } { if n <= 0 { set_errno(EINVAL); return -1 }; ret32(Raw.sys1(291, 0)) }
+@export("blc_signalfd") pub fn c_signalfd(fd: u64, m: u64, f: u64) -> i32 needs { Raw } { ret32(Raw.sys4(289, fd, m, 8, f)) }
+@export("blc_inotify_init") pub fn c_inotify_init() -> i32 needs { Raw } { ret32(Raw.sys1(294, 0)) }
+@export("blc_umount") pub fn c_umount(p: u64) -> i32 needs { Raw } { ret32(Raw.sys2(166, p, 0)) }
+@export("blc_ptrace") @overflow(wrap) pub fn c_ptrace(r: u64, pid: u64, a: u64, d: u64) -> i64 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    let peek = r > 0 && r < 4
+    let v = ret(Raw.sys4(101, r, pid, a, if peek { p } else { d }))
+    if peek && v >= 0 { set_errno(0); Raw.ld64(p).to_i64() } else { v }
+}
+@export("blc_getsubopt") @overflow(wrap) pub fn c_getsubopt(at: u64, keys: u64, out: u64) -> i32 needs { Raw } {
+    let s = Raw.ld64(at)
+    Raw.st64(out, 0)
+    if Raw.ld8(s) == 0 { return -1 }
+    let e = find_or_end(s, 0x2c)
+    let v = s
+    while v < e && Raw.ld8(v) != 0x3d { v += 1 }
+    if Raw.ld8(e) != 0 { Raw.st8(e, 0); Raw.st64(at, e + 1) } else { Raw.st64(at, e) }
+    let i: u64 = 0
+    while Raw.ld64(keys + i * 8) != 0 {
+        let k = Raw.ld64(keys + i * 8)
+        if length(k) == v - s && compare(k, s, v - s) == 0 { if v < e { Raw.st64(out, v + 1) }; return i.to_i32() }
+        i += 1
+    }
+    Raw.st64(out, s)
+    -1
+}
+
+/// Reads a time by a format, field by field. Answers where it stopped, or 0 when the text doesn't fit.
+@export("blc_strptime") @overflow(wrap) pub fn c_strptime(s0: u64, fmt: u64, tm: u64) -> u64 needs { Raw } {
+    let st: [u8; 24] = [0u8; 24]
+    let w = Raw.addr(mut st)
+    let e = read_time(s0, fmt, tm, w)
+    if e == 0 { return 0 }
+    // w: afternoon 1 or 2, century plus one, year in it plus one, which date fields came (1 day of month, 2 month, 4 year, 8 day of year)
+    if Raw.ld32(w) != 0 { let h = Raw.ld32(tm + 8) % 12; Raw.st32(tm + 8, if Raw.ld32(w) == 2 { h + 12 } else { h }) }
+    let cen = Raw.ld32(w + 4).to_i32()
+    if cen != 0 { let y = if Raw.ld32(w + 8) != 0 { Raw.ld32(w + 8).to_i32() - 1 } else { Raw.ld32(tm + 20).to_i32() % 100 }; Raw.st32(tm + 20, ((cen - 1 - 19) * 100 + y).to_u32()) }
+    let came = Raw.ld32(w + 12)
+    if (came & 4) != 0 {
+        let y = part(tm, 5) + 1900
+        if (came & 8) != 0 && (came & 3) != 3 { let b: [u8; 56] = [0u8; 56]; let t = Raw.addr(mut b); let _ = split((days_from(y, 1, 1) + part(tm, 7)) * 86400, 0, t); Raw.st32(tm + 12, Raw.ld32(t + 12)); Raw.st32(tm + 16, Raw.ld32(t + 16)); came = came | 3 }
+        if (came & 3) == 3 { let d = days_from(y, part(tm, 4) + 1, part(tm, 3)); let k = (d + 4) % 7; Raw.st32(tm + 24, (if k < 0 { k + 7 } else { k }).to_u32()); Raw.st32(tm + 28, (d - days_from(y, 1, 1)).to_u32()) }
+    }
+    e
+}
+@overflow(wrap) fn time_digits(mut s: u64, lo: i64, hi: i64, most: u32) -> i64 needs { Raw } {
+    while is_space(Raw.ld8(s)) { s += 1 }
+    if !is_digit(Raw.ld8(s)) { return -1 }
+    let v: i64 = 0
+    let n: u32 = 0
+    while n < most && is_digit(Raw.ld8(s)) { v = v * 10 + (Raw.ld8(s) - 0x30).to_i64(); s += 1; n += 1 }
+    if v < lo || v > hi { -1 } else { v }
+}
+@overflow(wrap) fn time_name(mut s: u64, list: str, n: i32) -> i32 needs { Raw } {
+    for i in 0i32..n {
+        let w = nth(list, i, n)
+        let k = length(w)
+        if c_strncasecmp(s, w, k) == 0 { s += k; return i }
+        if c_strncasecmp(s, w, 3) == 0 { s += 3; return i }
+    }
+    -1
+}
+@overflow(wrap) fn read_time(s0: u64, fmt: u64, tm: u64, w: u64) -> u64 needs { Raw } {
+    let s = s0
+    let p = fmt
+    loop {
+        let c = Raw.ld8(p)
+        if c == 0 { return s }
+        p += 1
+        if is_space(c) { while is_space(Raw.ld8(s)) { s += 1 }; continue }
+        if c != 0x25 { if Raw.ld8(s) != c { return 0 }; s += 1; continue }
+        while Raw.ld8(p) == 0x2d || Raw.ld8(p) == 0x5f || Raw.ld8(p) == 0x30 || Raw.ld8(p) == 0x5e || Raw.ld8(p) == 0x23 || Raw.ld8(p) == 0x45 || Raw.ld8(p) == 0x4f { p += 1 }
+        c = Raw.ld8(p)
+        if c == 0 { return 0 }
+        p += 1
+        let v: i64 = 0
+        let sub: u64 = 0
+        match c {
+            0x25 => { if Raw.ld8(s) != 0x25 { return 0 }; s += 1 },
+            0x6e | 0x74 => { while is_space(Raw.ld8(s)) { s += 1 } },
+            0x61 | 0x41 => { let i = time_name(mut s, DAYS, 7); if i < 0 { return 0 }; Raw.st32(tm + 24, i.to_u32()) },
+            0x62 | 0x42 | 0x68 => { let i = time_name(mut s, MONTHS, 12); if i < 0 { return 0 }; Raw.st32(tm + 16, i.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 2) },
+            0x64 | 0x65 => { v = time_digits(mut s, 1, 31, 2); if v < 0 { return 0 }; Raw.st32(tm + 12, v.to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 1) },
+            0x48 | 0x6b => { v = time_digits(mut s, 0, 23, 2); if v < 0 { return 0 }; Raw.st32(tm + 8, v.to_u32()); Raw.st32(w, 0) },
+            0x49 | 0x6c => { v = time_digits(mut s, 1, 12, 2); if v < 0 { return 0 }; Raw.st32(tm + 8, (v % 12).to_u32()) },
+            0x6a => { v = time_digits(mut s, 1, 366, 3); if v < 0 { return 0 }; Raw.st32(tm + 28, (v - 1).to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 8) },
+            0x6d => { v = time_digits(mut s, 1, 12, 2); if v < 0 { return 0 }; Raw.st32(tm + 16, (v - 1).to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 2) },
+            0x4d => { v = time_digits(mut s, 0, 59, 2); if v < 0 { return 0 }; Raw.st32(tm + 4, v.to_u32()) },
+            0x53 => { v = time_digits(mut s, 0, 61, 2); if v < 0 { return 0 }; Raw.st32(tm, v.to_u32()) },
+            0x70 | 0x50 => { let k: u32 = if c_strncasecmp(s, Raw.at("AM"), 2) == 0 { 1 } else if c_strncasecmp(s, Raw.at("PM"), 2) == 0 { 2 } else { return 0 }; Raw.st32(w, k); s += 2 },
+            0x55 | 0x57 | 0x56 => { v = time_digits(mut s, 0, 53, 2); if v < 0 { return 0 } },
+            0x75 => { v = time_digits(mut s, 1, 7, 1); if v < 0 { return 0 }; Raw.st32(tm + 24, (v % 7).to_u32()) },
+            0x77 => { v = time_digits(mut s, 0, 6, 1); if v < 0 { return 0 }; Raw.st32(tm + 24, v.to_u32()) },
+            0x59 => { while is_space(Raw.ld8(s)) { s += 1 }; let neg = Raw.ld8(s) == 0x2d; if neg { s += 1 }; v = time_digits(mut s, 0, 9999, 4); if v < 0 { return 0 }; Raw.st32(tm + 20, ((if neg { 0 - v } else { v }) - 1900).to_u32()); Raw.st32(w + 4, 0); Raw.st32(w + 12, Raw.ld32(w + 12) | 4) },
+            0x79 => { v = time_digits(mut s, 0, 99, 2); if v < 0 { return 0 }; Raw.st32(tm + 20, (if v < 69 { v + 100 } else { v }).to_u32()); Raw.st32(w + 8, (v + 1).to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 4) },
+            0x43 => { v = time_digits(mut s, 0, 99, 2); if v < 0 { return 0 }; Raw.st32(w + 4, (v + 1).to_u32()); Raw.st32(w + 12, Raw.ld32(w + 12) | 4) },
+            0x73 => {
+                let b: [u8; 8] = [0u8; 8]
+                let e = Raw.addr(mut b)
+                if !is_digit(Raw.ld8(s)) { return 0 }
+                let t: [u8; 8] = [0u8; 8]
+                let tp = Raw.addr(mut t)
+                Raw.st64(tp, to_signed(s, e, 10, false).to_u64())
+                s = Raw.ld64(e)
+                if c_localtime_r(tp, tm) == 0 { return 0 }
+            },
+            0x7a => {
+                while is_space(Raw.ld8(s)) { s += 1 }
+                if Raw.ld8(s) == 0x5a { s += 1; Raw.st64(tm + 40, 0) } else {
+                    let neg = Raw.ld8(s) == 0x2d
+                    if !neg && Raw.ld8(s) != 0x2b { return 0 }
+                    s += 1
+                    let n: u32 = 0
+                    while n < 4 && is_digit(Raw.ld8(s)) { v = v * 10 + (Raw.ld8(s) - 0x30).to_i64(); s += 1; n += 1; if n == 2 && Raw.ld8(s) == 0x3a && is_digit(Raw.ld8(s + 1)) { s += 1 } }
+                    if n == 2 { v = v * 100 } else if n != 4 { return 0 }
+                    if v > 1400 || v % 100 >= 60 { return 0 }
+                    let off = (v / 100 * 60 + v % 100) * 60
+                    Raw.st64(tm + 40, (if neg { 0 - off } else { off }).to_u64())
+                }
+            },
+            0x5a => { while Raw.ld8(s) != 0 && !is_space(Raw.ld8(s)) { s += 1 } },
+            0x63 => { sub = Raw.at("%a %b %e %H:%M:%S %Y\0") },
+            0x44 | 0x78 => { sub = Raw.at("%m/%d/%y\0") },
+            0x46 => { sub = Raw.at("%Y-%m-%d\0") },
+            0x52 => { sub = Raw.at("%H:%M\0") },
+            0x54 | 0x58 => { sub = Raw.at("%H:%M:%S\0") },
+            0x72 => { sub = Raw.at("%I:%M:%S %p\0") },
+            _ => { return 0 },
+        }
+        if sub != 0 { s = read_time(s, sub, tm, w); if s == 0 { return 0 } }
+    }
+}
