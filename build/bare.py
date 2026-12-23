@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turns the LLVM IR that `blood build --emit ir` writes into IR for a library without Blood's runtime.
 
-usage: bare.py IR_FOLDER OUT_FOLDER ALIASES
+usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
 
 - `@export("blc_x")` becomes a bare C function: Blood's wrapper saves an arena and a stack of trap
   frames that this library doesn't have.
@@ -9,11 +9,12 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES
   program's own `x` wins and the library's inside calls still reach ours.
 - Functions named *_v3 may use AVX2. Everything else runs on any x86-64.
 - No function may be turned into a call to the C library, since this is it.
+- Every `blp_` function must have the types Blood calls it with: the linker would not say a word.
 - The runtime's own file is left out. Whatever still needs it fails to link.
 """
 import os, re, sys
 
-src, out, aliases = sys.argv[1:4]
+src, out, aliases, prims = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 V3 = '"target-features"="+avx,+avx2,+bmi,+bmi2,+lzcnt,+popcnt"'
 define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
@@ -26,7 +27,7 @@ for f in sorted(os.listdir(src)):
     while i < len(lines):
         l = lines[i]
         if l.startswith('attributes #'):
-            l = l.replace('{', '{ "no-builtins"', 1)
+            l = l.replace('{', '{ "no-builtins"', 1).replace('"target-cpu"="x86-64-v3"', '').replace('"frame-pointer"="all"', '').replace('"frame-pointer"="non-leaf"', '')
         elif l.startswith('@llvm.global_ctors'):
             l = ''
         elif re.match(r'^define .*_v3\$', l):
@@ -42,7 +43,7 @@ for f in sorted(os.listdir(src)):
             sys.exit(f'bare.py: the wrapper of {m[2]} has a shape this script does not know')
         ret, name, params = m[1], m[2], m[3]
         inner, target, args = calls[0].groups()
-        new.append(f'define internal {ret} @blc_{name}({params}) #0 {{')
+        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {{')
         new.append(f'  %r = call fastcc {inner} @{target}({args})')
         new.append('  ret void' if ret == 'void' else f'  ret {ret} %r')
         new.append('}')
@@ -58,6 +59,24 @@ for f in sorted(os.listdir(src)):
     new += [f'@{n} = weak alias {names[old][0]} ({names[old][1]}), ptr @blc_{old}' for n, old in pairs]
     open(f'{out}/{f}', 'w').write('\n'.join(new) + '\n')
 missing = [old for _, old in renames if old not in names]
+def plain(sig):
+    """`i64 (ptr, i32)`, without names and attributes."""
+    ret, args = re.match(r'(?:define|declare) (.*?) ?@blp_\w+\((.*)\)[^)]*$', sig).groups()
+    ret = re.sub(r'\b(hidden|noundef|signext|zeroext|noalias) ?', '', ret).strip()
+    kinds = [re.match(r'\{.*?\}|<.*?>|\S+', re.sub(r'\b(noundef|signext|zeroext) ', '', a.strip()))[0] + (' sret' if 'sret(' in a else '') for a in re.split(r', (?![^{(<]*[})>])', args) if a.strip()]
+    return f"{ret} ({', '.join(kinds)})"
+have = {}
+for f in prims:
+    for l in open(f):
+        if l.startswith('define') and '@blp_' in l:
+            have[re.search(r'@(blp_\w+)', l)[1]] = plain(l.split(' {')[0] if '{ i' not in l else l[:l.rindex(')') + 1])
+for f in sorted(os.listdir(out)):
+    if f.endswith('.ll'):
+        for l in open(f'{out}/{f}'):
+            if l.startswith('declare') and '@blp_' in l:
+                n = re.search(r'@(blp_\w+)', l)[1]
+                if n in have and have[n] != plain(l[:l.rindex(')') + 1]):
+                    sys.exit(f'bare.py: Blood calls {n} as {plain(l[:l.rindex(")") + 1])}, and it is {have[n]}')
 if missing:
     sys.exit('bare.py: aliases of functions that are not there: ' + ' '.join(missing))
 open(f'{out}/public', 'w').write('\n'.join([*names, *(n for n, _ in renames)]) + '\n')

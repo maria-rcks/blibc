@@ -53,14 +53,14 @@ pub const T_ALIVE: u64 = 0xa4      // u32: the kernel writes 0 here and wakes wa
 pub const T_START: u64 = 0xa8
 pub const T_ARG: u64 = 0xb0
 pub const T_CLEANUP: u64 = 0xb8
-pub const T_CACHE: u64 = 0xc0      // malloc's blocks for this thread
 pub const T_CANCEL: u64 = 0xc8
 pub const T_STACK: u64 = 0xd0
 pub const T_STACK_SIZE: u64 = 0xd8
 pub const T_GUARD_SIZE: u64 = 0xe0
 pub const T_DTORS: u64 = 0xe8
 pub const T_KEYS: u64 = 0x100      // 128 values
-pub const T_SIZE: u64 = 0x500
+pub const T_BINS: u64 = 0x500      // malloc: the slab in use for each of 36 sizes
+pub const T_SIZE: u64 = 0x640
 
 /// Whether the processor has AVX2 and its companions.
 @inline(always) pub fn v3() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V3) != 0 }
@@ -96,3 +96,13 @@ pub const ENOSYS: i32 = 38
 pub const EOVERFLOW: i32 = 75
 pub const EILSEQ: i32 = 84
 pub const ETIMEDOUT: i32 = 110
+
+/// For the checks: 0 is the plain form of each function, 1 the AVX2 form, 2 that with `rep movsb`.
+/// Answers 0 when this processor can't.
+@export("blc_test_cpu") @overflow(wrap) pub fn c_test_cpu(mode: u64) -> u64 needs { Raw } {
+    let can = cpu_look()
+    let want = if mode == 0 { CPU_READY } else if mode == 1 { CPU_READY | CPU_V3 } else { CPU_READY | CPU_V3 | CPU_ERMS }
+    if (can & want) != want { return 0 }
+    Raw.st64(Raw.g() + G_CPU, want)
+    want
+}

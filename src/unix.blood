@@ -1,0 +1,156 @@
+/// System calls with something to add: an old interface over a newer call, a result in another form,
+/// a list that has to be built.
+namespace libc;
+
+priv const AT_FDCWD: u64 = 0xffffffffffffff9c
+
+@overflow(wrap) pub fn do_open(dir: u64, path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { ret32(Raw.sys4(257, dir, path, flags, mode)) }
+@export("blc_open3") pub fn c_open3(path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { do_open(AT_FDCWD, path, flags, mode) }
+@export("blc_openat4") pub fn c_openat4(dir: u64, path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { do_open(dir, path, flags, mode) }
+@export("blc___open_2") pub fn c_open_2(path: u64, flags: u64) -> i32 needs { Raw } { do_open(AT_FDCWD, path, flags, 0) }
+@export("blc_fcntl3") pub fn c_fcntl3(fd: u64, cmd: i32, arg: u64) -> i32 needs { Raw } { ret32(Raw.sys3(72, fd, cmd.to_i64().to_u64(), arg)) }
+@export("blc_syscall6") pub fn c_syscall6(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } { ret(Raw.sys6(n, a, b, c, d, e, f)) }
+
+@export("blc_fstatat") pub fn c_fstatat(dir: u64, path: u64, st: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, dir, path, st, flags)) }
+@export("blc_stat") pub fn c_stat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(4, path, st)) }
+@export("blc_lstat") pub fn c_lstat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(6, path, st)) }
+@export("blc_fstat") pub fn c_fstat(fd: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(5, fd, st)) }
+// programs built before glibc 2.33 pass the layout's version first
+@export("blc___xstat") pub fn c_xstat(v: u64, path: u64, st: u64) -> i32 needs { Raw } { c_stat(path, st) }
+@export("blc___lxstat") pub fn c_lxstat(v: u64, path: u64, st: u64) -> i32 needs { Raw } { c_lstat(path, st) }
+@export("blc___fxstat") pub fn c_fxstat(v: u64, fd: u64, st: u64) -> i32 needs { Raw } { c_fstat(fd, st) }
+@export("blc___fxstatat") pub fn c_fxstatat(v: u64, dir: u64, path: u64, st: u64, flags: u64) -> i32 needs { Raw } { c_fstatat(dir, path, st, flags) }
+
+@export("blc_getpid") pub fn c_getpid() -> i32 needs { Raw } { Raw.sys0(39).to_i32() }
+@export("blc_getpgrp") pub fn c_getpgrp() -> i32 needs { Raw } { Raw.sys0(111).to_i32() }
+@export("blc_setpgrp") pub fn c_setpgrp() -> i32 needs { Raw } { ret32(Raw.sys2(109, 0, 0)) }
+@export("blc_getpagesize") pub fn c_getpagesize() -> i32 needs { Raw } { Raw.ld64(Raw.g() + G_PAGE).to_i32() }
+@export("blc_faccessat") pub fn c_faccessat(dir: u64, path: u64, mode: u64, flags: i32) -> i32 needs { Raw } {
+    if flags == 0 { return ret32(Raw.sys3(269, dir, path, mode)) }
+    ret32(Raw.sys4(439, dir, path, mode, flags.to_i64().to_u64()))
+}
+@export("blc_isatty") pub fn c_isatty(fd: u64) -> i32 needs { Raw } {
+    let t: [u8; 64] = [0u8; 64]
+    if ret(Raw.sys3(16, fd, 0x5401, Raw.addr(mut t))) == 0 { 1 } else { 0 }
+}
+@export("blc_getcwd") @overflow(wrap) pub fn c_getcwd(buf: u64, size: u64) -> u64 needs { Raw } {
+    if buf != 0 && size == 0 { set_errno(EINVAL); return 0 }
+    let room = if size == 0 { 4096 } else { size }
+    let p = if buf != 0 { buf } else { Raw.pub_malloc(room) }
+    if p == 0 { return 0 }
+    let r = ret(Raw.sys2(79, p, room))
+    if r < 0 || Raw.ld8(p) != 0x2f {
+        // the kernel says "(unreachable)..." for a folder outside this root
+        if r >= 0 { set_errno(ENOENT) }
+        if buf == 0 { Raw.pub_free(p) }
+        return 0
+    }
+    if buf == 0 && size == 0 {
+        let less = Raw.pub_realloc(p, r.to_u64())
+        return if less == 0 { p } else { less }
+    }
+    p
+}
+@export("blc_nice") @overflow(wrap) pub fn c_nice(by: i32) -> i32 needs { Raw } {
+    let now = 20 - Raw.sys2(140, 0, 0).to_i32()
+    let want = now + by
+    if want > 19 { want = 19 }
+    if want < -20 { want = -20 }
+    let r = Raw.sys3(141, 0, 0, want.to_i64().to_u64())
+    if r < 0 { set_errno(if r == -13 { EPERM } else { (0 - r).to_i32() }); return -1 }
+    want
+}
+@export("blc_getpriority") @overflow(wrap) pub fn c_getpriority(which: u64, who: u64) -> i32 needs { Raw } {
+    let r = ret(Raw.sys2(140, which, who))
+    if r < 0 { -1 } else { 20 - r.to_i32() }
+}
+@export("blc_setpriority") pub fn c_setpriority(which: u64, who: u64, v: u64) -> i32 needs { Raw } { ret32(Raw.sys3(141, which, who, v)) }
+@export("blc_uname") pub fn c_uname(u: u64) -> i32 needs { Raw } { ret32(Raw.sys1(63, u)) }
+@export("blc_gethostname") @overflow(wrap) pub fn c_gethostname(p: u64, n: u64) -> i32 needs { Raw } {
+    let u: [u8; 400] = [0u8; 400]
+    let at = Raw.addr(mut u)
+    let _ = Raw.sys1(63, at)
+    let k = length(at + 65)
+    let _ = copy(p, at + 65, if k + 1 < n { k + 1 } else { n })
+    if k >= n { set_errno(36); -1 } else { 0 }
+}
+@export("blc_waitpid") pub fn c_waitpid(pid: u64, status: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, pid, status, flags, 0)) }
+@export("blc_wait") pub fn c_wait(status: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, std.u64.MAX, status, 0, 0)) }
+@export("blc_wait4") pub fn c_wait4(pid: u64, status: u64, flags: u64, use: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, pid, status, flags, use)) }
+@export("blc_waitid") pub fn c_waitid(kind: u64, id: u64, info: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys5(247, kind, id, info, flags, 0)) }
+@export("blc_setuid") pub fn c_setuid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys1(105, id)) }
+@export("blc_setgid") pub fn c_setgid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys1(106, id)) }
+@export("blc_seteuid") pub fn c_seteuid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys3(117, std.u64.MAX, id, std.u64.MAX)) }
+@export("blc_setegid") pub fn c_setegid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys3(119, std.u64.MAX, id, std.u64.MAX)) }
+@export("blc_poll") pub fn c_poll(fds: u64, n: u64, ms: u64) -> i32 needs { Raw } { ret32(Raw.sys3(7, fds, n, ms)) }
+@export("blc_ppoll") @overflow(wrap) pub fn c_ppoll(fds: u64, n: u64, time: u64, mask: u64) -> i32 needs { Raw } {
+    // the kernel writes the time left into its argument, and C promises not to
+    let t: [u8; 16] = [0u8; 16]
+    let at = Raw.addr(mut t)
+    if time != 0 { Raw.st64(at, Raw.ld64(time)); Raw.st64(at + 8, Raw.ld64(time + 8)) }
+    ret32(Raw.sys5(271, fds, n, if time == 0 { 0 } else { at }, mask, 8))
+}
+@export("blc_select") @overflow(wrap) pub fn c_select(n: u64, r: u64, w: u64, x: u64, tv: u64) -> i32 needs { Raw } { ret32(Raw.sys5(23, n, r, w, x, tv)) }
+@export("blc_lockf") @overflow(wrap) pub fn c_lockf(fd: u64, cmd: i32, len: u64) -> i32 needs { Raw } {
+    let l: [u8; 32] = [0u8; 32]
+    let p = Raw.addr(mut l)
+    Raw.st16(p, if cmd == 0 { 2 } else { 1 })
+    Raw.st16(p + 2, 1)
+    Raw.st64(p + 16, len)
+    if cmd == 3 {
+        if ret(Raw.sys3(72, fd, 5, p)) < 0 { return -1 }
+        if Raw.ld16(p) == 2 || Raw.ld32(p + 24).to_i32() == c_getpid() { return 0 }
+        set_errno(EAGAIN)
+        return -1
+    }
+    ret32(Raw.sys3(72, fd, if cmd == 1 { 7 } else { 6 }, p))
+}
+@export("blc_mkfifo") @overflow(wrap) pub fn c_mkfifo(path: u64, mode: u64) -> i32 needs { Raw } { ret32(Raw.sys4(259, AT_FDCWD, path, (mode & 0xfff) | 0x1000, 0)) }
+@export("blc_mknod") pub fn c_mknod(path: u64, mode: u64, dev: u64) -> i32 needs { Raw } { ret32(Raw.sys4(259, AT_FDCWD, path, mode, dev)) }
+@export("blc_futimens") pub fn c_futimens(fd: u64, times: u64) -> i32 needs { Raw } { ret32(Raw.sys4(280, fd, 0, times, 0)) }
+@export("blc_fchmodat") pub fn c_fchmodat(dir: u64, path: u64, mode: u64, flags: i32) -> i32 needs { Raw } {
+    if flags == 0 { return ret32(Raw.sys3(268, dir, path, mode)) }
+    let r = Raw.sys4(452, dir, path, mode, flags.to_i64().to_u64())
+    if r == -38 { set_errno(95); return -1 }
+    ret32(r)
+}
+@export("blc_remove") pub fn c_remove(path: u64) -> i32 needs { Raw } {
+    let r = Raw.sys1(87, path)
+    if r == -21 { r = Raw.sys1(84, path) }
+    ret32(r)
+}
+@export("blc_posix_fadvise") @overflow(wrap) pub fn c_posix_fadvise(fd: u64, off: u64, len: u64, how: u64) -> i32 needs { Raw } { (0 - Raw.sys4(221, fd, off, len, how)).to_i32() }
+@export("blc_posix_fallocate") @overflow(wrap) pub fn c_posix_fallocate(fd: u64, off: u64, len: u64) -> i32 needs { Raw } { (0 - Raw.sys4(285, fd, 0, off, len)).to_i32() }
+
+/// `sysconf` answers what a program can't know when it is built.
+@export("blc_sysconf") @overflow(wrap) pub fn c_sysconf(what: i32) -> i64 needs { Raw } {
+    if what == 30 { return Raw.ld64(Raw.g() + G_PAGE).to_i64() }
+    if what == 84 || what == 83 {
+        let set: [u8; 1024] = [0u8; 1024]
+        let p = Raw.addr(mut set)
+        let n = Raw.sys3(204, 0, 1024, p)
+        let sum: u64 = 0
+        let i: u64 = 0
+        while i.to_i64() < n { sum += std.u64.popcount(Raw.ld64(p + i)); i += 8 }
+        return if sum == 0 { 1 } else { sum.to_i64() }
+    }
+    if what == 85 || what == 86 {
+        let s: [u8; 128] = [0u8; 128]
+        let p = Raw.addr(mut s)
+        let _ = Raw.sys1(99, p)
+        return (Raw.ld64(p + (if what == 85 { 32 } else { 40 })) * Raw.ld32(p + 104).to_u64() / Raw.ld64(Raw.g() + G_PAGE)).to_i64()
+    }
+    if what == 4 || what == 0 || what == 1 {
+        let s: [u8; 16] = [0u8; 16]
+        let p = Raw.addr(mut s)
+        let _ = Raw.sys2(97, if what == 4 { 7 } else if what == 1 { 6 } else { 3 }, p)
+        let v = Raw.ld64(p).to_i64()
+        if what != 0 { return v }
+        // ARG_MAX: a quarter of the stack limit, and never less than the old fixed value
+        return if v < 0 { 0x7fffffffffffffff } else if v / 4 < 131072 { 131072 } else { v / 4 }
+    }
+    match what {
+        2 => 100, 3 => 65536, 29 => 200809, 60 => 1024, 70 => 1024, 71 => 1024, 67 => 200809, 68 => 200809, 180 => 32, 72 => 1024,
+        75 => 16384, 7 => 1, 8 => 1, 73 => 4, 74 => 1024, 88 => 2048, 9 => 200809, 0x95 => 200809, 190 => 64, _ => { set_errno(EINVAL); -1 },
+    }
+}

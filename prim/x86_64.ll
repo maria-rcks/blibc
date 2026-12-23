@@ -388,13 +388,12 @@ define void @blp_set32_v3(i64 %d, i8 %c) #2 {
 }
 declare <32 x i8> @llvm.umin.v32i8(<32 x i8>, <32 x i8>)
 
-; whole vectors cross as a struct of bytes, which the optimizer turns back into a register
+; whole vectors cross as a struct of bytes (16 of them in two registers, as the ABI says), which the optimizer turns back into a register
 %V16 = type { [16 x i8] }
-define void @blp_ldv16(ptr sret(%V16) %o, i64 %p) #0 {
+define { i64, i64 } @blp_ldv16(i64 %p) #0 {
   %q = inttoptr i64 %p to ptr
-  %v = load <16 x i8>, ptr %q, align 1
-  store <16 x i8> %v, ptr %o, align 1
-  ret void
+  %v = load { i64, i64 }, ptr %q, align 1
+  ret { i64, i64 } %v
 }
 define void @blp_stv16(i64 %p, ptr %i) #0 {
   %q = inttoptr i64 %p to ptr

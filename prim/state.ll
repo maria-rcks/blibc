@@ -10,6 +10,10 @@ define i64 @blp_g() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_g to i64)
 @blc_first = internal global [4096 x i8] zeroinitializer, align 64
 define i64 @blp_first_block() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_first to i64) }
 
+; the first two slabs of the heap, wherever the 64 KiB boundary falls
+@blc_heap = internal global [196608 x i8] zeroinitializer, align 4096
+define i64 @blp_first_heap() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_heap to i64) }
+
 @blc_environ = internal global ptr null, align 8
 @environ = weak alias ptr, ptr @blc_environ
 @__environ = weak alias ptr, ptr @blc_environ
@@ -40,6 +44,14 @@ define i64 @blp_progfull() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_pr
 define i64 @blp_stdin() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stdin to i64) }
 define i64 @blp_stdout() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stdout to i64) }
 define i64 @blp_stderr() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_stderr to i64) }
+define i64 @blp_vstdin() alwaysinline nounwind { ret i64 ptrtoint (ptr @stdin to i64) }
+define i64 @blp_vstdout() alwaysinline nounwind { ret i64 ptrtoint (ptr @stdout to i64) }
+@blc_stdbuf = internal global [2 x [16384 x i8]] zeroinitializer, align 4096
+define i64 @blp_std_buf(i32 %i) alwaysinline nounwind {
+  %p = getelementptr [16384 x i8], ptr @blc_stdbuf, i32 %i
+  %r = ptrtoint ptr %p to i64
+  ret i64 %r
+}
 
 @optarg = weak global ptr null, align 8
 @optind = weak global i32 1, align 4

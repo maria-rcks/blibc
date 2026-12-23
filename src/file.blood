@@ -1,0 +1,656 @@
+/// Streams. The first 216 bytes are glibc's public `struct _IO_FILE`, because `getc_unlocked` and
+/// `putc_unlocked` reach into it from inside programs; the words after it are ours.
+namespace libc;
+
+pub const F_FLAGS: u64 = 0         // u32: the magic number, end of file (0x10) and error (0x20)
+pub const F_RPTR: u64 = 8
+pub const F_REND: u64 = 16
+pub const F_RBASE: u64 = 24
+pub const F_WBASE: u64 = 32
+pub const F_WPTR: u64 = 40
+pub const F_WEND: u64 = 48         // equal to F_WPTR when every byte must pass through `__overflow`
+pub const F_BUF: u64 = 56
+pub const F_BUF_END: u64 = 64
+pub const F_PREV: u64 = 96
+pub const F_CHAIN: u64 = 104
+pub const F_FD: u64 = 112
+pub const F_LOCK: u64 = 216        // u32, then the owner's thread block and how often it holds it
+pub const F_DEPTH: u64 = 220
+pub const F_OWNER: u64 = 224
+pub const F_MODE: u64 = 232        // u32: FM_*
+pub const F_PID: u64 = 236         // u32: popen's child
+pub const F_COOKIE: u64 = 248      // fopencookie: its table. open_memstream: where the program wants the address and size
+
+pub const FM_READ: u32 = 1
+pub const FM_WRITE: u32 = 2
+pub const FM_LINE: u32 = 4
+pub const FM_NONE: u32 = 8         // no buffer
+pub const FM_OWN: u32 = 16         // the buffer came from malloc
+pub const FM_STATIC: u32 = 32      // one of the three standard streams
+pub const FM_SET: u32 = 64         // the kind of buffer is decided
+pub const FM_READING: u32 = 128
+pub const FM_WRITING: u32 = 256
+pub const FM_MEM: u32 = 512
+pub const FM_COOKIE: u32 = 1024
+pub const FM_APPEND: u32 = 2048
+priv const BUF: u64 = 16384
+
+/// The three standard streams exist from the first use of any of them.
+@inline(always) pub fn ready() needs { Raw } { if Raw.ld32(Raw.g() + G_STDIO_READY) == 0 { std_open() } }
+@inline(never) @overflow(wrap) fn std_open() needs { Raw } {
+    let g = Raw.g()
+    let i = Raw.g_stdin()
+    let o = Raw.g_stdout()
+    let e = Raw.g_stderr()
+    file_init(i, 0, FM_READ | FM_STATIC)
+    file_init(o, 1, FM_WRITE | FM_STATIC)
+    file_init(e, 2, FM_WRITE | FM_STATIC | FM_NONE | FM_SET)
+    Raw.st64(e + F_CHAIN, o)
+    Raw.st64(o + F_CHAIN, i)
+    Raw.st64(g + G_FILES, e)
+    Raw.st32(g + G_STDIO_READY, 1)
+}
+@overflow(wrap) fn file_init(f: u64, fd: u32, mode: u32) needs { Raw } {
+    Raw.st32(f + F_FLAGS, 0xfbad0000)
+    Raw.st32(f + F_FD, fd)
+    Raw.st32(f + F_MODE, mode)
+}
+@inline(always) @overflow(wrap) fn mode_of(f: u64) -> u32 needs { Raw } { Raw.ld32(f + F_MODE) }
+@inline(always) @overflow(wrap) fn mode_set(f: u64, on: u32, off: u32) needs { Raw } { Raw.st32(f + F_MODE, (mode_of(f) & (off ^ 0xffffffff)) | on) }
+@inline(always) @overflow(wrap) fn flag(f: u64, bit: u32) needs { Raw } { Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) | bit) }
+
+@inline(always) pub fn hold(f: u64) needs { Raw } { ready(); if Raw.ld32(Raw.g() + G_THREADED) != 0 { c_flockfile(f) } }
+@inline(always) pub fn release(f: u64) needs { Raw } { if Raw.ld32(Raw.g() + G_THREADED) != 0 { c_funlockfile(f) } }
+@export("blc_flockfile") @overflow(wrap) pub fn c_flockfile(f: u64) needs { Raw } {
+    let me = Raw.tp()
+    if Raw.ald64(f + F_OWNER) != me { lock(f + F_LOCK); Raw.ast64(f + F_OWNER, me) }
+    Raw.st32(f + F_DEPTH, Raw.ld32(f + F_DEPTH) + 1)
+}
+@export("blc_ftrylockfile") @overflow(wrap) pub fn c_ftrylockfile(f: u64) -> i32 needs { Raw } {
+    let me = Raw.tp()
+    if Raw.ald64(f + F_OWNER) != me {
+        if Raw.cas32(f + F_LOCK, 0, 1) != 0 { return -1 }
+        Raw.ast64(f + F_OWNER, me)
+    }
+    Raw.st32(f + F_DEPTH, Raw.ld32(f + F_DEPTH) + 1)
+    0
+}
+@export("blc_funlockfile") @overflow(wrap) pub fn c_funlockfile(f: u64) needs { Raw } {
+    if Raw.ald64(f + F_OWNER) != Raw.tp() { return }
+    let d = Raw.ld32(f + F_DEPTH) - 1
+    Raw.st32(f + F_DEPTH, d)
+    if d == 0 { Raw.ast64(f + F_OWNER, 0); unlock(f + F_LOCK) }
+}
+
+/// Finds a buffer, and settles whether it empties at each line: it does for a terminal.
+@inline(never) @overflow(wrap) fn settle(f: u64) needs { Raw } {
+    let m = mode_of(f)
+    if (m & FM_SET) == 0 {
+        if (m & (FM_WRITE | FM_MEM | FM_COOKIE)) == FM_WRITE {
+            let e = errno()
+            if c_isatty(Raw.ld32(f + F_FD).to_u64()) != 0 { mode_set(f, FM_LINE, 0) }
+            set_errno(e)
+        }
+        mode_set(f, FM_SET, 0)
+    }
+    if Raw.ld64(f + F_BUF) != 0 { return }
+    if (m & FM_NONE) == 0 {
+        let p = if f == Raw.g_stdin() { Raw.std_buf(0) } else if f == Raw.g_stdout() { Raw.std_buf(1) } else { 0 }
+        if p == 0 { p = Raw.pub_malloc(BUF); if p != 0 { mode_set(f, FM_OWN, 0) } }
+        if p != 0 { Raw.st64(f + F_BUF, p); Raw.st64(f + F_BUF_END, p + BUF); return }
+        mode_set(f, FM_NONE, 0)
+    }
+    // one byte, inside the stream itself
+    Raw.st64(f + F_BUF, f + 131)
+    Raw.st64(f + F_BUF_END, f + 132)
+}
+
+// --- the bottom: a descriptor, a program's own functions, or memory
+
+@overflow(wrap) fn low_write(f: u64, p: u64, n: u64) -> i64 needs { Raw } {
+    let m = mode_of(f)
+    if (m & FM_COOKIE) != 0 {
+        let t = Raw.ld64(f + F_COOKIE)
+        if Raw.ld64(t + 16) == 0 { return n.to_i64() }
+        let r = Raw.call3(Raw.ld64(t + 16), Raw.ld64(t), p, n).to_i64()
+        return if r <= 0 { -1 } else { r }
+    }
+    ret(Raw.sys3(1, Raw.ld32(f + F_FD).to_u64(), p, n))
+}
+@overflow(wrap) fn low_read(f: u64, p: u64, n: u64) -> i64 needs { Raw } {
+    if (mode_of(f) & FM_COOKIE) != 0 {
+        let t = Raw.ld64(f + F_COOKIE)
+        if Raw.ld64(t + 8) == 0 { return 0 }
+        return Raw.call3(Raw.ld64(t + 8), Raw.ld64(t), p, n).to_i64()
+    }
+    if (mode_of(f) & FM_MEM) != 0 { return 0 }
+    ret(Raw.sys3(0, Raw.ld32(f + F_FD).to_u64(), p, n))
+}
+@overflow(wrap) fn low_seek(f: u64, off: i64, whence: u64) -> i64 needs { Raw } {
+    if (mode_of(f) & FM_COOKIE) != 0 {
+        let t = Raw.ld64(f + F_COOKIE)
+        if Raw.ld64(t + 24) == 0 { set_errno(95); return -1 }
+        let o: [u8; 8] = [0u8; 8]
+        let p = Raw.addr(mut o)
+        Raw.st64(p, off.to_u64())
+        return if Raw.call3(Raw.ld64(t + 24), Raw.ld64(t), p, whence).to_i32() < 0 { -1 } else { Raw.ld64(p).to_i64() }
+    }
+    ret(Raw.sys3(8, Raw.ld32(f + F_FD).to_u64(), off.to_u64(), whence))
+}
+@overflow(wrap) fn write_all(f: u64, p: u64, n: u64) -> bool needs { Raw } {
+    let i: u64 = 0
+    while i < n {
+        let r = low_write(f, p + i, n - i)
+        if r < 0 { flag(f, 0x20); return false }
+        i += r.to_u64()
+    }
+    true
+}
+
+// --- writing
+
+@inline(never) @overflow(wrap) fn start_write(f: u64) -> bool needs { Raw } {
+    let m = mode_of(f)
+    if (m & FM_WRITE) == 0 { flag(f, 0x20); set_errno(EBADF); return false }
+    settle(f)
+    m = mode_of(f)
+    if (m & FM_READING) != 0 {
+        let ahead = Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)
+        if ahead != 0 { let _ = low_seek(f, 0 - ahead.to_i64(), 1) }
+        Raw.st64(f + F_RPTR, 0)
+        Raw.st64(f + F_REND, 0)
+        Raw.st64(f + F_RBASE, 0)
+    }
+    let b = Raw.ld64(f + F_BUF)
+    Raw.st64(f + F_WBASE, b)
+    Raw.st64(f + F_WPTR, b)
+    Raw.st64(f + F_WEND, if (m & (FM_LINE | FM_NONE)) != 0 { b } else { Raw.ld64(f + F_BUF_END) })
+    mode_set(f, FM_WRITING, FM_READING)
+    true
+}
+/// Writes what waits in the buffer.
+@overflow(wrap) pub fn flush(f: u64) -> i32 needs { Raw } {
+    if (mode_of(f) & FM_WRITING) == 0 { return 0 }
+    if (mode_of(f) & FM_MEM) != 0 { return mem_sync(f) }
+    let b = Raw.ld64(f + F_WBASE)
+    let n = Raw.ld64(f + F_WPTR) - b
+    Raw.st64(f + F_WPTR, b)
+    if (mode_of(f) & (FM_LINE | FM_NONE)) != 0 { Raw.st64(f + F_WEND, b) }
+    if n == 0 || write_all(f, b, n) { 0 } else { -1 }
+}
+/// Puts `n` bytes on a stream that is held. Answers how many it took.
+@overflow(wrap) pub fn put(f: u64, p: u64, n: u64) -> u64 needs { Raw } {
+    if n == 0 { return 0 }
+    if (mode_of(f) & FM_WRITING) == 0 && !start_write(f) { return 0 }
+    let m = mode_of(f)
+    if (m & FM_NONE) != 0 { return if write_all(f, p, n) { n } else { 0 } }
+    let at = Raw.ld64(f + F_WPTR)
+    let room = Raw.ld64(f + F_BUF_END) - at
+    if n > room {
+        if (m & FM_MEM) != 0 { return if mem_grow(f, n) { put(f, p, n) } else { 0 } }
+        if flush(f) < 0 { return 0 }
+        at = Raw.ld64(f + F_WPTR)
+        room = Raw.ld64(f + F_BUF_END) - at
+        if n >= room { return if write_all(f, p, n) { n } else { 0 } }
+    }
+    let _ = copy(at, p, n)
+    Raw.st64(f + F_WPTR, at + n)
+    if (m & FM_LINE) != 0 {
+        let last = find_last(p, 10, n)
+        if last != 0 {
+            // everything up to the last line's end goes out, the rest stays
+            let tail = p + n - last - 1
+            Raw.st64(f + F_WPTR, at + n - tail)
+            if flush(f) < 0 { return 0 }
+            let b = Raw.ld64(f + F_WBASE)
+            let _ = copy(b, at + n - tail, tail)
+            Raw.st64(f + F_WPTR, b + tail)
+        }
+        Raw.st64(f + F_WEND, Raw.ld64(f + F_WPTR))
+    }
+    n
+}
+@export("blc___overflow") @overflow(wrap) pub fn c_overflow(f: u64, c: i32) -> i32 needs { Raw } {
+    ready()
+    let b: [u8; 1] = [c.to_u8()]
+    if put(f, Raw.addr(mut b), 1) == 1 { c & 255 } else { -1 }
+}
+@export("blc_putc_unlocked") @overflow(wrap) pub fn c_putc_unlocked(c: i32, f: u64) -> i32 needs { Raw } {
+    let p = Raw.ld64(f + F_WPTR)
+    if p < Raw.ld64(f + F_WEND) { Raw.st8(p, c.to_u8()); Raw.st64(f + F_WPTR, p + 1); return c & 255 }
+    c_overflow(f, c)
+}
+@export("blc_fputc") pub fn c_fputc(c: i32, f: u64) -> i32 needs { Raw } { hold(f); let r = c_putc_unlocked(c, f); release(f); r }
+@export("blc_putchar") pub fn c_putchar(c: i32) -> i32 needs { Raw } { c_fputc(c, Raw.ld64(Raw.v_stdout())) }
+@export("blc_putchar_unlocked") pub fn c_putchar_unlocked(c: i32) -> i32 needs { Raw } { c_putc_unlocked(c, Raw.ld64(Raw.v_stdout())) }
+@export("blc_fwrite") @overflow(wrap) pub fn c_fwrite(p: u64, size: u64, count: u64, f: u64) -> u64 needs { Raw } {
+    let n = size * count
+    if n == 0 { return 0 }
+    hold(f)
+    let r = put(f, p, n)
+    release(f)
+    if r == n { count } else { r / size }
+}
+@export("blc_fputs") pub fn c_fputs(s: u64, f: u64) -> i32 needs { Raw } {
+    let n = length(s)
+    hold(f)
+    let r = put(f, s, n)
+    release(f)
+    if r == n { 1 } else { -1 }
+}
+@export("blc_puts") pub fn c_puts(s: u64) -> i32 needs { Raw } {
+    let f = Raw.ld64(Raw.v_stdout())
+    let n = length(s)
+    hold(f)
+    let ok = put(f, s, n) == n && c_putc_unlocked(10, f) == 10
+    release(f)
+    if ok { 1 } else { -1 }
+}
+
+// --- reading
+
+/// Fills the buffer. Answers false at the end, or on an error, and the stream remembers which.
+@inline(never) @overflow(wrap) fn fill_buffer(f: u64) -> bool needs { Raw } {
+    let m = mode_of(f)
+    if (m & FM_READ) == 0 { flag(f, 0x20); set_errno(EBADF); return false }
+    if (Raw.ld32(f + F_FLAGS) & 0x10) != 0 { return false }
+    if (m & FM_WRITING) != 0 {
+        let _ = flush(f)
+        Raw.st64(f + F_WBASE, 0)
+        Raw.st64(f + F_WPTR, 0)
+        Raw.st64(f + F_WEND, 0)
+    }
+    settle(f)
+    mode_set(f, FM_READING, FM_WRITING)
+    // a question on a terminal appears before its answer is read
+    if (mode_of(f) & (FM_NONE | FM_LINE)) != 0 || f == Raw.g_stdin() {
+        let o = Raw.g_stdout()
+        if o != f && (mode_of(o) & (FM_LINE | FM_WRITING)) == (FM_LINE | FM_WRITING) { hold(o); let _ = flush(o); release(o) }
+    }
+    let b = Raw.ld64(f + F_BUF)
+    let r = low_read(f, b, Raw.ld64(f + F_BUF_END) - b)
+    Raw.st64(f + F_RBASE, b)
+    Raw.st64(f + F_RPTR, b)
+    Raw.st64(f + F_REND, if r > 0 { b + r.to_u64() } else { b })
+    if r <= 0 { flag(f, if r == 0 { 0x10 } else { 0x20 }); return false }
+    true
+}
+@overflow(wrap) pub fn get(f: u64) -> i32 needs { Raw } {
+    let p = Raw.ld64(f + F_RPTR)
+    if p >= Raw.ld64(f + F_REND) {
+        if !fill_buffer(f) { return -1 }
+        p = Raw.ld64(f + F_RPTR)
+    }
+    Raw.st64(f + F_RPTR, p + 1)
+    Raw.ld8(p).to_i32()
+}
+@export("blc___uflow") pub fn c_uflow(f: u64) -> i32 needs { Raw } { ready(); get(f) }
+@export("blc_getc_unlocked") pub fn c_getc_unlocked(f: u64) -> i32 needs { Raw } { ready(); get(f) }
+@export("blc_fgetc") pub fn c_fgetc(f: u64) -> i32 needs { Raw } { hold(f); let r = get(f); release(f); r }
+@export("blc_getchar") pub fn c_getchar() -> i32 needs { Raw } { c_fgetc(Raw.ld64(Raw.v_stdin())) }
+@export("blc_getchar_unlocked") pub fn c_getchar_unlocked() -> i32 needs { Raw } { c_getc_unlocked(Raw.ld64(Raw.v_stdin())) }
+/// Puts one byte back. There is room for it: a byte was read from here, or the buffer is empty.
+@overflow(wrap) pub fn unget(c: i32, f: u64) -> i32 needs { Raw } {
+    if c == -1 { return -1 }
+    if (mode_of(f) & FM_READING) == 0 {
+        if (mode_of(f) & FM_READ) == 0 { return -1 }
+        if (mode_of(f) & FM_WRITING) != 0 { let _ = flush(f); Raw.st64(f + F_WPTR, 0); Raw.st64(f + F_WEND, 0) }
+        settle(f)
+        mode_set(f, FM_READING, FM_WRITING)
+        let e = Raw.ld64(f + F_BUF_END)
+        Raw.st64(f + F_RBASE, Raw.ld64(f + F_BUF))
+        Raw.st64(f + F_RPTR, e)
+        Raw.st64(f + F_REND, e)
+    }
+    let p = Raw.ld64(f + F_RPTR)
+    let b = Raw.ld64(f + F_BUF)
+    if p == b {
+        let n = Raw.ld64(f + F_REND) - p
+        let e = Raw.ld64(f + F_BUF_END)
+        if n >= e - b { return -1 }
+        let _ = copy(e - n, p, n)
+        Raw.st64(f + F_REND, e)
+        p = e - n
+    }
+    // a constant string can be read through a stream, and must not be written
+    if Raw.ld8(p - 1) != c.to_u8() { Raw.st8(p - 1, c.to_u8()) }
+    Raw.st64(f + F_RPTR, p - 1)
+    Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) & 0xffffffef)
+    c & 255
+}
+@export("blc_ungetc") pub fn c_ungetc(c: i32, f: u64) -> i32 needs { Raw } { hold(f); let r = unget(c, f); release(f); r }
+@export("blc_fread") @overflow(wrap) pub fn c_fread(p: u64, size: u64, count: u64, f: u64) -> u64 needs { Raw } {
+    let n = size * count
+    if n == 0 { return 0 }
+    hold(f)
+    let i: u64 = 0
+    while i < n {
+        let r = Raw.ld64(f + F_RPTR)
+        let have = Raw.ld64(f + F_REND) - r
+        if (mode_of(f) & FM_READING) != 0 && have != 0 {
+            let k = if have < n - i { have } else { n - i }
+            let _ = copy(p + i, r, k)
+            Raw.st64(f + F_RPTR, r + k)
+            i += k
+        } else if (mode_of(f) & (FM_READING | FM_MEM)) == FM_READING && n - i >= BUF && (Raw.ld32(f + F_FLAGS) & 0x10) == 0 {
+            // big reads go straight to the program's memory
+            let k = low_read(f, p + i, n - i)
+            if k <= 0 { flag(f, if k == 0 { 0x10 } else { 0x20 }); break }
+            i += k.to_u64()
+        } else if !fill_buffer(f) { break }
+    }
+    release(f)
+    if i == n { count } else { i / size }
+}
+@export("blc_fgets") @overflow(wrap) pub fn c_fgets(p: u64, size: i32, f: u64) -> u64 needs { Raw } {
+    if size <= 0 { return 0 }
+    hold(f)
+    let room = size.to_u64() - 1
+    let i: u64 = 0
+    let had_error = (Raw.ld32(f + F_FLAGS) & 0x20) != 0
+    while i < room {
+        let r = Raw.ld64(f + F_RPTR)
+        let have = Raw.ld64(f + F_REND) - r
+        if (mode_of(f) & FM_READING) == 0 || have == 0 { if fill_buffer(f) { continue }; break }
+        let k = if have < room - i { have } else { room - i }
+        let nl = find(r, 10, k)
+        if nl != 0 { k = nl - r + 1 }
+        let _ = copy(p + i, r, k)
+        Raw.st64(f + F_RPTR, r + k)
+        i += k
+        if nl != 0 { break }
+    }
+    let failed = !had_error && (Raw.ld32(f + F_FLAGS) & 0x20) != 0
+    release(f)
+    if (i == 0 && room != 0) || failed { return 0 }
+    Raw.st8(p + i, 0)
+    p
+}
+@export("blc_getdelim") @overflow(wrap) pub fn c_getdelim(line: u64, size: u64, stop: i32, f: u64) -> i64 needs { Raw } {
+    if line == 0 || size == 0 { set_errno(EINVAL); return -1 }
+    hold(f)
+    let i: u64 = 0
+    loop {
+        let r = Raw.ld64(f + F_RPTR)
+        let have = Raw.ld64(f + F_REND) - r
+        if (mode_of(f) & FM_READING) == 0 || have == 0 { if fill_buffer(f) { continue }; break }
+        let k = have
+        let end = find(r, stop.to_u8(), have)
+        if end != 0 { k = end - r + 1 }
+        let p = Raw.ld64(line)
+        let cap = if p == 0 { 0 } else { Raw.ld64(size) }
+        if i + k + 1 > cap {
+            let want = i + k + 1
+            if want < 120 { want = 120 }
+            if want < cap * 2 { want = cap * 2 }
+            p = Raw.pub_realloc(p, want)
+            if p == 0 { flag(f, 0x20); release(f); return -1 }
+            Raw.st64(line, p)
+            Raw.st64(size, want)
+        }
+        let _ = copy(p + i, r, k)
+        Raw.st64(f + F_RPTR, r + k)
+        i += k
+        if end != 0 { break }
+    }
+    let bad = i == 0 || (Raw.ld32(f + F_FLAGS) & 0x20) != 0
+    release(f)
+    if bad { return -1 }
+    Raw.st8(Raw.ld64(line) + i, 0)
+    i.to_i64()
+}
+@export("blc_getline") pub fn c_getline(line: u64, size: u64, f: u64) -> i64 needs { Raw } { c_getdelim(line, size, 10, f) }
+
+// --- opening, closing, moving
+
+/// "r", "w" or "a", then any of "+", "e", "x", "b": the flags for open(2), or -1.
+@overflow(wrap) fn open_flags(s: u64) -> i32 needs { Raw } {
+    let c = Raw.ld8(s)
+    let base: i32 = if c == 0x72 { 0 } else if c == 0x77 { 0x241 } else if c == 0x61 { 0x441 } else { set_errno(EINVAL); return -1 }
+    let p = s + 1
+    loop {
+        let x = Raw.ld8(p)
+        if x == 0 || x == 0x2c { return base }
+        if x == 0x2b { base = (base & (0 - 4)) | 2 }
+        if x == 0x65 { base = base | 0x80000 }
+        if x == 0x78 { base = base | 0x80 }
+        p += 1
+    }
+}
+@overflow(wrap) fn file_new(fd: i32, flags: i32) -> u64 needs { Raw } {
+    ready()
+    let f = c_calloc(1, 256)
+    if f == 0 { return 0 }
+    let way = flags & 3
+    file_init(f, fd.to_u32(), (if way == 0 { FM_READ } else if way == 1 { FM_WRITE } else { FM_READ | FM_WRITE }) | (if (flags & 0x400) != 0 { FM_APPEND } else { 0 }))
+    let g = Raw.g()
+    lock(g + G_FILES_LOCK)
+    let first = Raw.ld64(g + G_FILES)
+    Raw.st64(f + F_CHAIN, first)
+    if first != 0 { Raw.st64(first + F_PREV, f) }
+    Raw.st64(g + G_FILES, f)
+    unlock(g + G_FILES_LOCK)
+    f
+}
+@export("blc_fopen") @overflow(wrap) pub fn c_fopen(path: u64, how: u64) -> u64 needs { Raw } {
+    let flags = open_flags(how)
+    if flags == -1 { return 0 }
+    let fd = c_open3(path, flags.to_i64().to_u64(), 438)
+    if fd < 0 { return 0 }
+    let f = file_new(fd, flags)
+    if f == 0 { let _ = c_close(fd.to_u64()) }
+    f
+}
+@export("blc_fdopen") @overflow(wrap) pub fn c_fdopen(fd: i32, how: u64) -> u64 needs { Raw } {
+    let flags = open_flags(how)
+    if flags == -1 { return 0 }
+    let now = ret(Raw.sys3(72, fd.to_u64(), 3, 0))
+    if now < 0 { return 0 }
+    if (now & 3) != 2 && (now & 3) != (flags & 3).to_i64() { set_errno(EINVAL); return 0 }
+    if (flags & 0x400) != 0 && (now & 0x400) == 0 { let _ = Raw.sys3(72, fd.to_u64(), 4, (now | 0x400).to_u64()) }
+    if (flags & 0x80000) != 0 { let _ = Raw.sys3(72, fd.to_u64(), 2, 1) }
+    file_new(fd, flags)
+}
+@overflow(wrap) fn file_end(f: u64) -> i32 needs { Raw } {
+    let r = flush(f)
+    let m = mode_of(f)
+    // a program that read only a part leaves the descriptor where it stopped reading
+    if (m & (FM_READING | FM_MEM)) == FM_READING {
+        let ahead = Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)
+        let e = errno()
+        if ahead != 0 { let _ = low_seek(f, 0 - ahead.to_i64(), 1) }
+        set_errno(e)
+    }
+    if (m & FM_COOKIE) != 0 {
+        let t = Raw.ld64(f + F_COOKIE)
+        if Raw.ld64(t + 32) != 0 && Raw.call1(Raw.ld64(t + 32), Raw.ld64(t)).to_i32() < 0 { r = -1 }
+        Raw.pub_free(t)
+    } else if (m & FM_MEM) != 0 { Raw.pub_free(Raw.ld64(f + F_COOKIE)) } else {
+        if ret(Raw.sys1(3, Raw.ld32(f + F_FD).to_u64())) < 0 { r = -1 }
+    }
+    if (m & FM_OWN) != 0 && (m & FM_MEM) == 0 { Raw.pub_free(Raw.ld64(f + F_BUF)) }
+    r
+}
+@export("blc_fclose") @overflow(wrap) pub fn c_fclose(f: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    hold(f)
+    lock(g + G_FILES_LOCK)
+    let next = Raw.ld64(f + F_CHAIN)
+    let prev = Raw.ld64(f + F_PREV)
+    if next != 0 { Raw.st64(next + F_PREV, prev) }
+    if prev != 0 { Raw.st64(prev + F_CHAIN, next) } else if Raw.ld64(g + G_FILES) == f { Raw.st64(g + G_FILES, next) }
+    unlock(g + G_FILES_LOCK)
+    let r = file_end(f)
+    let fixed = (mode_of(f) & FM_STATIC) != 0
+    if fixed { Raw.st32(f + F_MODE, FM_STATIC); Raw.st32(f + F_FD, 0xffffffff); Raw.st64(f + F_RPTR, 0); Raw.st64(f + F_REND, 0); Raw.st64(f + F_WPTR, 0); Raw.st64(f + F_WEND, 0); Raw.st64(f + F_BUF, 0) }
+    release(f)
+    if !fixed { Raw.pub_free(f) }
+    r
+}
+@export("blc_freopen") @overflow(wrap) pub fn c_freopen(path: u64, how: u64, f: u64) -> u64 needs { Raw } {
+    let flags = open_flags(how)
+    if flags == -1 { return 0 }
+    hold(f)
+    let _ = flush(f)
+    let old = Raw.ld32(f + F_FD)
+    if path != 0 {
+        let fd = c_open3(path, flags.to_i64().to_u64(), 438)
+        if fd < 0 { release(f); let _ = c_fclose(f); return 0 }
+        if old != 0xffffffff {
+            let r = Raw.sys3(292, fd.to_u64(), old.to_u64(), (flags & 0x80000).to_u64())
+            if r >= 0 { let _ = Raw.sys1(3, fd.to_u64()) } else { old = fd.to_u32() }
+        } else { old = fd.to_u32() }
+    }
+    Raw.st32(f + F_FD, old)
+    Raw.st32(f + F_FLAGS, 0xfbad0000)
+    let way = flags & 3
+    mode_set(f, if way == 0 { FM_READ } else if way == 1 { FM_WRITE } else { FM_READ | FM_WRITE }, FM_READ | FM_WRITE | FM_READING | FM_WRITING | FM_LINE | (if f == Raw.g_stderr() { 0 } else { FM_SET }))
+    for o in [F_RPTR, F_REND, F_RBASE, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + o, 0) }
+    release(f)
+    f
+}
+@export("blc_fflush") @overflow(wrap) pub fn c_fflush(f: u64) -> i32 needs { Raw } {
+    if f == 0 { return flush_every() }
+    hold(f)
+    let r = flush(f)
+    if (mode_of(f) & (FM_READING | FM_MEM)) == FM_READING {
+        let ahead = Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)
+        let e = errno()
+        if ahead != 0 && low_seek(f, 0 - ahead.to_i64(), 1) >= 0 { Raw.st64(f + F_RPTR, Raw.ld64(f + F_REND)) }
+        set_errno(e)
+    }
+    release(f)
+    r
+}
+@overflow(wrap) fn flush_every() -> i32 needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld32(g + G_STDIO_READY) == 0 { return 0 }
+    let r: i32 = 0
+    lock(g + G_FILES_LOCK)
+    let f = Raw.ld64(g + G_FILES)
+    while f != 0 {
+        if (mode_of(f) & FM_WRITING) != 0 { hold(f); if flush(f) < 0 { r = -1 }; release(f) }
+        f = Raw.ld64(f + F_CHAIN)
+    }
+    unlock(g + G_FILES_LOCK)
+    r
+}
+/// At exit: what waits is written, and input that was read ahead is given back.
+@overflow(wrap) pub fn flush_all() needs { Raw } {
+    if Raw.ld32(Raw.g() + G_STDIO_READY) == 0 { return }
+    let _ = flush_every()
+    let i = Raw.g_stdin()
+    let ahead = Raw.ld64(i + F_REND) - Raw.ld64(i + F_RPTR)
+    if (mode_of(i) & FM_READING) != 0 && ahead != 0 { let _ = Raw.sys3(8, Raw.ld32(i + F_FD).to_u64(), (0 - ahead.to_i64()).to_u64(), 1) }
+}
+@export("blc_ftello") @overflow(wrap) pub fn c_ftello(f: u64) -> i64 needs { Raw } {
+    hold(f)
+    let r: i64 = 0
+    if (mode_of(f) & FM_MEM) != 0 { r = (Raw.ld64(f + F_WPTR) - Raw.ld64(f + F_BUF)).to_i64() } else {
+        r = low_seek(f, 0, if (mode_of(f) & (FM_APPEND | FM_WRITING)) == (FM_APPEND | FM_WRITING) && Raw.ld64(f + F_WPTR) != Raw.ld64(f + F_WBASE) { 2 } else { 1 })
+        if r >= 0 {
+            if (mode_of(f) & FM_READING) != 0 { r -= (Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)).to_i64() }
+            else if (mode_of(f) & FM_WRITING) != 0 { r += (Raw.ld64(f + F_WPTR) - Raw.ld64(f + F_WBASE)).to_i64() }
+        }
+    }
+    release(f)
+    r
+}
+@export("blc_fseeko") @overflow(wrap) pub fn c_fseeko(f: u64, off: i64, whence: i32) -> i32 needs { Raw } {
+    if whence < 0 || whence > 2 { set_errno(EINVAL); return -1 }
+    hold(f)
+    let bad = flush(f) < 0
+    let o = off
+    if whence == 1 && (mode_of(f) & FM_READING) != 0 { o -= (Raw.ld64(f + F_REND) - Raw.ld64(f + F_RPTR)).to_i64() }
+    if !bad && low_seek(f, o, whence.to_u64()) < 0 { bad = true }
+    if !bad {
+        for w in [F_RPTR, F_REND, F_RBASE, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + w, 0) }
+        mode_set(f, 0, FM_READING | FM_WRITING)
+        Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) & 0xffffffef)
+    }
+    release(f)
+    if bad { -1 } else { 0 }
+}
+@export("blc_rewind") @overflow(wrap) pub fn c_rewind(f: u64) needs { Raw } { let _ = c_fseeko(f, 0, 0); c_clearerr(f) }
+@export("blc_fgetpos") pub fn c_fgetpos(f: u64, pos: u64) -> i32 needs { Raw } { let r = c_ftello(f); if r < 0 { return -1 }; Raw.st64(pos, r.to_u64()); 0 }
+@export("blc_fsetpos") pub fn c_fsetpos(f: u64, pos: u64) -> i32 needs { Raw } { c_fseeko(f, Raw.ld64(pos).to_i64(), 0) }
+@export("blc_clearerr") @overflow(wrap) pub fn c_clearerr(f: u64) needs { Raw } { Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) & 0xffffffcf) }
+@export("blc_feof") pub fn c_feof(f: u64) -> i32 needs { Raw } { if (Raw.ld32(f + F_FLAGS) & 0x10) != 0 { 1 } else { 0 } }
+@export("blc_ferror") pub fn c_ferror(f: u64) -> i32 needs { Raw } { if (Raw.ld32(f + F_FLAGS) & 0x20) != 0 { 1 } else { 0 } }
+@export("blc_fileno") @overflow(wrap) pub fn c_fileno(f: u64) -> i32 needs { Raw } {
+    ready()
+    let fd = Raw.ld32(f + F_FD).to_i32()
+    if fd < 0 { set_errno(EBADF); -1 } else { fd }
+}
+@export("blc_setvbuf") @overflow(wrap) pub fn c_setvbuf(f: u64, buf: u64, kind: i32, size: u64) -> i32 needs { Raw } {
+    if kind < 0 || kind > 2 { return -1 }
+    hold(f)
+    let _ = flush(f)
+    let busy = (mode_of(f) & FM_READING) != 0 && Raw.ld64(f + F_RPTR) != Raw.ld64(f + F_REND)
+    if !busy {
+        if (mode_of(f) & FM_OWN) != 0 { Raw.pub_free(Raw.ld64(f + F_BUF)) }
+        mode_set(f, FM_SET | (if kind == 2 { FM_NONE } else if kind == 1 { FM_LINE } else { 0 }), FM_NONE | FM_LINE | FM_OWN | FM_READING | FM_WRITING)
+        for w in [F_RPTR, F_REND, F_RBASE, F_WBASE, F_WPTR, F_WEND, F_BUF, F_BUF_END] { Raw.st64(f + w, 0) }
+        if kind != 2 && buf != 0 && size != 0 { Raw.st64(f + F_BUF, buf); Raw.st64(f + F_BUF_END, buf + size) }
+    }
+    release(f)
+    0
+}
+@export("blc_setbuf") pub fn c_setbuf(f: u64, buf: u64) needs { Raw } { let _ = c_setvbuf(f, buf, if buf == 0 { 2 } else { 0 }, 8192) }
+@export("blc_setlinebuf") pub fn c_setlinebuf(f: u64) needs { Raw } { let _ = c_setvbuf(f, 0, 1, 0) }
+@export("blc_fopencookie") @overflow(wrap) pub fn c_fopencookie(cookie: u64, how: u64, r: u64, w: u64, s: u64, c: u64) -> u64 needs { Raw } {
+    let flags = open_flags(how)
+    if flags == -1 { return 0 }
+    let t = Raw.pub_malloc(40)
+    if t == 0 { return 0 }
+    let f = file_new(-1, flags)
+    if f == 0 { Raw.pub_free(t); return 0 }
+    Raw.st64(t, cookie)
+    Raw.st64(t + 8, r)
+    Raw.st64(t + 16, w)
+    Raw.st64(t + 24, s)
+    Raw.st64(t + 32, c)
+    Raw.st64(f + F_COOKIE, t)
+    mode_set(f, FM_COOKIE, 0)
+    f
+}
+
+// --- a stream that writes to memory the program receives
+
+@export("blc_open_memstream") @overflow(wrap) pub fn c_open_memstream(at: u64, size: u64) -> u64 needs { Raw } {
+    let t = Raw.pub_malloc(16)
+    let b = Raw.pub_malloc(128)
+    let f = if t == 0 || b == 0 { 0 } else { file_new(-1, 1) }
+    if f == 0 { Raw.pub_free(t); Raw.pub_free(b); return 0 }
+    Raw.st64(t, at)
+    Raw.st64(t + 8, size)
+    Raw.st64(f + F_COOKIE, t)
+    Raw.st64(f + F_BUF, b)
+    Raw.st64(f + F_BUF_END, b + 127)
+    mode_set(f, FM_MEM | FM_SET, 0)
+    let _ = start_write(f)
+    let _ = mem_sync(f)
+    f
+}
+@overflow(wrap) fn mem_sync(f: u64) -> i32 needs { Raw } {
+    let t = Raw.ld64(f + F_COOKIE)
+    let b = Raw.ld64(f + F_BUF)
+    let p = Raw.ld64(f + F_WPTR)
+    Raw.st8(p, 0)
+    Raw.st64(Raw.ld64(t), b)
+    Raw.st64(Raw.ld64(t + 8), p - b)
+    0
+}
+@overflow(wrap) fn mem_grow(f: u64, n: u64) -> bool needs { Raw } {
+    let b = Raw.ld64(f + F_BUF)
+    let used = Raw.ld64(f + F_WPTR) - b
+    let cap = (used + n) * 2 + 128
+    let p = Raw.pub_realloc(b, cap)
+    if p == 0 { flag(f, 0x20); return false }
+    Raw.st64(f + F_BUF, p)
+    Raw.st64(f + F_BUF_END, p + cap - 1)
+    Raw.st64(f + F_WBASE, p)
+    Raw.st64(f + F_WPTR, p + used)
+    Raw.st64(f + F_WEND, p + cap - 1)
+    true
+}

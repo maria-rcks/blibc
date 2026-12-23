@@ -1,0 +1,178 @@
+/// System calls that need nothing but their number and `errno`. An `int` argument is passed on as it
+/// came: the kernel reads only its low half.
+namespace libc;
+
+@export("blc_read") pub fn c_read(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(0, a0, a1, a2)) }
+@export("blc_write") pub fn c_write(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(1, a0, a1, a2)) }
+@export("blc_close") pub fn c_close(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(3, a0)) }
+@export("blc_lseek") pub fn c_lseek(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(8, a0, a1, a2)) }
+@export("blc_mmap") pub fn c_mmap(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(Raw.sys6(9, a0, a1, a2, a3, a4, a5)) }
+@export("blc_mprotect") pub fn c_mprotect(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(10, a0, a1, a2)) }
+@export("blc_munmap") pub fn c_munmap(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(11, a0, a1)) }
+@export("blc_ioctl") pub fn c_ioctl(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(16, a0, a1, a2)) }
+@export("blc_pread64") pub fn c_pread64(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(17, a0, a1, a2, a3)) }
+@export("blc_pwrite64") pub fn c_pwrite64(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(18, a0, a1, a2, a3)) }
+@export("blc_readv") pub fn c_readv(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(19, a0, a1, a2)) }
+@export("blc_writev") pub fn c_writev(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(20, a0, a1, a2)) }
+@export("blc_access") pub fn c_access(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(21, a0, a1)) }
+@export("blc_pipe") pub fn c_pipe(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(22, a0)) }
+@export("blc_sched_yield") pub fn c_sched_yield() -> i32 needs { Raw } { ret32(Raw.sys0(24)) }
+@export("blc_mremap") pub fn c_mremap(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i64 needs { Raw } { ret(Raw.sys5(25, a0, a1, a2, a3, a4)) }
+@export("blc_msync") pub fn c_msync(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(26, a0, a1, a2)) }
+@export("blc_mincore") pub fn c_mincore(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(27, a0, a1, a2)) }
+@export("blc_madvise") pub fn c_madvise(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(28, a0, a1, a2)) }
+@export("blc_dup") pub fn c_dup(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(32, a0)) }
+@export("blc_dup2") pub fn c_dup2(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(33, a0, a1)) }
+@export("blc_pause") pub fn c_pause() -> i32 needs { Raw } { ret32(Raw.sys0(34)) }
+@export("blc_getitimer") pub fn c_getitimer(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(36, a0, a1)) }
+@export("blc_setitimer") pub fn c_setitimer(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(38, a0, a1, a2)) }
+@export("blc_sendfile") pub fn c_sendfile(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(40, a0, a1, a2, a3)) }
+@export("blc_socket") pub fn c_socket(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(41, a0, a1, a2)) }
+@export("blc_connect") pub fn c_connect(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(42, a0, a1, a2)) }
+@export("blc_accept") pub fn c_accept(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(43, a0, a1, a2)) }
+@export("blc_sendto") pub fn c_sendto(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(Raw.sys6(44, a0, a1, a2, a3, a4, a5)) }
+@export("blc_recvfrom") pub fn c_recvfrom(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(Raw.sys6(45, a0, a1, a2, a3, a4, a5)) }
+@export("blc_sendmsg") pub fn c_sendmsg(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(46, a0, a1, a2)) }
+@export("blc_recvmsg") pub fn c_recvmsg(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(47, a0, a1, a2)) }
+@export("blc_shutdown") pub fn c_shutdown(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(48, a0, a1)) }
+@export("blc_bind") pub fn c_bind(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(49, a0, a1, a2)) }
+@export("blc_listen") pub fn c_listen(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(50, a0, a1)) }
+@export("blc_getsockname") pub fn c_getsockname(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(51, a0, a1, a2)) }
+@export("blc_getpeername") pub fn c_getpeername(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(52, a0, a1, a2)) }
+@export("blc_socketpair") pub fn c_socketpair(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(53, a0, a1, a2, a3)) }
+@export("blc_setsockopt") pub fn c_setsockopt(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(54, a0, a1, a2, a3, a4)) }
+@export("blc_getsockopt") pub fn c_getsockopt(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(55, a0, a1, a2, a3, a4)) }
+@export("blc_execve") pub fn c_execve(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(59, a0, a1, a2)) }
+@export("blc_kill") pub fn c_kill(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(62, a0, a1)) }
+@export("blc_flock") pub fn c_flock(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(73, a0, a1)) }
+@export("blc_fsync") pub fn c_fsync(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(74, a0)) }
+@export("blc_fdatasync") pub fn c_fdatasync(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(75, a0)) }
+@export("blc_truncate") pub fn c_truncate(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(76, a0, a1)) }
+@export("blc_ftruncate") pub fn c_ftruncate(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(77, a0, a1)) }
+@export("blc_chdir") pub fn c_chdir(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(80, a0)) }
+@export("blc_fchdir") pub fn c_fchdir(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(81, a0)) }
+@export("blc_rename") pub fn c_rename(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(82, a0, a1)) }
+@export("blc_mkdir") pub fn c_mkdir(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(83, a0, a1)) }
+@export("blc_rmdir") pub fn c_rmdir(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(84, a0)) }
+@export("blc_creat") pub fn c_creat(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(85, a0, a1)) }
+@export("blc_link") pub fn c_link(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(86, a0, a1)) }
+@export("blc_unlink") pub fn c_unlink(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(87, a0)) }
+@export("blc_symlink") pub fn c_symlink(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(88, a0, a1)) }
+@export("blc_readlink") pub fn c_readlink(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(89, a0, a1, a2)) }
+@export("blc_chmod") pub fn c_chmod(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(90, a0, a1)) }
+@export("blc_fchmod") pub fn c_fchmod(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(91, a0, a1)) }
+@export("blc_chown") pub fn c_chown(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(92, a0, a1, a2)) }
+@export("blc_fchown") pub fn c_fchown(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(93, a0, a1, a2)) }
+@export("blc_lchown") pub fn c_lchown(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(94, a0, a1, a2)) }
+@export("blc_umask") pub fn c_umask(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(95, a0)) }
+@export("blc_getrlimit") pub fn c_getrlimit(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(97, a0, a1)) }
+@export("blc_getrusage") pub fn c_getrusage(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(98, a0, a1)) }
+@export("blc_sysinfo") pub fn c_sysinfo(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(99, a0)) }
+@export("blc_times") pub fn c_times(a0: u64) -> i64 needs { Raw } { ret(Raw.sys1(100, a0)) }
+@export("blc_getuid") pub fn c_getuid() -> i32 needs { Raw } { ret32(Raw.sys0(102)) }
+@export("blc_getgid") pub fn c_getgid() -> i32 needs { Raw } { ret32(Raw.sys0(104)) }
+@export("blc_geteuid") pub fn c_geteuid() -> i32 needs { Raw } { ret32(Raw.sys0(107)) }
+@export("blc_getegid") pub fn c_getegid() -> i32 needs { Raw } { ret32(Raw.sys0(108)) }
+@export("blc_setpgid") pub fn c_setpgid(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(109, a0, a1)) }
+@export("blc_getppid") pub fn c_getppid() -> i32 needs { Raw } { ret32(Raw.sys0(110)) }
+@export("blc_setsid") pub fn c_setsid() -> i32 needs { Raw } { ret32(Raw.sys0(112)) }
+@export("blc_setreuid") pub fn c_setreuid(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(113, a0, a1)) }
+@export("blc_setregid") pub fn c_setregid(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(114, a0, a1)) }
+@export("blc_getgroups") pub fn c_getgroups(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(115, a0, a1)) }
+@export("blc_setgroups") pub fn c_setgroups(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(116, a0, a1)) }
+@export("blc_setresuid") pub fn c_setresuid(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(117, a0, a1, a2)) }
+@export("blc_getresuid") pub fn c_getresuid(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(118, a0, a1, a2)) }
+@export("blc_setresgid") pub fn c_setresgid(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(119, a0, a1, a2)) }
+@export("blc_getresgid") pub fn c_getresgid(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(120, a0, a1, a2)) }
+@export("blc_getpgid") pub fn c_getpgid(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(121, a0)) }
+@export("blc_getsid") pub fn c_getsid(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(124, a0)) }
+@export("blc_statfs") pub fn c_statfs(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(137, a0, a1)) }
+@export("blc_fstatfs") pub fn c_fstatfs(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(138, a0, a1)) }
+@export("blc_sched_setparam") pub fn c_sched_setparam(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(142, a0, a1)) }
+@export("blc_sched_getparam") pub fn c_sched_getparam(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(143, a0, a1)) }
+@export("blc_sched_setscheduler") pub fn c_sched_setscheduler(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(144, a0, a1, a2)) }
+@export("blc_sched_getscheduler") pub fn c_sched_getscheduler(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(145, a0)) }
+@export("blc_sched_get_priority_max") pub fn c_sched_get_priority_max(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(146, a0)) }
+@export("blc_sched_get_priority_min") pub fn c_sched_get_priority_min(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(147, a0)) }
+@export("blc_mlock") pub fn c_mlock(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(149, a0, a1)) }
+@export("blc_munlock") pub fn c_munlock(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(150, a0, a1)) }
+@export("blc_mlockall") pub fn c_mlockall(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(151, a0)) }
+@export("blc_munlockall") pub fn c_munlockall() -> i32 needs { Raw } { ret32(Raw.sys0(152)) }
+@export("blc_prctl") pub fn c_prctl(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(157, a0, a1, a2, a3, a4)) }
+@export("blc_setrlimit") pub fn c_setrlimit(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(160, a0, a1)) }
+@export("blc_chroot") pub fn c_chroot(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(161, a0)) }
+@export("blc_sync") pub fn c_sync() needs { Raw } { let _ = Raw.sys0(162) }
+@export("blc_mount") pub fn c_mount(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(165, a0, a1, a2, a3, a4)) }
+@export("blc_umount2") pub fn c_umount2(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(166, a0, a1)) }
+@export("blc_sethostname") pub fn c_sethostname(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(170, a0, a1)) }
+@export("blc_gettid") pub fn c_gettid() -> i32 needs { Raw } { ret32(Raw.sys0(186)) }
+@export("blc_readahead") pub fn c_readahead(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(187, a0, a1, a2)) }
+@export("blc_setxattr") pub fn c_setxattr(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(188, a0, a1, a2, a3, a4)) }
+@export("blc_lsetxattr") pub fn c_lsetxattr(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(189, a0, a1, a2, a3, a4)) }
+@export("blc_fsetxattr") pub fn c_fsetxattr(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(190, a0, a1, a2, a3, a4)) }
+@export("blc_getxattr") pub fn c_getxattr(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(191, a0, a1, a2, a3)) }
+@export("blc_lgetxattr") pub fn c_lgetxattr(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(192, a0, a1, a2, a3)) }
+@export("blc_fgetxattr") pub fn c_fgetxattr(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(193, a0, a1, a2, a3)) }
+@export("blc_listxattr") pub fn c_listxattr(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(194, a0, a1, a2)) }
+@export("blc_llistxattr") pub fn c_llistxattr(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(195, a0, a1, a2)) }
+@export("blc_flistxattr") pub fn c_flistxattr(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(196, a0, a1, a2)) }
+@export("blc_removexattr") pub fn c_removexattr(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(197, a0, a1)) }
+@export("blc_lremovexattr") pub fn c_lremovexattr(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(198, a0, a1)) }
+@export("blc_fremovexattr") pub fn c_fremovexattr(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(199, a0, a1)) }
+@export("blc_getdents64") pub fn c_getdents64(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(217, a0, a1, a2)) }
+@export("blc_fadvise64") pub fn c_fadvise64(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(221, a0, a1, a2, a3)) }
+@export("blc_epoll_wait") pub fn c_epoll_wait(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(232, a0, a1, a2, a3)) }
+@export("blc_epoll_ctl") pub fn c_epoll_ctl(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(233, a0, a1, a2, a3)) }
+@export("blc_inotify_add_watch") pub fn c_inotify_add_watch(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(254, a0, a1, a2)) }
+@export("blc_inotify_rm_watch") pub fn c_inotify_rm_watch(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(255, a0, a1)) }
+@export("blc_openat2") pub fn c_openat2(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(437, a0, a1, a2, a3)) }
+@export("blc_mkdirat") pub fn c_mkdirat(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(258, a0, a1, a2)) }
+@export("blc_mknodat") pub fn c_mknodat(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(259, a0, a1, a2, a3)) }
+@export("blc_fchownat") pub fn c_fchownat(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(260, a0, a1, a2, a3, a4)) }
+@export("blc_unlinkat") pub fn c_unlinkat(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(263, a0, a1, a2)) }
+@export("blc_renameat") pub fn c_renameat(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(264, a0, a1, a2, a3)) }
+@export("blc_linkat") pub fn c_linkat(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(265, a0, a1, a2, a3, a4)) }
+@export("blc_symlinkat") pub fn c_symlinkat(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(266, a0, a1, a2)) }
+@export("blc_readlinkat") pub fn c_readlinkat(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(267, a0, a1, a2, a3)) }
+@export("blc_unshare") pub fn c_unshare(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(272, a0)) }
+@export("blc_splice") pub fn c_splice(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(Raw.sys6(275, a0, a1, a2, a3, a4, a5)) }
+@export("blc_tee") pub fn c_tee(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(276, a0, a1, a2, a3)) }
+@export("blc_vmsplice") pub fn c_vmsplice(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(278, a0, a1, a2, a3)) }
+@export("blc_utimensat") pub fn c_utimensat(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(280, a0, a1, a2, a3)) }
+@export("blc_timerfd_create") pub fn c_timerfd_create(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(283, a0, a1)) }
+@export("blc_eventfd2") pub fn c_eventfd2(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(290, a0, a1)) }
+@export("blc_fallocate") pub fn c_fallocate(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(285, a0, a1, a2, a3)) }
+@export("blc_timerfd_settime") pub fn c_timerfd_settime(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(286, a0, a1, a2, a3)) }
+@export("blc_timerfd_gettime") pub fn c_timerfd_gettime(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(287, a0, a1)) }
+@export("blc_accept4") pub fn c_accept4(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(288, a0, a1, a2, a3)) }
+@export("blc_epoll_create1") pub fn c_epoll_create1(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(291, a0)) }
+@export("blc_dup3") pub fn c_dup3(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(292, a0, a1, a2)) }
+@export("blc_pipe2") pub fn c_pipe2(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(293, a0, a1)) }
+@export("blc_inotify_init1") pub fn c_inotify_init1(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(294, a0)) }
+@export("blc_prlimit64") pub fn c_prlimit64(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(302, a0, a1, a2, a3)) }
+@export("blc_syncfs") pub fn c_syncfs(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(306, a0)) }
+@export("blc_setns") pub fn c_setns(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(308, a0, a1)) }
+@export("blc_sched_setaffinity") pub fn c_sched_setaffinity(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(203, a0, a1, a2)) }
+@export("blc_getrandom") pub fn c_getrandom(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(Raw.sys3(318, a0, a1, a2)) }
+@export("blc_memfd_create") pub fn c_memfd_create(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(319, a0, a1)) }
+@export("blc_copy_file_range") pub fn c_copy_file_range(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(Raw.sys6(326, a0, a1, a2, a3, a4, a5)) }
+@export("blc_preadv") pub fn c_preadv(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i64 needs { Raw } { ret(Raw.sys5(295, a0, a1, a2, a3, a4)) }
+@export("blc_renameat2") pub fn c_renameat2(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(316, a0, a1, a2, a3, a4)) }
+@export("blc_statx") pub fn c_statx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(332, a0, a1, a2, a3, a4)) }
+@export("blc_pidfd_open") pub fn c_pidfd_open(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(434, a0, a1)) }
+@export("blc_pidfd_send_signal") pub fn c_pidfd_send_signal(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(424, a0, a1, a2, a3)) }
+@export("blc_close_range") pub fn c_close_range(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(436, a0, a1, a2)) }
+@export("blc_personality") pub fn c_personality(a0: u64) -> i64 needs { Raw } { ret(Raw.sys1(135, a0)) }
+@export("blc_alarm") pub fn c_alarm(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(37, a0)) }
+@export("blc_acct") pub fn c_acct(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(163, a0)) }
+@export("blc_swapon") pub fn c_swapon(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(167, a0, a1)) }
+@export("blc_swapoff") pub fn c_swapoff(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(168, a0)) }
+@export("blc_bl_reboot") pub fn c_reboot_(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(169, a0, a1, a2, a3)) }
+@export("blc_init_module") pub fn c_init_module(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(Raw.sys3(175, a0, a1, a2)) }
+@export("blc_delete_module") pub fn c_delete_module(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(176, a0, a1)) }
+@export("blc_pivot_root") pub fn c_pivot_root(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(155, a0, a1)) }
+@export("blc_sigaltstack") pub fn c_sigaltstack(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(131, a0, a1)) }
+@export("blc_capget") pub fn c_capget(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(125, a0, a1)) }
+@export("blc_capset") pub fn c_capset(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(126, a0, a1)) }
+@export("blc_bl_ptrace") pub fn c_ptrace_(a0: u64, a1: u64, a2: u64, a3: u64) -> i64 needs { Raw } { ret(Raw.sys4(101, a0, a1, a2, a3)) }
+@export("blc_adjtimex") pub fn c_adjtimex(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(159, a0)) }

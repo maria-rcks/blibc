@@ -9,8 +9,8 @@ w=out/w lib=out/lib
 rm -rf "$w" "$lib"; mkdir -p "$w/pkg" "$w/bare" "$w/bc" "$lib"
 cp package.blood src/*.blood "$w/pkg/"
 python3 build/roots.py "$w"/pkg/*.blood >"$w/pkg/main.blood"
-(cd "$w/pkg" && blood build main --emit ir -o ../ir) || { echo "blood refused it" >&2; exit 1; }
-python3 build/bare.py "$w/ir" "$w/bare" symbols.txt
+(cd "$w/pkg" && BLOOD_CPU=generic blood build main --emit ir -o ../ir) || { echo "blood refused it" >&2; exit 1; }
+python3 build/bare.py "$w/ir" "$w/bare" symbols.txt prim/*.ll
 ls "$w"/bare/*.ll prim/*.ll | xargs -P"$(nproc)" -I{} sh -c '"$1/llvm-as" "$2" -o "$3/$(basename "$2").bc"' _ "$bin" {} "$w/bc"
 "$bin/llvm-link" "$w"/bc/*.bc -o "$w/all.bc"
 # what isn't a public name is private from here on, and falls away if nothing uses it
@@ -27,5 +27,8 @@ for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"
 nm -u "$w/libc.o" "$w/arch.o" | awk '$1=="U"{print $2}' | sort -u >"$w/u"; nm --defined-only "$w/libc.o" "$w/arch.o" | awk 'NF==3{print $3}' | sort -u >"$w/d"
 missing=$(comm -23 "$w/u" "$w/d" | grep -vxE '__(preinit|init|fini)_array_(start|end)|__rela_iplt_(start|end)|_init|_fini|_GLOBAL_OFFSET_TABLE_' || true)
 [ -z "$missing" ] || { echo "missing: $missing" >&2; exit 1; }
+# the wide registers belong to the _v3 functions alone
+wide=$(objdump -d --no-show-raw-insn "$w/libc.o" | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /ymm|\tv[a-z]+ /{print f}' | sort -u | grep -v '_v3' || true)
+[ -z "$wide" ] || { echo "AVX in functions for every processor: $wide" >&2; exit 1; }
 size "$w/libc.o" | tail -1 | awk '{print $1" bytes of code, "$2+$3" of data"}'
 [ -n "${KEEP:-}" ] || rm -rf "$w/bc" "$w/all.bc"
