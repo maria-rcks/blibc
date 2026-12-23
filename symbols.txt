@@ -244,3 +244,17 @@ __isoc23_strtol_l __isoc23_strtol
 __isoc23_strtoll_l __isoc23_strtol
 __isoc23_strtoul_l __isoc23_strtoul
 __isoc23_strtoull_l __isoc23_strtoul
+__res_search res_search
+__res_send res_send
+__res_nsearch res_nsearch
+__res_nsend res_nsend
+__res_nmkquery res_nmkquery
+__res_querydomain res_querydomain
+__res_nquerydomain res_nquerydomain
+__dn_skipname dn_skipname
+__dn_comp dn_comp
+__argz_next argz_next
+__argz_stringify argz_stringify
+__argz_count argz_count
+getutmp getutmpx
+ntp_gettime ntp_gettimex
