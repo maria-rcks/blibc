@@ -7,7 +7,7 @@ A C library that Linux programs can use in place of glibc.
 
 Written in [Blood](https://blood-lang.org), an experiment in building a Linux system from the bottom up. Early work: do not rely on it.
 
-Today it is above all a static library for x86-64, for programs compiled with glibc's headers. busybox, Lua, SQLite, zstd and redis link with it unchanged. A program that needs a function blibc doesn't have stops at the link: it has 1,435 of the 1,777 public names of glibc 2.44's `libc.a`, and 983 of the 1,104 of its `libm.a`. Wide `scanf` and the tables of `iconv` are missing. So is what C++ needs in a static program.
+Today it is above all a static library for x86-64, for programs compiled with glibc's headers. busybox, Lua, SQLite, zstd and redis link with it unchanged. A program that needs a function blibc doesn't have stops at the link: it has 1,435 of the 1,777 public names of glibc 2.44's `libc.a`, and 983 of the 1,104 of its `libm.a`. Wide `scanf` and the tables of `iconv` are missing. Users and groups are read from `/etc/passwd` and `/etc/group` alone, not from LDAP or SSSD, and netgroups are always empty: don't use blibc where they decide who gets in. [STATUS.md](STATUS.md) lists every function that is there and doesn't do its work. So is what C++ needs in a static program.
 
 ## How much faster
 

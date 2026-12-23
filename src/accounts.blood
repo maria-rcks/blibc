@@ -263,7 +263,8 @@ pub const K_NET: u64 = 10848
     c_free(l)
     hit
 }
-// --- groups of machines and users come from NIS alone, and there is none: nobody is in one
+// --- groups of machines and users, from /etc/netgroup, LDAP or NIS, aren't read yet: every one is empty. A program that lets everybody in
+// but such a group lets that group in too, so STATUS.md and the README say it
 @export("blc_innetgr") pub fn c_innetgr(group: u64, host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }
 @export("blc_setnetgrent") pub fn c_setnetgrent(group: u64) -> i32 needs { Raw } { 0 }
 @export("blc_getnetgrent") pub fn c_getnetgrent(host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }

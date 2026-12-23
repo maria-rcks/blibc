@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 960 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 1,100 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -20,6 +20,20 @@ A static C library for Linux x86-64: 1,817 functions and 843 more names for them
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, and complex numbers. Of `_Float128` the 32 functions that Debian's programs ask for, each rounded as the program has set it. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
 | Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
 | **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, the rest of `_Float128` mathematics, wide `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+
+### Names that are there and don't do the work
+
+A program that calls one of these starts and gets an answer, but not what it gets on glibc.
+
+| Names | What they answer | When it matters |
+|---|---|---|
+| `getpwnam`, `getgrnam`, `getpwuid`, `getgrouplist` and the like | only what `/etc/passwd` and `/etc/group` say. `/etc/nsswitch.conf` counts for host names alone, and its plugins are never loaded | **users and groups from LDAP, SSSD or systemd don't exist** |
+| `innetgr`, `setnetgrent`, `getnetgrent`, `getnetgrent_r`, `endnetgrent` | every netgroup is empty, also one that is in `/etc/netgroup` | **a rule that lets in everybody but a netgroup lets that netgroup in too.** Don't use blibc where access depends on netgroups |
+| `ruserok`, `ruserok_af` | always no. `.rhosts` and `/etc/hosts.equiv` aren't read | logging in by the name of a machine. Refusing is the safe answer |
+| `gettext` and its relatives, `catopen`, `catgets`, `catclose` | the message as it is in the program | translated programs speak English |
+| `mtrace`, `muntrace`, `monstartup`, `_mcleanup`, `malloc_info`, `mallopt` | nothing is traced, counted or set. `mallopt` says so with 0 | measuring a program with glibc's own tools |
+| `getttyent`, `getttynam`, `setttyent` | no terminal is listed: `/etc/ttys` isn't read | hardly ever: Linux systems don't have that file |
+| `__nss_configure_lookup` | says yes and changes nothing | programs that choose their own sources of names |
 
 ## How it was checked
 
