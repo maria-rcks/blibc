@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,034 functions and 197 more names for them, in 378 KB of code and tables. **Early work, not ready for real use.** There is no shared library, so programs that load glibc at start can't use it. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 25 of 1,103 in `libm.a`.
+A static C library for Linux x86-64: 1,335 functions and 624 more names for them, in 605 KB of code and tables. **Early work, not ready for real use.** There is no shared library, so programs that load glibc at start can't use it. A static program links only if blibc has everything it calls. busybox, Lua, SQLite and zstd do. The public names of glibc 2.44's static libraries: 1,054 of 1,746 in `libc.a`, 688 of 1,104 in `libm.a`.
 
 ## What works
 
@@ -17,8 +17,8 @@ A static C library for Linux x86-64: 1,034 functions and 197 more names for them
 | Names on the network | `/etc/hosts` and DNS, without plugins |
 | Time | clocks without a system call, zone files, rules in `TZ`, `strftime`, `strptime`, timers |
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
-| Mathematics | only, and only for `double`: `exp log log2 log10 pow sin cos tan asin acos atan atan2 sqrt fabs fmod floor ceil trunc round rint nearbyint lrint lround llrint llround frexp ldexp scalbn modf`. `libm.a` exists so that `-lm` works, and is empty: these are in `libc.a`, and any other name is an error at the link |
-| **Missing** | the shared library and the loader, most of mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| Mathematics | everything of `<math.h>` and `<fenv.h>` for `double` and `float`, the functions of C23 too. For `long double` only what is exact: rounding, exponents, remainders, neighbours, `fmal`, `sqrtl`. No complex numbers and no `_Float128` yet. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
+| **Missing** | the shared library and the loader, `long double`, complex and `_Float128` mathematics, what `libstdc++` needs, `iconv`, wide `printf` and `scanf`, message catalogs, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ## How it was checked
 
@@ -30,9 +30,11 @@ On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, A
 | String functions against glibc, blocks at the edge of a page | 3.2 million rounds in each of four modes (plain, AVX2, AVX2 with `rep movsb`, AVX-512), equal |
 | Regular expressions against glibc, 24,000 patterns, with every group | 29 lines differ, listed with their causes in `check/known/patterns`: 7 in the verdict or the match, 22 only in a group |
 | Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
-| Mathematics against glibc, 1.6 million values each | never more than one unit in the last place apart, `log10` two; rounding and remainders equal |
+| Mathematics against the true value, from MPFR, 20,000 arguments for each of 93 functions (`check/reals.sh`) | with and without AVX2: 69 functions within 0.6 units in the last place, the others within 1, except for the Bessel functions near their zeros |
+| Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
+| musl's libc-test, mathematics | 162 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers, 31 need `long double` functions that are missing |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
-| musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics tests aren't counted: most of them don't link |
+| musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
 | Open POSIX tests from LTP | 1,570 programs: 1,427 pass, 131 end with the same verdict as on glibc, 10 differ, 2 don't link. Eight of the ten need priority ceilings, one was timing and is the same when run again, and `shm_open/37-1` fails for a cause that isn't found |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
@@ -88,13 +90,15 @@ These numbers are from an earlier version, against glibc 2.39 and musl 1.2.4. Ra
 | a block that grows with `realloc` | 1 | 7.7 | 7.4 | 0.9 |
 | | 16 | **90** | **103** | 0 |
 
+**Mathematics**: `docs/table-maths.md` has every function against glibc 2.44, musl and LLVM's libc: 38 rows won, 148 lost. `exp`, `exp2`, `exp10`, `log` and `erfc` are ahead or level; a `float` that goes through the double's function takes two to four times as long as glibc's own form.
+
 **Hot functions**, blibc against glibc, median of 3: faster in `snprintf` of short and exact floating point (1.4 to 1.7), `fputs`, `fgets`, `getenv`, `exp`, `sin` (1.4 to 1.7), `log`, `qsort`, short `strlen` and `strcmp` (1.1 to 1.3). About level in `memcpy`, `memset` and `memcmp` of 4 KB and more, `memchr`, `strtol`, `snprintf` of integers. **Slower** in `strcmp` of 1,000 bytes (0.39), `strstr` (0.39), `memset` of 64 bytes (0.48), `pow` (0.60), `snprintf` of very large numbers (0.66), `sscanf` (0.69), `snprintf` with text (0.72), `localtime_r` (0.74), `strtod` (0.79 to 0.92), `memcpy` of 256 bytes (0.80).
 
 ## The hardest parts ahead
 
 1. **The dynamic loader with glibc's versions.** Debian's `libstdc++`, `libgcc_s` and NSS modules use names marked `GLIBC_PRIVATE` and the loader's inner structures. No public document describes them. They can only be learned from the symbol tables of the programs and from behavior.
 2. **All or nothing.** One missing name stops a program before `main`, and glibc has thousands.
-3. **Mathematics.** Programs compare digits, and most functions are still to be written.
+3. **Mathematics.** Programs compare digits, and glibc 2.44 rounds most functions of `double` correctly. Ours are within one unit, not equal.
 4. **Sorting rules and `iconv`.** Tables of tens of thousands of entries, and `sort` must give the same order as before.
 5. **Blood itself** is pre-alpha. The build depends on the shape of its output, and says so when that changes.
 

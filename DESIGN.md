@@ -26,7 +26,8 @@ What the compiler can't do, and what stands in for it:
 | Raw memory, atomics on an address, system calls, `%fs` | one service, `Raw`: functions of LLVM IR in `prim/x86_64.ll` that always inline, so each costs its instruction |
 | Variables that outlive a call | one zeroed block, laid out by `src/state.blood`, and the public variables in `prim/state.ll` |
 | Functions with `...` | `prim/varargs.ll` takes the arguments and passes a `va_list`, which Blood reads by its ABI layout |
-| `long double` | its 80 bits as two integers; one function in `prim/varargs.ll` loads a result |
+| `long double` | its 80 bits as two integers, `Wide`. The operations are in `prim/longdouble.ll`, and what remains of each is one x87 instruction. `bare.py` gives functions named `wide_*` their C side |
+| One function in two forms | what asks `fused()` is built twice by `build/twice.py`: with fused multiply-add and AVX2, and for any x86-64. The processor is looked at once, at the entry |
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
 | Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py`, `*_v4` AVX-512 |
 | Jumps out of a call, new threads, signal return, the first instructions of a program | `crt/`, 281 lines of assembly |
@@ -66,6 +67,13 @@ Each hot function has a form for any x86-64 and one for AVX2, and most string fu
 ## Numbers
 
 Printing and reading floating point is exact for every precision and for `long double`: the number becomes a row of nine-digit words, and doubling or halving such a row loses nothing. Most numbers don't need that: up to 19 digits are read, and up to 17 printed, with one multiplication by the first 128 bits of a power of ten, and only what those bits can't decide goes the exact way.
+
+## Mathematics
+
+- **Two cores, in two parts.** `exp` and `log` exist as pairs of doubles with about 65 bits. Powers, hyperbolic functions and their inverses, `exp10`, `expm1`, `log1p`, `erfc` and the gamma functions are put together from them, so the only error that counts is the last rounding.
+- **A float is a rounded double.** Except for the busiest, a function of a float calls the double's function and rounds.
+- **Marks and modes.** Errors are computed and not written down as constants, so they follow the rounding mode and raise the flags of `<fenv.h>`. LLVM moves multiplications in front of the test that guards them, and that raises flags too: `Raw.hide` stops it where it matters.
+- **Bessel functions** are msun's, as they are. Near their zeros they are off by many units, as in every library here.
 
 ## Security
 

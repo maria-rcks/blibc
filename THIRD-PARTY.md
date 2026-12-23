@@ -2,10 +2,22 @@
 
 blibc's own code was written from standards, public headers and observed behavior. This is what it took from elsewhere.
 
-**musl** (https://musl.libc.org), MIT license, Copyright © 2005-2020 Rich Felker, et al. `src/math.blood` is a translation of musl's `exp`, `log`, `pow`, `sin`, `cos`, `atan` and `atan2`, `src/reals.blood` holds translations of its `log2`, `log10`, `tan`, `asin` and `acos`, and `prim/mathdata.ll` holds their tables. Two sets of authors stand behind those files:
+**musl** (https://musl.libc.org), MIT license, Copyright © 2005-2020 Rich Felker, et al. Its mathematics is translated here, by hand or by a script that copies the constants:
 
-- `exp`, `log`, `log2`, `pow` and their tables: Copyright (c) 2018, Arm Limited. MIT license.
-- `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log10` and the digits of 2/π, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
+| File | From musl |
+|---|---|
+| `src/math.blood` | `exp`, `log`, `pow`, `sin`, `cos` with the reduction of their arguments, `atan`. `atan2` and the functions in half turns are built on them |
+| `src/reals.blood` | `log2`, `log10`, `tan`, and the approximations of `asin` and `acos` |
+| `src/pairs.blood` | `exp2`, and the cores of `exp` and `pow` once more, with their results in two parts. What is built on them is ours |
+| `src/gamma.blood` | the approximations of `erf`, `erfc` and `lgamma`, and `j0`, `j1`, `jn`, `y0`, `y1`, `yn` |
+| `src/floats.blood` | `expf`, `exp2f`, `logf`, `log2f`, `powf`, `sinf`, `cosf`, `tanf` |
+| `src/exponents.blood` | `cbrt` |
+| `prim/mathdata.ll` | their tables |
+
+Two sets of authors stand behind those files:
+
+- `exp`, `exp2`, `log`, `log2`, `pow`, their forms for `float`, and their tables: Copyright (c) 2018, Arm Limited. MIT license.
+- the others and the digits of 2/π, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
 
 The MIT license:
 
@@ -22,6 +34,9 @@ Algorithms, written here in our own words:
 - Dates to days and back, in `src/time.blood`: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (https://howardhinnant.github.io/date_algorithms.html), public domain.
 - `random`, `rand` and their seeding, in `src/search.blood`: Peter Selinger, "The GLIBC random number generator", 2007 (https://www.mathstat.dal.ca/~selinger/random/), which describes the numbers in formulas. The kinds of tables for `initstate`, their sizes and the word in front of each are those of FreeBSD's `random.c`: Copyright (c) 1983, 1993 The Regents of the University of California. All rights reserved. Its license follows below.
 - Reading decimal numbers, in `src/parse.blood` and `build/numberdata.py`: Daniel Lemire, "Number Parsing at a Gigabyte per Second", 2021 (https://arxiv.org/abs/2101.11408), with Michael Eisel's method, and William Clinger, "How to Read Floating Point Numbers Accurately", 1990.
+- Sums and products in two parts, in `src/pairs.blood`: T. J. Dekker, "A floating-point technique for extending the available precision" (1971), and D. E. Knuth, "The Art of Computer Programming", volume 2.
+- Fused multiply-add without the instruction, in `src/exponents.blood`: S. Boldo and G. Melquiond, "Emulation of a FMA and Correctly Rounded Sums: Proved Algorithms Using Rounding to Odd", IEEE Transactions on Computers 57 (2008).
+- Stirling's series for the gamma function, in `src/gamma.blood`.
 - The last mixing step of MurmurHash3, in `rand_r`: Austin Appleby, public domain.
 
 The license of FreeBSD's `random.c` (BSD, 3 clauses):
