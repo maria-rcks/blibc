@@ -123,7 +123,7 @@ pub const ETIMEDOUT: i32 = 110
 
 /// For the checks: 0 is the plain form of each function, 1 the AVX2 form, 2 that with `rep movsb`.
 /// Answers 0 when this processor can't.
-@export("blc_test_cpu") @overflow(wrap) pub fn c_test_cpu(mode: u64) -> u64 needs { Raw } {
+@export("blc___blibc_test_cpu") @overflow(wrap) pub fn c_test_cpu(mode: u64) -> u64 needs { Raw } {
     let can = cpu_look()
     let want = if mode == 0 { CPU_READY } else if mode == 1 { CPU_READY | CPU_V3 } else { CPU_READY | CPU_V3 | CPU_ERMS }
     if (can & want) != want { return 0 }

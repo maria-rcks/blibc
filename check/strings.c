@@ -15,7 +15,7 @@ F(int,strncmp,const char*,const char*,size_t) F(int,strcasecmp,const char*,const
 F(char*,strpbrk,const char*,const char*) F(char*,strstr,const char*,const char*) F(void*,memmem,const void*,size_t,const void*,size_t) F(char*,strncpy,char*,const char*,size_t)
 F(char*,stpcpy,char*,const char*) F(char*,strncat,char*,const char*,size_t) F(void*,memccpy,void*,const void*,int,size_t) F(char*,strcasestr,const char*,const char*)
 F(size_t,strlcpy,char*,const char*,size_t) F(char*,strtok_r,char*,const char*,char**) F(char*,strsep,char**,const char*) F(char*,stpncpy,char*,const char*,size_t)
-extern unsigned long my_test_cpu(unsigned long);
+extern unsigned long my___blibc_test_cpu(unsigned long);
 static unsigned long long s = 88172645463325252ull;
 static unsigned rnd(unsigned n) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return n ? (s >> 11) % n : 0; }
 static int sg(int x) { return (x > 0) - (x < 0); }
@@ -26,7 +26,7 @@ int main(int c, char **v) {
   long rounds = c > 1 ? atol(v[1]) : 200000; if (c > 2) s ^= strtoull(v[2], 0, 0) * 0x9e3779b97f4a7c15ull;
   char *A = page(), *B = page(), *C = page(), *D = page();
   for (int mode = 0; mode < 3; mode++) {
-    if (!my_test_cpu(mode)) { printf("mode %d: not on this processor\n", mode); continue; }
+    if (!my___blibc_test_cpu(mode)) { printf("mode %d: not on this processor\n", mode); continue; }
     for (long i = 0; i < rounds; i++) {
       unsigned max = rnd(20) == 0 ? 9000 : rnd(4) == 0 ? 600 : 70, n = rnd(max), alpha = 1 + rnd(rnd(3) ? 3 : 200);
       char *a = rnd(2) ? A + N - n - 1 : A + rnd(64), *b = rnd(2) ? B + N - n - 1 : B + rnd(64);

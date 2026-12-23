@@ -5,7 +5,7 @@ A C library for Linux x86-64, written in Blood, for programs that were built for
 ## The contract
 
 - **glibc's ABI is the interface.** Programs are compiled with glibc's own headers, or were compiled long ago. Structure layouts, constants and symbol names come from the public headers and the x86-64 psABI. The checks compile a program once and link the same object with both libraries.
-- **glibc's source is never read.** What the headers and standards leave open is settled by observing glibc. musl may be read; so far one idea comes from it, the row of nine-digit words that prints floating-point numbers, and no code.
+- **glibc's source is never read.** What the headers and standards leave open is settled by observing glibc. musl may be read. The mathematics is translated from it, and the row of nine-digit words that prints floating-point numbers is its idea. `THIRD-PARTY.md` names every source.
 - **Where glibc is wrong, the standard wins.** Known cases are in `STATUS.md`.
 
 ## How Blood becomes a C library
@@ -29,7 +29,7 @@ What the compiler can't do, and what stands in for it:
 | `long double` | its 80 bits as two integers; one function in `prim/varargs.ll` loads a result |
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
 | Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py` |
-| Jumps out of a call, new threads, signal return | `crt/arch.s`, 146 lines of assembly |
+| Jumps out of a call, new threads, signal return | `crt/arch.s`, 183 lines of assembly |
 
 `Vec`, `Map`, a growing `str` and text with `$name` need Blood's heap, so the library doesn't use them. `Option`, tuples, `match` and generics work.
 
@@ -52,8 +52,9 @@ Each hot function has a form for any x86-64 and one for AVX2. It chooses with on
 ## Memory
 
 - Slabs of 64 KiB, each for one of 36 block sizes, each owned by one thread. The owner needs no lock. Another thread that frees a block pushes it on the slab's second list with one atomic step.
-- Blocks over 16 KiB get their own mapping, and grow by moving pages instead of copying bytes.
-- An empty slab goes to a pool, and above 64 of them back to the kernel. So do freed mappings beyond 64 MiB.
+- A slab's own words start at one of 16 places, so that slabs don't compete for the same few cache lines.
+- Blocks over 16 KiB get their own mapping, in 24 sizes up to 1 MiB. A thread keeps up to 8 MiB of them for itself. Mappings over 1 MiB grow by moving pages instead of copying bytes.
+- An empty slab goes to a pool, and above 64 of them back to the kernel. So do freed mappings beyond 64 MiB. A thread that ends leaves its slabs to the next one that needs them.
 - Nothing is stored beside a block. Its slab is its address with the low 16 bits cleared, so an overflow can't reach a size.
 - Links between free blocks are mixed with a random word and their own address. A link that leads out of its slab, a double free, a pointer into a block or one from elsewhere stops the program.
 
@@ -65,10 +66,20 @@ Printing and reading floating point is exact for every precision and for `long d
 
 The canary (with a zero byte) and the word that mixes saved jump addresses come from the kernel's random bytes, new at each start. Functions registered with `atexit` are mixed with another. Every `__*_chk` function checks. A setuid program gets `/dev/null` for a missing standard descriptor, nothing from `secure_getenv`, and no time zone from a path. `%n` still works in a format that can be written to, which glibc refuses under `_FORTIFY_SOURCE=2`: to do.
 
-## Threads and the dynamic loader
+## Threads
 
-Not built. What is decided:
+- A thread is one mapping: a guard, its stack, the program's thread-local variables, its block. A `pthread_t` is the block's address, and `%fs` points there. The block starts with glibc's public part: self pointer, canary at `%fs:0x28`, pointer guard at `%fs:0x30`.
+- The library's own locks are skipped while there is only one thread.
+- **Cancellation has no gap.** A blocking system call and the check before it form one stretch of assembly. The signal that cancels moves a thread out of that stretch, so a call is either not made or its result counts.
+- A condition counts its signals. A waiter reads the count while it holds the mutex, and sleeps only if the count hasn't moved, so no signal is lost in between.
+- Robust and priority-inheriting mutexes use the kernel's own protocols.
+- `setuid` and its relatives change every thread, and a thread that can't follow ends the program.
+- `fork` takes the library's locks first, so that the child never inherits one that nobody holds.
 
-- The thread block starts with glibc's public part (self pointer, canary at `%fs:0x28`, pointer guard at `%fs:0x30`), and thread-local variables lie below it as the psABI's variant II says.
-- Every lock in the library already works between threads, and is skipped while there is only one.
-- For the shared library, `symbols.txt` gains a version for each name, and the linker gets a version script made from it. The loader will be part of the same file, as in musl, reached under glibc's path only inside a container.
+## Regular expressions
+
+A pattern becomes a small program. One pass runs all its threads at once and finds the longest match, in time that grows with text times pattern. A second pass finds the groups, and remembers where it failed, so it can't run away either. Only back-references are searched by trying, with a limit.
+
+## The shared library
+
+Not built. `symbols.txt` will gain a version for each name, and the linker a version script made from it. The loader will be part of the same file, reached under glibc's path only inside a container.

@@ -362,6 +362,14 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 
 @overflow(wrap) fn compare_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n < 32 { return compare_small(a, b, n) }
+    if n <= 64 {
+        let m = Raw.ne32_v3(a, b)
+        if m != 0 { let k = std.u32.trailing_zeros(m).to_u64(); return byte_diff(a + k, b + k) }
+        m = Raw.ne32_v3(a + n - 32, b + n - 32)
+        if m == 0 { return 0 }
+        let k = n - 32 + std.u32.trailing_zeros(m).to_u64()
+        return byte_diff(a + k, b + k)
+    }
     let i: u64 = 0
     while i + 128 <= n && Raw.diff128_v3(a + i, b + i) == 0 { i += 128 }
     while i + 32 <= n {
@@ -421,6 +429,12 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
         if far <= 4064 {
             let m = Raw.nez32_v3(a + i, b + i)
             if m == 0 { i += 32; continue }
+            i += std.u32.trailing_zeros(m).to_u64()
+            return if i < n { byte_diff(a + i, b + i) } else { 0 }
+        }
+        if far <= 4080 {
+            let m = Raw.nez16(a + i, b + i)
+            if m == 0 { i += 16; continue }
             i += std.u32.trailing_zeros(m).to_u64()
             return if i < n { byte_diff(a + i, b + i) } else { 0 }
         }
@@ -543,7 +557,9 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
     let p = hay
     let last = hay + n - m
     let misses: u64 = 0
-    while p + 31 <= last {
+    while p <= last {
+        // the last few places are looked at together with some that were already
+        if p + 31 > last { if last - hay < 31 { return (p, false) }; p = last - 31 }
         let k = Raw.eq32_v3(p, a) & Raw.eq32_v3(p + m - 1, z)
         while k != 0 {
             let at = p + std.u32.trailing_zeros(k).to_u64()
@@ -554,8 +570,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
         }
         p += 32
     }
-    // nothing left, or fewer than 32 places
-    if p > last { (0, true) } else { (p, false) }
+    (0, true)
 }
 @overflow(wrap) fn search_slow(hay: u64, n: u64, needle: u64, m: u64) -> u64 needs { Raw } {
     if m > n { return 0 }
