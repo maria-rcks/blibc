@@ -52,7 +52,7 @@ Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused
 
 ## Speed
 
-Same virtual machine. `check/start.sh`, `check/speed.sh` and `check/heapspeed.sh` repeat these. Ratios above 1 mean that blibc is faster than glibc.
+Same virtual machine. These are from an earlier set of measurements; `bench/run.sh` repeats all of them, with more opponents. Ratios above 1 mean that blibc is faster than glibc.
 
 ### Start-up
 

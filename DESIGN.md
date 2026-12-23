@@ -43,7 +43,7 @@ Blood's checks stay on, except where C needs wrapping arithmetic. A failed check
 - `%fs` is set with one instruction where the kernel allows it, not with a system call;
 - standard streams, time zone and the kernel's clock are looked up at first use.
 
-The small C program of `check/start.sh` makes 4 system calls in its life: `execve`, a question whether standard output is a terminal, `write` and `exit_group`.
+The small C program of `print` in `bench/build.sh` makes 4 system calls in its life: `execve`, a question whether standard output is a terminal, `write` and `exit_group`.
 
 ## Choosing code by processor
 

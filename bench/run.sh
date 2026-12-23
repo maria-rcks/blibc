@@ -1,0 +1,41 @@
+#!/bin/bash
+# bench/run.sh OPP [ROUNDS] [SET] [PARTS]: runs every row of the table for each library in turn, on this
+# machine, and writes out/bench/results/<date>-<commit>-set<SET>.tsv. OPP is the folder of bench/opponents.sh;
+# bench/build.sh must have run. SET 2 holds the inputs we don't tune with. PARTS are any of
+#   start strings numbers threads heap heapprograms programs size
+# Every value is a cost, so less is better. bench/table.py makes the table.
+set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-5} S=${3:-1} P=${4:-start strings numbers threads heap heapprograms programs size}
+B=$PWD/out/bench b=$PWD/out/bench/bin; mkdir -p "$B/results" "$B/data"; c=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}; f=${OUT:-$B/results/$(date -u +%Y%m%dT%H%M%S)-$c-set$S.tsv}
+{ echo "# commit $c"; echo "# date $(date -u +%FT%TZ)"; echo "# machine $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(nproc) processors, Linux $(uname -r)"; echo "# rounds $N, inputs $S"; for v in "$O"/versions/*; do echo "# $(basename "$v") $(cat "$v")"; done; } >"$f"
+cpu=$(($(nproc) - 3)); has() { [[ " $P " == *" $1 "* ]]; }; add() { sed "s/^/$1\t$2\t$3\t/" >>"$f"; }   # part, processor kind, library, then row and value
+off5=-AVX512F,-AVX512VL,-AVX512BW,-AVX512DQ,-AVX512CD; off2=$off5,-AVX2,-AVX,-FMA,-BMI1,-BMI2,-LZCNT,-MOVBE
+llvm='^(memcpy|memmove|memset|memcmp|memchr|strlen|strchr|strcmp|strcpy|strstr|snprintf|strtod|strtol|strtoul|sscanf|qsort|exp|log|pow|sin|atan2)(/|$'\t')|^(exp|log|pow|sin|atan2)$'
+for ((r = 0; r < N; r++)); do
+  if has strings; then
+    for l in blibc glibc musl llvm; do taskset -c $cpu "$b/func.$l" "$S" "" m | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add strings best $l; done
+    GLIBC_TUNABLES=glibc.cpu.hwcaps=$off5 taskset -c $cpu "$b/func.glibc" "$S" "" m | add strings avx2 glibc; taskset -c $cpu "$b/func.blibc" "$S" "" m | add strings avx2 blibc
+    GLIBC_TUNABLES=glibc.cpu.hwcaps=$off2 taskset -c $cpu "$b/func.glibc" "$S" "" m | add strings plain glibc; taskset -c $cpu "$b/func-plain.blibc" "$S" "" m | add strings plain blibc
+  fi
+  if has numbers; then for l in blibc glibc musl llvm; do for g in n s p r; do taskset -c $cpu "$b/func.$l" "$S" "" $g; done | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add numbers best $l; done; fi
+  if has threads; then for l in blibc glibc musl; do "$b/func.$l" "$S" "" t | add threads best $l; done; fi
+  if has heap; then for t in 1 4 16; do for k in 0 1 2 3 4; do n=(one-block thousand-live freed-by-others big growing); for l in blibc glibc musl mimalloc jemalloc tcmalloc; do "$b/alloc.$l" $t $k "$S" | awk -F'\t' -v n="${n[k]}/$t" '{print n"\t"$1; print n"/memory-KB\t"$2}' | add heap best $l; done; done; done; fi
+done
+# programs, by bench/spawn: NAME, RUNS, COMMAND with @ where the library's name goes
+progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=(); for l in $libs; do set -- ${cmd//@/$l}; [ -x "$1" ] && { a+=("${cmd//@/$l}"); ls+=("$l"); } || echo "$name: no $l"; done
+  "$B/spawn" "$runs" "${a[@]}" 2>>"$B/errors" | { i=0; while IFS=$'\t' read -r best mid faults mem; do [ "$best" = -1.00 ] && { echo "$name: ${ls[i]} fails"; i=$((i + 1)); continue; }; printf '%s\t%s\n%s\t%s\n%s\t%s\n' "$name" "$mid" "$name/faults" "$faults" "$name/memory-KB" "$mem" | add "$part" best "${ls[i]}"; i=$((i + 1)); done; }; }
+: >"$B/errors"; all="blibc glibc musl" heaps="blibc glibc musl mimalloc jemalloc tcmalloc"
+if has start; then for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
+  for l in $all glibc-dynamic musl-dynamic; do printf "$p/system-calls\t%s\n" "$(strace -o /dev/stdout "$b/$p.$l" 2>/dev/null | grep -c '^[a-z_0-9]*(')" | add start best $l; done; done; fi
+if has heapprograms; then H=$O/mimalloc-bench/bench; mkdir -p "$B/data"; e=$H/espresso/largest.espresso
+  if [ "$S" = 1 ]; then progs heapprograms cfrac "$N" "$b/cfrac.@ 41757646344123832613190542166099121" "$heaps"; progs heapprograms espresso $((N / 2 + 1)) "$b/espresso.@ -s $e" "$heaps"; for t in 1 4 16; do progs heapprograms mstress/$t "$N" "$b/mstress.@ $t 50 8" "$heaps"; done
+  else progs heapprograms cfrac "$N" "$b/cfrac.@ 4175764634412486014593803028771" "$heaps"; for t in 1 4 8; do progs heapprograms mstress/$t "$N" "$b/mstress.@ $t 25 16" "$heaps"; done; fi
+fi
+if has programs; then d=$B/data; [ -s "$d/text" ] || cat "$O"/lua/*.[ch] "$O"/zstd/lib/*/*.[ch] | head -c 8000000 >"$d/text"; [ -s "$d/text.zst" ] || zstd -q -3 "$d/text" -o "$d/text.zst"; [ -s "$d/lines" ] || head -c 1500000 "$d/text" >"$d/lines"
+  k=$([ "$S" = 1 ] && echo 1 || echo 2); w=$PWD/bench
+  progs programs lua/tables "$N" "$b/lua.@ $w/work.lua tables $((400000 / k))" "$all"; progs programs lua/strings "$N" "$b/lua.@ $w/work.lua strings $((120000 / k))" "$all"; progs programs lua/sort "$N" "$b/lua.@ $w/work.lua sort $((100000 / k))" "$all"
+  progs programs sqlite "$N" "$b/sqlite.@ :memory: <$w/work.sql" "$all"; progs programs zstd/pack "$N" "$b/zstd.@ -q -T1 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/pack-4-threads "$N" "$b/zstd.@ -q -T4 -$((k * 3)) -c $d/text" "$all"; progs programs zstd/unpack "$((N * 3))" "$b/zstd.@ -q -d -c $d/text.zst" "$all"
+  progs programs busybox/sort "$N" "$b/busybox.@ sort $d/lines" "$all"; progs programs busybox/grep "$N" "$b/busybox.@ grep -E ^[a-z]+.*(size|len)[^a-z] $d/lines" "$all"; progs programs busybox/awk "$N" "$b/busybox.@ awk {n[\$1]++;s+=length(\$0)}END{print(length(n),s)} $d/lines" "$all"; progs programs busybox/sed "$N" "$b/busybox.@ sed s/[a-z]*_t/<&>/g $d/lines" "$all"; progs programs busybox/sha256sum "$N" "$b/busybox.@ sha256sum $d/text" "$all"; progs programs busybox/sh "$N" "$b/busybox.@ sh $w/work.sh $((20000 / k))" "$all"
+fi
+if has size; then for p in hello print lua sqlite zstd busybox; do for l in $all llvm; do [ -x "$b/$p.$l" ] && { strip -o "$B/s" "$b/$p.$l"; printf "$p/bytes\t%s\n" "$(stat -c %s "$B/s")" | add size best $l; }; done; done
+  for x in blibc:out/lib/libc.a glibc:"$O/deb/libc6-dev/usr/lib/x86_64-linux-gnu/libc.a" musl:"$O/deb/musl-dev/usr/lib/x86_64-linux-musl/libc.a"; do printf "libc.a/code-and-data\t%s\n" "$(size -t "${x#*:}" 2>/dev/null | tail -1 | awk '{print $1 + $2}')" | add size best "${x%%:*}"; done; fi
+sort -u "$B/errors" | head -20; echo "$f"

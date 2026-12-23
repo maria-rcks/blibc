@@ -2,10 +2,10 @@
 
 blibc's own code was written from standards, public headers and observed behavior. This is what it took from elsewhere.
 
-**musl** (https://musl.libc.org), MIT license, Copyright © 2005-2020 Rich Felker, et al. `src/math.blood` is a translation of musl's `exp`, `log`, `pow`, `sin`, `cos`, `atan` and `atan2`, and `prim/mathdata.ll` holds their tables. Two sets of authors stand behind those files:
+**musl** (https://musl.libc.org), MIT license, Copyright © 2005-2020 Rich Felker, et al. `src/math.blood` is a translation of musl's `exp`, `log`, `pow`, `sin`, `cos`, `atan` and `atan2`, `src/reals.blood` holds translations of its `log2`, `log10`, `tan`, `asin` and `acos`, and `prim/mathdata.ll` holds their tables. Two sets of authors stand behind those files:
 
-- `exp`, `log`, `pow` and their tables: Copyright (c) 2018, Arm Limited. MIT license.
-- `sin`, `cos`, `atan`, `atan2` and the digits of 2/π, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
+- `exp`, `log`, `log2`, `pow` and their tables: Copyright (c) 2018, Arm Limited. MIT license.
+- `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log10` and the digits of 2/π, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
 
 The MIT license:
 

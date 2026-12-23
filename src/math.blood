@@ -384,7 +384,12 @@ fn pow_v1(x: f64, y: f64) -> f64 needs { Raw } { pow_core(x, y, false) }
     let r = hi - (x * (s1 + s2) - lo - x)
     if neg { 0.0 - r } else { r }
 }
-@export("blc_atan2") @overflow(wrap) pub fn c_atan2(y: f64, x: f64) -> f64 needs { Raw } {
+@export("blc_atan2") pub fn c_atan2(y: f64, x: f64) -> f64 needs { Raw } {
+    let r = angle(y, x)
+    if r == 0.0 && y != 0.0 && sized(x) <= 1.7976931348623157e308 { set_errno(ERANGE) }
+    r
+}
+@inline(always) @overflow(wrap) fn angle(y: f64, x: f64) -> f64 needs { Raw } {
     let pi: f64 = 3.1415926535897931160e+00
     let bx = bits(x)
     let by = bits(y)

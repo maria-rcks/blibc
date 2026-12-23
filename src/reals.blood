@@ -1,0 +1,265 @@
+/// More mathematics: rounding, taking numbers apart, remainders, and log2, log10, tan, asin and acos.
+/// log2 is translated from musl, where it came from Arm; log10, tan, asin and acos from musl, where they
+/// came from FreeBSD: see THIRD-PARTY.md. The rest is our own.
+namespace libc;
+
+@inline(always) fn size_bits(x: f64) -> u64 { bits(x) & 0x7fffffffffffffff }
+@inline(always) fn sign_bit(x: f64) -> u64 { bits(x) & 0x8000000000000000 }
+@inline(always) fn high_half(x: f64) -> f64 { real(bits(x) & 0xffffffff00000000) }
+
+// --- rounding: with the bits below the point
+
+/// The number without its fraction, and whether there was one.
+@inline(always) @overflow(wrap) fn chop(x: f64) -> (f64, bool) {
+    let e = (bits(x) >> 52) & 0x7ff
+    if e >= 1075 { return (if size_bits(x) > INF { x + x } else { x }, false) }
+    if e < 1023 { return (real(sign_bit(x)), size_bits(x) != 0) }
+    let below = 0xfffffffffffffu64 >> (e - 1023)
+    (real(bits(x) - (bits(x) & below)), (bits(x) & below) != 0)
+}
+@export("blc_trunc") pub fn c_trunc(x: f64) -> f64 needs { Raw } { let (w, _) = chop(x); w }
+@export("blc_floor") pub fn c_floor(x: f64) -> f64 needs { Raw } { let (w, more) = chop(x); if more && sign_bit(x) != 0 { w - 1.0 } else { w } }
+@export("blc_ceil") pub fn c_ceil(x: f64) -> f64 needs { Raw } { let (w, more) = chop(x); if more && sign_bit(x) == 0 { w + 1.0 } else { w } }
+@export("blc_round") pub fn c_round(x: f64) -> f64 needs { Raw } {
+    let (w, more) = chop(x)
+    if !more { return w }
+    let rest = real(size_bits(x - w))
+    real(size_bits(if rest >= 0.5 { real(size_bits(w)) + 1.0 } else { w }) | sign_bit(x))
+}
+/// To the nearest by the rounding the program has set, usually to even.
+@export("blc_rint") pub fn c_rint(x: f64) -> f64 needs { Raw } {
+    if size_bits(x) >= 0x4330000000000000 { return if size_bits(x) > INF { x + x } else { x } }
+    let big = real(0x4330000000000000 | sign_bit(x))
+    real(size_bits(x + big - big) | sign_bit(x))
+}
+@export("blc_lrint") pub fn c_lrint(x: f64) -> i64 needs { Raw } { Raw.toint(x) }
+@export("blc_lround") pub fn c_lround(x: f64) -> i64 needs { Raw } { Raw.toint(c_round(x)) }
+
+// --- taking apart and putting together
+
+@export("blc_modf") pub fn c_modf(x: f64, whole: u64) -> f64 needs { Raw } {
+    let (w, more) = chop(x)
+    Raw.st64(whole, bits(w))
+    if size_bits(x) > INF { return w }
+    if more { real(bits(x - w) | sign_bit(x)) } else { real(sign_bit(x)) }
+}
+@export("blc_frexp") @overflow(wrap) pub fn c_frexp(x: f64, exponent: u64) -> f64 needs { Raw } {
+    let b = bits(x)
+    let e = (b >> 52) & 0x7ff
+    if e == 0x7ff || (b << 1) == 0 { Raw.st32(exponent, 0); return x + x }
+    let less: u32 = 1022
+    if e == 0 { b = bits(x * 18014398509481984.0); e = (b >> 52) & 0x7ff; less = 1076 }
+    Raw.st32(exponent, e.to_u32() - less)
+    real((b & 0x800fffffffffffff) | 0x3fe0000000000000)
+}
+@export("blc_scalbn") @overflow(wrap) pub fn c_scalbn(x: f64, n: i32) -> f64 needs { Raw } {
+    let b = bits(x)
+    let e = ((b >> 52) & 0x7ff).to_i64()
+    if e == 0x7ff || (b << 1) == 0 { return x + x }
+    let want = e + n.to_i64()
+    if e != 0 && want > 0 && want < 0x7ff { return real((b & 0x800fffffffffffff) | (want.to_u64() << 52)) }
+    if e == 0 { b = bits(x * 18014398509481984.0); want = ((b >> 52) & 0x7ff).to_i64() - 54 + n.to_i64() }
+    let m = b & 0x800fffffffffffff
+    if want >= 0x7ff { set_errno(ERANGE); return real(m | 0x7fe0000000000000) * 2.0 }
+    if want > 0 { return real(m | (want.to_u64() << 52)) }
+    // below the normal numbers: one multiplication, so that it is rounded once
+    if want < -54 { want = -54 }
+    let r = real(m | ((want + 54).to_u64() << 52)) * real(0x3c90000000000000)
+    if size_bits(r) == 0 { set_errno(ERANGE) }
+    r
+}
+
+// --- remainder: eleven bits of the quotient at a time
+
+@inline(always) @overflow(wrap) fn unpack(b: u64) -> (u64, i64) {
+    let e = ((b >> 52) & 0x7ff).to_i64()
+    let m = b & 0xfffffffffffff
+    if e != 0 { return (m | 0x10000000000000, e) }
+    let up = std.u64.leading_zeros(m) - 11
+    (m << up, 1 - up.to_i64())
+}
+@export("blc_fmod") @overflow(wrap) pub fn c_fmod(x: f64, y: f64) -> f64 needs { Raw } {
+    let a = size_bits(x)
+    let b = size_bits(y)
+    if b == 0 || a >= INF || b > INF {
+        if a > INF || b > INF { return x + y }
+        return no_answer(real(INF))
+    }
+    if a < b { return x }
+    let (ma, ea) = unpack(a)
+    let (mb, eb) = unpack(b)
+    let left = ea - eb
+    let r = if ma >= mb { ma - mb } else { ma }
+    if left != 0 {
+        r = shifted_rest(ma % mb, left.to_u64(), mb)
+    }
+    if r == 0 { return real(sign_bit(x)) }
+    let up = std.u64.leading_zeros(r) - 11
+    let e = eb - up.to_i64()
+    let out = if e > 0 { ((r << up) & 0xfffffffffffff) | (e.to_u64() << 52) } else if eb >= 1 { r << (eb - 1).to_u64() } else { r >> (1 - eb).to_u64() }
+    real(out | sign_bit(x))
+}
+@inline(always) @overflow(wrap) fn shifted_rest(r0: u64, n0: u64, m: u64) -> u64 {
+    let r = r0
+    let n = n0
+    while n > 11 { if r == 0 { return 0 }; r = (r << 11) % m; n -= 11 }
+    (r << n) % m
+}
+
+// --- logarithms
+
+@inline(always) @overflow(wrap) fn log2_core(x: f64, fused: bool) -> f64 needs { Raw } {
+    let ln_hi = real(0x3ff7154765200000)
+    let ln_lo = real(0x3de705fc2eefa200)
+    let ix = bits(x)
+    if ix - 0x3feea4af00000000 < 0x210aa00000000 {
+        // close to 1
+        if ix == 0x3ff0000000000000 { return 0.0 }
+        let r = x - 1.0
+        let hi: f64 = 0.0
+        let lo: f64 = 0.0
+        if fused { hi = r * ln_hi; lo = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - hi) }
+        else { let rhi = high_half(r); hi = rhi * ln_hi; lo = (r - rhi) * ln_hi + r * ln_lo }
+        let r2 = r * r
+        let r4 = r2 * r2
+        let b = Raw.m_log2_poly1()
+        let p = r2 * (row(b, 0) + r * row(b, 1))
+        let y = hi + p
+        lo = lo + (hi - y + p)
+        lo = lo + r4 * (row(b, 2) + r * row(b, 3) + r2 * (row(b, 4) + r * row(b, 5)) + r4 * (row(b, 6) + r * row(b, 7) + r2 * (row(b, 8) + r * row(b, 9))))
+        return y + lo
+    }
+    let top = (ix >> 48).to_u32()
+    if top - 0x10 >= 0x7fe0 {
+        if ix * 2 == 0 { set_errno(ERANGE); return real(0xfff0000000000000) }
+        if ix == INF { return x }
+        if (top & 0x8000) != 0 || (top & 0x7ff0) == 0x7ff0 { return no_answer(x) }
+        ix = bits(x * 4503599627370496.0) - (52u64 << 52)
+    }
+    let tmp = ix - 0x3fe6000000000000
+    let i = (tmp >> 46) & 63
+    let k = tmp.to_i64() >> 52
+    let z = real(ix - (tmp & 0xfff0000000000000))
+    let t = Raw.m_log2_tab()
+    let invc = row(t, i * 2)
+    let r: f64 = 0.0
+    let t1: f64 = 0.0
+    let t2: f64 = 0.0
+    if fused { r = std.f64.fma(z, invc, -1.0); t1 = r * ln_hi; t2 = r * ln_lo + std.f64.fma(r, ln_hi, 0.0 - t1) }
+    else { let u = Raw.m_log2_tab2(); r = (z - row(u, i * 2) - row(u, i * 2 + 1)) * invc; let rhi = high_half(r); t1 = rhi * ln_hi; t2 = (r - rhi) * ln_hi + r * ln_lo }
+    let t3 = k.to_f64() + row(t, i * 2 + 1)
+    let hi = t3 + t1
+    let lo = t3 - hi + t1 + t2
+    let r2 = r * r
+    let r4 = r2 * r2
+    let a = Raw.m_log2_poly()
+    let p = row(a, 0) + r * row(a, 1) + r2 * (row(a, 2) + r * row(a, 3)) + r4 * (row(a, 4) + r * row(a, 5))
+    lo + r2 * p + hi
+}
+fn log2_v3(x: f64) -> f64 needs { Raw } { log2_core(x, true) }
+fn log2_v1(x: f64) -> f64 needs { Raw } { log2_core(x, false) }
+@export("blc_log2") pub fn c_log2(x: f64) -> f64 needs { Raw } { if v3() { log2_v3(x) } else { log2_v1(x) } }
+
+@export("blc_log10") @overflow(wrap) pub fn c_log10(x0: f64) -> f64 needs { Raw } {
+    let x = x0
+    let b = bits(x)
+    let k: i64 = 0
+    if b - 0x0010000000000000 >= 0x7fe0000000000000 {
+        if (b << 1) == 0 { set_errno(ERANGE); return real(0xfff0000000000000) }
+        if b == INF { return x }
+        if b > INF { return no_answer(x) }
+        k = -54
+        b = bits(x * 18014398509481984.0)
+    }
+    if b == 0x3ff0000000000000 { return 0.0 }
+    // into [sqrt(2)/2, sqrt(2)]
+    let hx = (b >> 32) + (0x3ff00000 - 0x3fe6a09e)
+    k += (hx >> 20).to_i64() - 0x3ff
+    x = real((((hx & 0xfffff) + 0x3fe6a09e) << 32) | (b & 0xffffffff))
+    let f = x - 1.0
+    let hfsq = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01))
+    let t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
+    let hi = high_half(f - hfsq)
+    let lo = f - hi - hfsq + s * (hfsq + (t2 + t1))
+    let vhi = hi * 4.34294481878168880939e-01
+    let dk = k.to_f64()
+    let y = dk * 3.01029995663611771306e-01
+    let vlo = dk * 3.69423907715893078616e-13 + (lo + hi) * 2.50829467116452752298e-11 + lo * 4.34294481878168880939e-01
+    let sum = y + vhi
+    vlo + ((y - sum) + vhi) + sum
+}
+
+// --- tangent, and the arcs of sine and cosine
+
+fn tan_near(x0: f64, y0: f64, odd: bool) -> f64 {
+    let x = x0
+    let y = y0
+    let big = size_bits(x) >= 0x3fe5942800000000
+    let neg = sign_bit(x) != 0
+    if big {
+        if neg { x = 0.0 - x; y = 0.0 - y }
+        x = (7.85398163397448278999e-01 - x) + (3.06161699786838301793e-17 - y)
+        y = 0.0
+    }
+    let z = x * x
+    let w = z * z
+    let r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 + w * (3.59207910759131235356e-03 + w * (5.88041240820264096874e-04 + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))))
+    let v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 + w * (1.45620945432529025516e-03 + w * (2.46463134818469906812e-04 + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))))
+    let s = z * x
+    r = y + z * (s * (r + v) + y) + s * 3.33333333333334091986e-01
+    w = x + r
+    if big {
+        let one: f64 = if odd { -1.0 } else { 1.0 }
+        let a = one - 2.0 * (x + (r - w * w / (w + one)))
+        return if neg { 0.0 - a } else { a }
+    }
+    if !odd { return w }
+    let w0 = high_half(w)
+    let a = -1.0 / w
+    let a0 = high_half(a)
+    a0 + a * (1.0 + a0 * w0 + a0 * (r - (w0 - x)))
+}
+@export("blc_tan") pub fn c_tan(x: f64) -> f64 needs { Raw } {
+    let b = size_bits(x)
+    if b <= 0x3fe921fbffffffff { return if b < 0x3e40000000000000 { x } else { tan_near(x, 0.0, false) } }
+    if b >= INF { return no_answer(x) }
+    let (n, a, c) = reduce(x)
+    tan_near(a, c, (n & 1) != 0)
+}
+priv const HALF_PI: f64 = 1.57079632679489655800e+00
+priv const HALF_PI_LOW: f64 = 6.12323399573676603587e-17
+@inline(always) fn arc(z: f64) -> f64 {
+    let p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))))
+    p / (1.0 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02))))
+}
+@export("blc_asin") pub fn c_asin(x: f64) -> f64 needs { Raw } {
+    let b = size_bits(x)
+    if b >= 0x3ff0000000000000 { return if b == 0x3ff0000000000000 { x * HALF_PI } else { no_answer(x) } }
+    if b < 0x3fe0000000000000 { return if b < 0x3e50000000000000 { x } else { x + x * arc(x * x) } }
+    let z = (1.0 - real(b)) * 0.5
+    let s = std.f64.sqrt(z)
+    let r = arc(z)
+    let a: f64 = 0.0
+    if b >= 0x3fef333300000000 { a = HALF_PI - (2.0 * (s + s * r) - HALF_PI_LOW) } else {
+        let f = high_half(s)
+        let c = (z - f * f) / (s + f)
+        a = 0.5 * HALF_PI - (2.0 * s * r - (HALF_PI_LOW - 2.0 * c) - (0.5 * HALF_PI - 2.0 * f))
+    }
+    if sign_bit(x) != 0 { 0.0 - a } else { a }
+}
+@export("blc_acos") pub fn c_acos(x: f64) -> f64 needs { Raw } {
+    let b = size_bits(x)
+    let neg = sign_bit(x) != 0
+    if b >= 0x3ff0000000000000 { return if b != 0x3ff0000000000000 { no_answer(x) } else if neg { 2.0 * HALF_PI } else { 0.0 } }
+    if b < 0x3fe0000000000000 { return if b <= 0x3c60000000000000 { HALF_PI } else { HALF_PI - (x - (HALF_PI_LOW - x * arc(x * x))) } }
+    let z = (1.0 - real(b)) * 0.5
+    let s = std.f64.sqrt(z)
+    if neg { return 2.0 * (HALF_PI - (s + (arc(z) * s - HALF_PI_LOW))) }
+    let f = high_half(s)
+    let c = (z - f * f) / (s + f)
+    2.0 * (f + (arc(z) * s + c))
+}

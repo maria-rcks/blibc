@@ -524,3 +524,11 @@ define i32 @blp_diffz128_v3(i64 %p, i64 %q) #2 {
 attributes #0 = { alwaysinline nounwind }
 attributes #1 = { alwaysinline nounwind noreturn }
 attributes #2 = { alwaysinline nounwind "target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt" }
+
+; to a whole number by the rounding the program has set: Blood's conversion always cuts
+declare i64 @llvm.x86.sse2.cvtsd2si64(<2 x double>)
+define i64 @blp_toint(double %x) alwaysinline nounwind {
+  %v = insertelement <2 x double> undef, double %x, i32 0
+  %r = call i64 @llvm.x86.sse2.cvtsd2si64(<2 x double> %v)
+  ret i64 %r
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+# bench/build.sh OPP: links every program of the table with each library, into out/bench. OPP is the folder of
+# bench/opponents.sh. The same compiler, options and linker for all; musl's programs are compiled with musl's headers.
+set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") B=$PWD/out/bench R=$PWD/out/lib; mkdir -p "$B"/{o,om,bin}
+G=$O/deb/libc6-dev/usr/lib/x86_64-linux-gnu M=$O/deb/musl-dev/usr/lib/x86_64-linux-musl; MI="-nostdinc -isystem $O/deb/musl-dev/usr/include/x86_64-linux-musl -isystem $(gcc -print-file-name=include) -idirafter $B/kernel"
+mkdir -p "$B/kernel"; for d in linux asm-generic mtd; do ln -sfn /usr/include/$d "$B/kernel/$d"; done; ln -sfn /usr/include/x86_64-linux-gnu/asm "$B/kernel/asm"
+gcc_="$(gcc -print-libgcc-file-name) $(gcc -print-file-name=libgcc_eh.a)" beg=$(gcc -print-file-name=crtbeginT.o) end=$(gcc -print-file-name=crtend.o)
+# link LIBRARY OUTPUT OBJECTS...
+link() { local l=$1 o=$2; shift 2; case $l in
+  blibc) ld.lld -static --gc-sections -o "$o" "$R/crt1.o" "$@" --start-group "$R/libc.a" $gcc_ --end-group ;;
+  glibc) ld.lld -static --gc-sections --eh-frame-hdr -o "$o" "$G/crt1.o" "$G/crti.o" "$beg" "$@" --start-group "$G/libc.a" "$G"/libm-2.*.a "$G/libmvec.a" "$G/libresolv.a" $gcc_ --end-group "$end" "$G/crtn.o" ;;
+  musl) ld.lld -static --gc-sections --eh-frame-hdr -o "$o" "$M/crt1.o" "$M/crti.o" "$beg" "$@" --start-group "$M/libc.a" $gcc_ --end-group "$end" "$M/crtn.o" ;;
+  llvm) link glibc "$o" "$@" "$O"/deb/llvm/usr/lib/llvm-*/lib/libllvmlibc.a ;;
+  mimalloc) link glibc "$o" "$@" "$O/mimalloc/b/libmimalloc.a" ;; jemalloc) link glibc "$o" "$@" "$O/jemalloc/lib/libjemalloc.a" ;;
+  tcmalloc) link glibc "$o" "$@" "$O/tcmalloc/.libs/libtcmalloc_minimal.a" "$(g++ -print-file-name=libstdc++.a)" ;; esac 2>"$o.err" || { echo "no $(basename "$o"): $(grep -oE 'undefined symbol: [^ ]*|duplicate symbol: [^ ]*' "$o.err" | sort -u | head -8 | tr '\n' ' ')"; rm -f "$o"; }; }
+# cc NAME OPTIONS SOURCES...: objects in o/NAME and om/NAME
+cc() { local n=$1 f=$2; shift 2; [ -f "$B/o/$n/.done" ] && return; rm -rf "$B/o/$n" "$B/om/$n"; mkdir -p "$B/o/$n" "$B/om/$n"; for s in "$@"; do echo "$s"; done | xargs -P"$(nproc)" -I{} sh -c 'o=$(basename {}); gcc -w '"$f"' -c {} -o '"$B/o/$n"'/$o.o || echo "glibc: {}"; gcc -w '"$MI $f"' -c {} -o '"$B/om/$n"'/$o.o || echo "musl: {}"' 2>&1 | grep -E 'error|^glibc|^musl' | head -8; touch "$B/o/$n/.done"; }
+each() { local n=$1; shift; for l in "$@"; do d=o; [ "$l" = musl ] && d=om; link "$l" "$B/bin/$n.$l" "$B/$d/$n"/*.o & done; wait; }
+rm -f "$B"/o/{func,alloc,hello,print}/.done; LIBS="blibc glibc musl" HEAPS="blibc glibc musl mimalloc jemalloc tcmalloc"
+echo 'int write(int, const void *, unsigned long); int main(void) { write(1, "hello\n", 6); return 0; }' >"$B/hello.c"; echo '#include <stdio.h>
+int main(int c, char **v) { printf("%s, %d words\n", "hello", c); return 0; }' >"$B/print.c"
+cc func "-O2 -fno-builtin" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
+gcc -O1 -w -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o"
+each func $LIBS llvm; each alloc $HEAPS; each hello $LIBS; each print $LIBS llvm
+for p in hello print; do gcc -o "$B/bin/$p.glibc-dynamic" "$B/o/$p/$p.c.o" -L"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-rpath,"$O/deb/libc6/usr/lib/x86_64-linux-gnu" -Wl,-dynamic-linker,"$O/deb/libc6/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"; ld.lld --dynamic-linker "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" -o "$B/bin/$p.musl-dynamic" "$M/crt1.o" "$M/crti.o" "$B/om/$p/$p.c.o" "$O/deb/musl/usr/lib/x86_64-linux-musl/libc.so" "$M/crtn.o"; done
+# the allocator programs of mimalloc-bench that are C
+H=$O/mimalloc-bench/bench; cc cfrac "-O3 -DNOMEMOPT=1 -std=gnu89" $(ls "$H"/cfrac/*.c | grep -vE '/(getopt|pfactor)\.c$'); cc espresso "-O3 -std=gnu89" "$H"/espresso/*.c
+cc mstress "-O3" "$H/mstress/mstress.c"
+for p in cfrac espresso mstress; do each $p $HEAPS; done
+# real programs
+cc lua "-O2 -std=gnu99 -DLUA_USE_POSIX" $(ls "$O"/lua/*.c | grep -vE '/(luac|onelua|ltests)\.c$'); cc sqlite "-O2 -DSQLITE_OMIT_LOAD_EXTENSION -I$O/sqlite" "$O"/sqlite/{sqlite3,shell}.c
+Z=$O/zstd; cc zstd "-O3 -DZSTD_MULTITHREAD -DZSTD_LEGACY_SUPPORT=0 -DBACKTRACE_ENABLE=0 -I$Z/lib -I$Z/lib/common -I$Z/programs" "$Z"/lib/{common,compress,decompress,dictBuilder}/*.c "$Z"/lib/decompress/*.S "$Z"/programs/*.c
+for p in lua sqlite zstd; do each $p $LIBS; done
+# busybox, which has a build of its own: once with each kind of headers
+bb() { local d=$B/$1/busybox cc=$2; [ -f "$d/.done" ] || { rm -rf "$d"; cp -r "$O/busybox" "$d"; (cd "$d" && make defconfig && sed -i -E 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_(TC|FEATURE_TC_INGRESS|SSL_CLIENT|FEATURE_WGET_HTTPS)=y/# CONFIG_\1 is not set/' .config && { yes "" | make oldconfig; true; } && make -k -j"$(nproc)" CC="$cc" HOSTCC=gcc SKIP_STRIP=y) >"$d.log" 2>&1; touch "$d/.done"; }; }
+bbobjs() { (cd "$B/$1/busybox" && find "$PWD" -name built-in.o -not -path '*/scripts/*' -size +0; find "$PWD" -name lib.a -not -path '*/scripts/*'); }
+bb o gcc & bb om "gcc $MI" & wait
+for l in $LIBS; do d=o; [ "$l" = musl ] && d=om; link "$l" "$B/bin/busybox.$l" --start-group $(bbobjs $d) --end-group; done
+ls "$B/bin" | grep -v err | tr '\n' ' '; echo
