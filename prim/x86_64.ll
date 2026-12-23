@@ -521,6 +521,182 @@ define i32 @blp_diffz128_v3(i64 %p, i64 %q) #2 {
   ret i32 %b
 }
 
+; 64 bytes at once: whether one is %c; is %c or zero; differs; differs or is zero
+define i32 @blp_any64(i64 %p, i8 %c) #0 {
+  %s0 = insertelement <16 x i8> poison, i8 %c, i32 0
+  %s = shufflevector <16 x i8> %s0, <16 x i8> poison, <16 x i32> zeroinitializer
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <16 x i8>, ptr %v0p, align 1
+  %x0 = xor <16 x i8> %v0, %s
+  %r0 = add <16 x i8> %x0, zeroinitializer
+  %v1a = add i64 %p, 16
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <16 x i8>, ptr %v1p, align 1
+  %x1 = xor <16 x i8> %v1, %s
+  %r1 = add <16 x i8> %x1, zeroinitializer
+  %v2a = add i64 %p, 32
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <16 x i8>, ptr %v2p, align 1
+  %x2 = xor <16 x i8> %v2, %s
+  %r2 = add <16 x i8> %x2, zeroinitializer
+  %v3a = add i64 %p, 48
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <16 x i8>, ptr %v3p, align 1
+  %x3 = xor <16 x i8> %v3, %s
+  %r3 = add <16 x i8> %x3, zeroinitializer
+  %u1 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r0, <16 x i8> %r1)
+  %u2 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r2, <16 x i8> %r3)
+  %u = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %u1, <16 x i8> %u2)
+  %m = icmp eq <16 x i8> %u, zeroinitializer
+  %b = bitcast <16 x i1> %m to i16
+  %z = zext i16 %b to i32
+  ret i32 %z
+}
+define i32 @blp_anyz64(i64 %p, i8 %c) #0 {
+  %s0 = insertelement <16 x i8> poison, i8 %c, i32 0
+  %s = shufflevector <16 x i8> %s0, <16 x i8> poison, <16 x i32> zeroinitializer
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <16 x i8>, ptr %v0p, align 1
+  %x0 = xor <16 x i8> %v0, %s
+  %r0 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %v0, <16 x i8> %x0)
+  %v1a = add i64 %p, 16
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <16 x i8>, ptr %v1p, align 1
+  %x1 = xor <16 x i8> %v1, %s
+  %r1 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %v1, <16 x i8> %x1)
+  %v2a = add i64 %p, 32
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <16 x i8>, ptr %v2p, align 1
+  %x2 = xor <16 x i8> %v2, %s
+  %r2 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %v2, <16 x i8> %x2)
+  %v3a = add i64 %p, 48
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <16 x i8>, ptr %v3p, align 1
+  %x3 = xor <16 x i8> %v3, %s
+  %r3 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %v3, <16 x i8> %x3)
+  %u1 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r0, <16 x i8> %r1)
+  %u2 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r2, <16 x i8> %r3)
+  %u = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %u1, <16 x i8> %u2)
+  %m = icmp eq <16 x i8> %u, zeroinitializer
+  %b = bitcast <16 x i1> %m to i16
+  %z = zext i16 %b to i32
+  ret i32 %z
+}
+define i32 @blp_diff64(i64 %p, i64 %q) #0 {
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <16 x i8>, ptr %v0p, align 1
+  %w0a = add i64 %q, 0
+  %w0p = inttoptr i64 %w0a to ptr
+  %w0 = load <16 x i8>, ptr %w0p, align 1
+  %e0 = icmp eq <16 x i8> %v0, %w0
+  %r0 = sext <16 x i1> %e0 to <16 x i8>
+  %v1a = add i64 %p, 16
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <16 x i8>, ptr %v1p, align 1
+  %w1a = add i64 %q, 16
+  %w1p = inttoptr i64 %w1a to ptr
+  %w1 = load <16 x i8>, ptr %w1p, align 1
+  %e1 = icmp eq <16 x i8> %v1, %w1
+  %r1 = sext <16 x i1> %e1 to <16 x i8>
+  %v2a = add i64 %p, 32
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <16 x i8>, ptr %v2p, align 1
+  %w2a = add i64 %q, 32
+  %w2p = inttoptr i64 %w2a to ptr
+  %w2 = load <16 x i8>, ptr %w2p, align 1
+  %e2 = icmp eq <16 x i8> %v2, %w2
+  %r2 = sext <16 x i1> %e2 to <16 x i8>
+  %v3a = add i64 %p, 48
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <16 x i8>, ptr %v3p, align 1
+  %w3a = add i64 %q, 48
+  %w3p = inttoptr i64 %w3a to ptr
+  %w3 = load <16 x i8>, ptr %w3p, align 1
+  %e3 = icmp eq <16 x i8> %v3, %w3
+  %r3 = sext <16 x i1> %e3 to <16 x i8>
+  %u1 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r0, <16 x i8> %r1)
+  %u2 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r2, <16 x i8> %r3)
+  %u = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %u1, <16 x i8> %u2)
+  %m = icmp eq <16 x i8> %u, zeroinitializer
+  %b = bitcast <16 x i1> %m to i16
+  %z = zext i16 %b to i32
+  ret i32 %z
+}
+define i32 @blp_diffz64(i64 %p, i64 %q) #0 {
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <16 x i8>, ptr %v0p, align 1
+  %w0a = add i64 %q, 0
+  %w0p = inttoptr i64 %w0a to ptr
+  %w0 = load <16 x i8>, ptr %w0p, align 1
+  %e0 = icmp eq <16 x i8> %v0, %w0
+  %r0 = select <16 x i1> %e0, <16 x i8> %v0, <16 x i8> zeroinitializer
+  %v1a = add i64 %p, 16
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <16 x i8>, ptr %v1p, align 1
+  %w1a = add i64 %q, 16
+  %w1p = inttoptr i64 %w1a to ptr
+  %w1 = load <16 x i8>, ptr %w1p, align 1
+  %e1 = icmp eq <16 x i8> %v1, %w1
+  %r1 = select <16 x i1> %e1, <16 x i8> %v1, <16 x i8> zeroinitializer
+  %v2a = add i64 %p, 32
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <16 x i8>, ptr %v2p, align 1
+  %w2a = add i64 %q, 32
+  %w2p = inttoptr i64 %w2a to ptr
+  %w2 = load <16 x i8>, ptr %w2p, align 1
+  %e2 = icmp eq <16 x i8> %v2, %w2
+  %r2 = select <16 x i1> %e2, <16 x i8> %v2, <16 x i8> zeroinitializer
+  %v3a = add i64 %p, 48
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <16 x i8>, ptr %v3p, align 1
+  %w3a = add i64 %q, 48
+  %w3p = inttoptr i64 %w3a to ptr
+  %w3 = load <16 x i8>, ptr %w3p, align 1
+  %e3 = icmp eq <16 x i8> %v3, %w3
+  %r3 = select <16 x i1> %e3, <16 x i8> %v3, <16 x i8> zeroinitializer
+  %u1 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r0, <16 x i8> %r1)
+  %u2 = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %r2, <16 x i8> %r3)
+  %u = call <16 x i8> @llvm.umin.v16i8(<16 x i8> %u1, <16 x i8> %u2)
+  %m = icmp eq <16 x i8> %u, zeroinitializer
+  %b = bitcast <16 x i1> %m to i16
+  %z = zext i16 %b to i32
+  ret i32 %z
+}
+define i32 @blp_anyz128_v3(i64 %p, i8 %c) #2 {
+  %s0 = insertelement <32 x i8> poison, i8 %c, i32 0
+  %s = shufflevector <32 x i8> %s0, <32 x i8> poison, <32 x i32> zeroinitializer
+  %v0a = add i64 %p, 0
+  %v0p = inttoptr i64 %v0a to ptr
+  %v0 = load <32 x i8>, ptr %v0p, align 1
+  %x0 = xor <32 x i8> %v0, %s
+  %r0 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %v0, <32 x i8> %x0)
+  %v1a = add i64 %p, 32
+  %v1p = inttoptr i64 %v1a to ptr
+  %v1 = load <32 x i8>, ptr %v1p, align 1
+  %x1 = xor <32 x i8> %v1, %s
+  %r1 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %v1, <32 x i8> %x1)
+  %v2a = add i64 %p, 64
+  %v2p = inttoptr i64 %v2a to ptr
+  %v2 = load <32 x i8>, ptr %v2p, align 1
+  %x2 = xor <32 x i8> %v2, %s
+  %r2 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %v2, <32 x i8> %x2)
+  %v3a = add i64 %p, 96
+  %v3p = inttoptr i64 %v3a to ptr
+  %v3 = load <32 x i8>, ptr %v3p, align 1
+  %x3 = xor <32 x i8> %v3, %s
+  %r3 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %v3, <32 x i8> %x3)
+  %u1 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %r0, <32 x i8> %r1)
+  %u2 = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %r2, <32 x i8> %r3)
+  %u = call <32 x i8> @llvm.umin.v32i8(<32 x i8> %u1, <32 x i8> %u2)
+  %m = icmp eq <32 x i8> %u, zeroinitializer
+  %b = bitcast <32 x i1> %m to i32
+  ret i32 %b
+}
+
 attributes #0 = { alwaysinline nounwind }
 attributes #1 = { alwaysinline nounwind noreturn }
 attributes #2 = { alwaysinline nounwind "target-features"="+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt" }

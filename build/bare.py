@@ -21,7 +21,7 @@ define = re.compile(r'^define ccc (.+?) @blc_(\w+)\((.*?)\) .*\{$')
 body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 names = {}
 # called so often that the jump from the C function to Blood's own counts
-HOT = {'malloc', 'free', 'calloc', 'realloc'}
+HOT = set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr strchrnul strcmp strncmp strcpy stpcpy'.split())
 # these run before the thread has its canary, or return after it changed; no check fits there
 EARLY = {'c_start_main', 'cpu_look', 'first_thread', 'tls_place', 'tls_start', 'tls_room'}
 renames = [l.split() for l in open(aliases) if l.strip() and not l.startswith('#')]
