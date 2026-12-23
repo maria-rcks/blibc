@@ -10,6 +10,7 @@ priv const K_USER: u64 = 8100
 pub const K_RESOLVER: u64 = 8200
 pub const K_RPC: u64 = 8800
 pub const K_NET: u64 = 10848
+pub const K_NETGROUP: u64 = 14080   // the triples of setnetgrent, how many bytes, how much room, how far they are read
 @overflow(wrap) pub fn kept() -> u64 needs { Raw } {
     let at = Raw.g() + G_KEPT
     let p = Raw.ald64(at)
@@ -263,13 +264,6 @@ pub const K_NET: u64 = 10848
     c_free(l)
     hit
 }
-// --- groups of machines and users, from /etc/netgroup, LDAP or NIS, aren't read yet: every one is empty. A program that lets everybody in
-// but such a group lets that group in too, so STATUS.md and the README say it
-@export("blc_innetgr") pub fn c_innetgr(group: u64, host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }
-@export("blc_setnetgrent") pub fn c_setnetgrent(group: u64) -> i32 needs { Raw } { 0 }
-@export("blc_getnetgrent") pub fn c_getnetgrent(host: u64, user: u64, domain: u64) -> i32 needs { Raw } { 0 }
-@export("blc_getnetgrent_r") pub fn c_getnetgrent_r(host: u64, user: u64, domain: u64, b: u64, n: u64) -> i32 needs { Raw } { 0 }
-@export("blc_endnetgrent") pub fn c_endnetgrent() needs { Raw } { }
 // --- .rhosts lets a machine in by its name alone. Nobody gets in that way here
 @export("blc_ruserok_af") pub fn c_ruserok_af(host: u64, root: i32, there: u64, here: u64, family: i32) -> i32 needs { Raw } { -1 }
 @export("blc_ruserok") pub fn c_ruserok(host: u64, root: i32, there: u64, here: u64) -> i32 needs { Raw } { -1 }

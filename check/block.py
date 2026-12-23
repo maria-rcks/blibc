@@ -35,7 +35,7 @@ rooms = {
     'Raw.net_room()': (4096, [(0, 32 + 1000, 'getservbyname'), (1056, 1088, 'getprotobyname'), (1104, 1104 + 48 + 2800, 'gethostbyname')]),
     'kept()': (16384, [(at('K_SHADOW'), at('K_SHADOW') + 80 + 1100, 'fgetspent'), (at('K_GROUPS'), at('K_GROUPS') + 40 + 2700, 'fgetsgent'), (at('K_PASSWORD'), at('K_PASSWORD') + 4096, 'getpass'),
                        (at('K_USER'), at('K_USER') + 9, 'cuserid'), (at('K_RESOLVER'), at('K_RESOLVER') + 568, '__res_state'), (at('K_RPC'), at('K_RPC') + at('L_ROOM'), 'getrpcent'),
-                       (at('K_NET'), at('K_NET') + 32 + 1500, 'getnetbyname'), (at('K_NET') + 1600, at('K_NET') + 1600 + 32 + 1500, 'getrpcbyname')]),
+                       (at('K_NET'), at('K_NET') + 32 + 1500, 'getnetbyname'), (at('K_NET') + 1600, at('K_NET') + 1600 + 32 + 1500, 'getrpcbyname'), (at('K_NETGROUP'), at('K_NETGROUP') + 32, 'getnetgrent')]),
 }
 for room, (size, parts_) in rooms.items():
     last = 0

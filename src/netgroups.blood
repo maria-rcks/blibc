@@ -1,0 +1,186 @@
+/// Groups of machines, users and domains, from /etc/netgroup: `name (host,user,domain) other-group ..`. Written from the manual page
+/// netgroup(5) of the BSDs and by watching glibc. Only this file is read: a group in LDAP, SSSD or NIS stays unknown.
+namespace libc;
+
+// text that grows: where it is, how much of it is used, how much there is
+@overflow(wrap) fn text_add(t: u64, p: u64, n: u64) -> bool needs { Raw } {
+    let used = Raw.ld64(t + 8)
+    if used + n > Raw.ld64(t + 16) {
+        let size = (used + n) * 2 + 256
+        let q = c_realloc(Raw.ld64(t), size)
+        if q == 0 { return false }
+        Raw.st64(t, q)
+        Raw.st64(t + 16, size)
+    }
+    let _ = copy(Raw.ld64(t) + used, p, n)
+    Raw.st64(t + 8, used + n)
+    true
+}
+/// A text of n bytes and its end.
+@overflow(wrap) fn text_word(t: u64, p: u64, n: u64) -> bool needs { Raw } { text_add(t, p, n) && text_add(t, Raw.at("\0"), 1) }
+/// Whether /etc/nsswitch.conf leaves netgroups to files: it does when it has no word on them. Debian's says nis.
+@overflow(wrap) fn netgroups_in_files() -> bool needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/nsswitch.conf\0"), Raw.at("re\0"))
+    if f == 0 { return true }
+    let t: [u8; 512] = [0u8; 512]
+    let b = Raw.addr(mut t)
+    let r = true
+    while text_line(f, b, 512) > 0 {
+        let p = b
+        while is_space(Raw.ld8(p)) { p += 1 }
+        if compare_text(p, Raw.at("netgroup:"), 9) == 0 { r = c_strstr(p, Raw.at("files\0")) != 0 }
+    }
+    let _ = c_fclose(f)
+    r
+}
+/// One part of a triple, up to `stop`: without the blanks before it, and only up to the next blank. Answers with what comes behind, 0 at
+/// the end of the line.
+@overflow(wrap) fn triple_part(list: u64, p0: u64, stop: u8) -> u64 needs { Raw } {
+    let p = p0
+    while is_space(Raw.ld8(p)) { p += 1 }
+    let a = p
+    while Raw.ld8(p) != 0 && Raw.ld8(p) != stop { p += 1 }
+    if Raw.ld8(p) == 0 { return 0 }
+    let e = a
+    while e < p && !is_space(Raw.ld8(e)) { e += 1 }
+    if text_word(list, a, e - a) { p + 1 } else { 0 }
+}
+/// The triples of the first line that begins with this name go to `list`, the groups it names to `names`.
+@overflow(wrap) fn netgroup_line(name: u64, list: u64, names: u64) -> bool needs { Raw } {
+    let f = c_fopen(Raw.at("/etc/netgroup\0"), Raw.at("re\0"))
+    if f == 0 { return false }
+    let w: [u64; 5] = [0; 5]
+    let line = Raw.at_u64(mut w)
+    let whole = line + 16
+    let n = length(name)
+    let found = false
+    while !found {
+        // a line goes on behind a backslash at its end
+        Raw.st64(whole + 8, 0)
+        let more = true
+        let any = false
+        while more {
+            let k = c_getline(line, line + 8, f)
+            if k <= 0 { break }
+            any = true
+            let p = Raw.ld64(line)
+            let u = k.to_u64()
+            if Raw.ld8(p + u - 1) == 10 { u -= 1 }
+            more = u > 0 && Raw.ld8(p + u - 1) == 0x5c
+            if more { u -= 1 }
+            if !text_add(whole, p, u) { any = false; break }
+        }
+        if !any || !text_add(whole, Raw.at("\0"), 1) { break }
+        // a name counts only at the very start of its line
+        let p = Raw.ld64(whole)
+        if compare_text(p, name, n) != 0 || !(is_space(Raw.ld8(p + n)) || Raw.ld8(p + n) == 0) { continue }
+        found = true
+        p += n
+        loop {
+            while is_space(Raw.ld8(p)) { p += 1 }
+            if Raw.ld8(p) == 0 { break }
+            if Raw.ld8(p) == 0x28 {
+                // a triple that has no end counts as nothing
+                let before = Raw.ld64(list + 8)
+                p = triple_part(list, p + 1, 0x2c)
+                if p != 0 { p = triple_part(list, p, 0x2c) }
+                if p != 0 { p = triple_part(list, p, 0x29) }
+                if p == 0 { Raw.st64(list + 8, before); break }
+            } else {
+                let a = p
+                while Raw.ld8(p) != 0 && !is_space(Raw.ld8(p)) && Raw.ld8(p) != 0x28 { p += 1 }
+                let _ = text_add(names, Raw.at("n\0"), 1) && text_word(names, a, p - a)
+            }
+        }
+    }
+    let _ = c_fclose(f)
+    c_free(Raw.ld64(line))
+    c_free(Raw.ld64(whole))
+    found
+}
+/// All triples of a group and of the groups in it, each once: three texts for each. The groups in it follow from the last one named back,
+/// as glibc has them. False when there is no such group.
+@overflow(wrap) fn netgroup_all(group: u64, list: u64) -> bool needs { Raw } {
+    if !netgroups_in_files() { return false }
+    // every name with a letter before it: n for one that is still to be read, d for one that was
+    let w: [u64; 3] = [0; 3]
+    let names = Raw.at_u64(mut w)
+    let found = false
+    let first = true
+    if text_add(names, Raw.at("n\0"), 1) && text_word(names, group, length(group)) {
+        loop {
+            let p = Raw.ld64(names)
+            let end = p + Raw.ld64(names + 8)
+            let next: u64 = 0
+            while p < end { if Raw.ld8(p) == 0x6e { next = p }; p += length(p) + 1 }
+            if next == 0 { break }
+            Raw.st8(next, 0x64)
+            p = Raw.ld64(names)
+            let seen = false
+            while p < end { if p != next && Raw.ld8(p) == 0x64 && c_strcmp(p + 1, next + 1) == 0 { seen = true }; p += length(p) + 1 }
+            if seen { continue }
+            let name = c_strdup(next + 1)
+            if name == 0 { break }
+            let was = netgroup_line(name, list, names)
+            if first { found = was; first = false }
+            c_free(name)
+        }
+    }
+    c_free(Raw.ld64(names))
+    found
+}
+@inline(always) @overflow(wrap) fn part_fits(theirs: u64, asked: u64, letters: bool) -> bool needs { Raw } {
+    asked == 0 || Raw.ld8(theirs) == 0 || (if letters { c_strcmp(theirs, asked) } else { c_strcasecmp(theirs, asked) }) == 0
+}
+@export("blc_innetgr") @overflow(wrap) pub fn c_innetgr(group: u64, host: u64, user: u64, domain: u64) -> i32 needs { Raw } {
+    let w: [u64; 3] = [0; 3]
+    let list = Raw.at_u64(mut w)
+    let r: i32 = 0
+    let _ = netgroup_all(group, list)
+    let p = Raw.ld64(list)
+    let end = p + Raw.ld64(list + 8)
+    while p < end {
+        let u = p + length(p) + 1
+        let d = u + length(u) + 1
+        if part_fits(p, host, false) && part_fits(u, user, true) && part_fits(d, domain, false) { r = 1; break }
+        p = d + length(d) + 1
+    }
+    c_free(Raw.ld64(list))
+    r
+}
+// --- one after the other: the list and how far it has been read are the program's, as with getpwent
+@export("blc_endnetgrent") @overflow(wrap) pub fn c_endnetgrent() needs { Raw } { let at = kept() + K_NETGROUP; c_free(Raw.ld64(at)); let _ = c_memset(at, 0, 32) }
+@export("blc_setnetgrent") @overflow(wrap) pub fn c_setnetgrent(group: u64) -> i32 needs { Raw } { c_endnetgrent(); if netgroup_all(group, kept() + K_NETGROUP) { 1 } else { 0 } }
+/// The next three texts, and how long they are together. 0 when there are none left.
+@overflow(wrap) fn next_triple(host: u64, user: u64, domain: u64) -> u64 needs { Raw } {
+    let at = kept() + K_NETGROUP
+    let p = Raw.ld64(at) + Raw.ld64(at + 24)
+    if Raw.ld64(at) == 0 || Raw.ld64(at + 24) >= Raw.ld64(at + 8) { return 0 }
+    let u = p + length(p) + 1
+    let d = u + length(u) + 1
+    Raw.st64(host, if Raw.ld8(p) == 0 { 0 } else { p })
+    Raw.st64(user, if Raw.ld8(u) == 0 { 0 } else { u })
+    Raw.st64(domain, if Raw.ld8(d) == 0 { 0 } else { d })
+    d + length(d) + 1 - p
+}
+@export("blc_getnetgrent") @overflow(wrap) pub fn c_getnetgrent(host: u64, user: u64, domain: u64) -> i32 needs { Raw } {
+    let n = next_triple(host, user, domain)
+    if n == 0 { return 0 }
+    let at = kept() + K_NETGROUP + 24
+    Raw.st64(at, Raw.ld64(at) + n)
+    1
+}
+@export("blc_getnetgrent_r") @overflow(wrap) pub fn c_getnetgrent_r(host: u64, user: u64, domain: u64, b: u64, room: u64) -> i32 needs { Raw } {
+    let n = next_triple(host, user, domain)
+    if n == 0 { return 0 }
+    if n > room { set_errno(ERANGE); return 0 }
+    let at = kept() + K_NETGROUP
+    let from = Raw.ld64(at) + Raw.ld64(at + 24)
+    let _ = copy(b, from, n)
+    // the answers point into the program's own room
+    if Raw.ld64(host) != 0 { Raw.st64(host, Raw.ld64(host) - from + b) }
+    if Raw.ld64(user) != 0 { Raw.st64(user, Raw.ld64(user) - from + b) }
+    if Raw.ld64(domain) != 0 { Raw.st64(domain, Raw.ld64(domain) - from + b) }
+    Raw.st64(at + 24, Raw.ld64(at + 24) + n)
+    1
+}
