@@ -1,0 +1,638 @@
+/// Mutexes, conditions, semaphores and their relatives, on futexes. Everything a static initializer
+/// of glibc's headers sets is where glibc has it: a mutex's kind at 16, a read-write lock's at 48.
+/// The rest of each object is ours, and all zeros is its first state.
+namespace libc;
+
+// --- mutexes: the word at 0 (0 free, 1 taken, 2 taken and waited for; or, for the robust and the
+// priority-inheriting, the owner's number as the kernel wants it), depth at 4, owner at 8, kind at 16,
+// and for the robust the links the kernel follows at 24 and 32
+
+priv const K_TYPE: u32 = 3         // 0 plain, 1 recursive, 2 checking, 3 spinning first
+priv const K_ROBUST: u32 = 16
+priv const K_INHERIT: u32 = 32
+priv const K_SHARED: u32 = 128
+priv const WAITERS: u32 = 0x80000000
+priv const DIED: u32 = 0x40000000
+priv const OWNER: u32 = 0x3fffffff
+priv const DEAD: u32 = 0x7fffffff  // depth of a robust mutex nobody can use again
+
+@overflow(wrap) fn mutex_get(m: u64, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
+    let kind = Raw.ld32(m + 16)
+    if (kind & 0x7f) == 0 {
+        if Raw.cas32(m, 0, 1) == 0 { return 0 }
+        if try_only { return EBUSY }
+        return mutex_wait(m, kind & K_SHARED, id, when)
+    }
+    if (kind & (K_ROBUST | K_INHERIT)) != 0 { return owned_get(m, kind, id, when, try_only) }
+    let t = kind & K_TYPE
+    if t == 1 || t == 2 {
+        let me = tid()
+        if Raw.ald32(m + 8) == me {
+            if t == 2 { return if try_only { EBUSY } else { EDEADLK } }
+            let d = Raw.ld32(m + 4) + 1
+            if d == 0 { return EAGAIN }
+            Raw.st32(m + 4, d)
+            return 0
+        }
+        if Raw.cas32(m, 0, 1) != 0 {
+            if try_only { return EBUSY }
+            let r = mutex_wait(m, kind & K_SHARED, id, when)
+            if r != 0 { return r }
+        }
+        Raw.ast32(m + 8, me)
+        return 0
+    }
+    if Raw.cas32(m, 0, 1) == 0 { return 0 }
+    if try_only { EBUSY } else { mutex_wait(m, kind & K_SHARED, id, when) }
+}
+@inline(never) @overflow(wrap) fn mutex_wait(m: u64, shared: u32, id: i32, when: u64) -> i32 needs { Raw } {
+    // the owner is often done within a microsecond, and sleeping costs more than that
+    for i in 0..40 {
+        let v = Raw.ald32(m)
+        if v == 0 && Raw.cas32(m, 0, 1) == 0 { return 0 }
+        if v == 2 { break }
+        for _ in 0..1 + (i & 7) { Raw.pause() }
+    }
+    if bad_time(when) { return EINVAL }
+    while Raw.xchg32(m, 2) != 0 {
+        if wait_on(m, 2, shared, id, when) == -110 { return ETIMEDOUT }
+    }
+    0
+}
+
+@overflow(wrap) fn robust_list(tp: u64) -> u64 needs { Raw } {
+    let l = tp + T_ROBUST
+    if Raw.ld32(tp + T_ROBUST_ON) == 0 {
+        Raw.st64(l, l)
+        Raw.st64(l + 8, 0xffffffffffffffe0)
+        Raw.st64(l + 16, 0)
+        let _ = Raw.sys2(273, l, 24)
+        Raw.st32(tp + T_ROBUST_ON, 1)
+    }
+    l
+}
+/// Marks the robust mutexes that a detached thread still holds, as the kernel does for the others.
+@overflow(wrap) pub fn robust_leave(tp: u64) needs { Raw } {
+    let list = tp + T_ROBUST
+    let p = Raw.ld64(list)
+    let me = Raw.ld32(tp + T_TID)
+    for _ in 0..100000 {
+        if p == list { return }
+        let m = p - 32
+        p = Raw.ld64(p)
+        let v = Raw.ald32(m)
+        while (v & OWNER) == me {
+            let w = Raw.cas32(m, v, (v & WAITERS) | DIED)
+            if w == v { if (v & WAITERS) != 0 { wake(m, 1, 1) }; break }
+            v = w
+        }
+    }
+}
+/// A mutex whose word holds its owner's number.
+@overflow(wrap) fn owned_get(m: u64, kind: u32, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
+    let me = tid()
+    let robust = (kind & K_ROBUST) != 0
+    let inherit = (kind & K_INHERIT) != 0
+    // when an owner dies, the kernel wakes as if several processes shared the mutex
+    let shared = if robust && !inherit { 1 } else { kind & K_SHARED }
+    let v = Raw.ald32(m)
+    if (v & OWNER) == me {
+        let t = kind & K_TYPE
+        if t == 1 {
+            let d = Raw.ld32(m + 4) + 1
+            if d == 0 { return EAGAIN }
+            Raw.st32(m + 4, d)
+            return 0
+        }
+        if t == 2 || try_only { return if try_only { EBUSY } else { EDEADLK } }
+    }
+    if robust && Raw.ld32(m + 4) == DEAD { return ENOTRECOVERABLE }
+    let list = if robust { robust_list(Raw.tp()) } else { 0 }
+    if robust { Raw.st64(list + 16, (m + 32) | (if inherit { 1 } else { 0 })); Raw.barrier() }
+    let died = false
+    let r: i32 = 0
+    // whoever has slept takes the mutex with the waiters' bit set: others may still sleep, and the
+    // word that was given back no longer says so
+    let slept: u32 = 0
+    loop {
+        v = Raw.ald32(m)
+        if inherit {
+            if v == 0 { if Raw.cas32(m, 0, me) == 0 { break }; continue }
+            if try_only && (v & OWNER) != 0 { r = EBUSY; break }
+            if bad_time(when) { r = EINVAL; break }
+            // the kernel lends the owner our priority, and hands over what a dead thread held
+            let e = Raw.sys6(202, m, (if try_only { 8 } else if id == 0 { 6 } else { 13 }) | (if shared != 0 { 0 } else { 128 }), 0, when, 0, 0)
+            if e == 0 {
+                loop {
+                    let w = Raw.ald32(m)
+                    if (w & DIED) == 0 { break }
+                    died = true
+                    if Raw.cas32(m, w, w ^ DIED) == w { break }
+                }
+                break
+            }
+            if e == -4 || (e == -11 && !try_only) { continue }
+            if e == -35 && (kind & K_TYPE) == 0 {
+                // a plain mutex taken twice by one thread waits for ever, and that is what was asked for
+                let never: [u8; 4] = [0u8; 4]
+                while r != ETIMEDOUT { if wait_on(Raw.addr(mut never), 0, 0, id, when) == -110 { r = ETIMEDOUT } }
+                break
+            }
+            r = if e == -11 { EBUSY } else { (0 - e).to_i32() }
+            break
+        }
+        if (v & OWNER) == 0 {
+            // free, or taken by the kernel from a thread that ended
+            if Raw.cas32(m, v, me | (v & WAITERS) | slept) == v { died = (v & DIED) != 0; break }
+            continue
+        }
+        if try_only { r = EBUSY; break }
+        if bad_time(when) { r = EINVAL; break }
+        if (v & WAITERS) == 0 { if Raw.cas32(m, v, v | WAITERS) != v { continue } }
+        if wait_on(m, v | WAITERS, shared, id, when) == -110 { r = ETIMEDOUT; break }
+        slept = WAITERS
+    }
+    if r == 0 && !robust { Raw.st32(m + 8, me) }
+    if robust {
+        if r == 0 {
+            let n = Raw.ld64(list)
+            Raw.st64(m + 32, n)
+            Raw.st64(m + 24, list)
+            if n != list { Raw.st64(n - 8, m + 32) }
+            Raw.barrier()
+            Raw.st64(list, m + 32)
+            Raw.st32(m + 8, me)
+        }
+        Raw.barrier()
+        Raw.st64(list + 16, 0)
+    }
+    // marks a mutex whose data the program has yet to put right
+    if died { Raw.st32(m + 4, 0); Raw.st32(m + 20, 1); return EOWNERDEAD }
+    r
+}
+@overflow(wrap) fn mutex_give(m: u64) -> i32 needs { Raw } {
+    let kind = Raw.ld32(m + 16)
+    let shared = if (kind & (K_ROBUST | K_INHERIT)) == K_ROBUST { 1 } else { kind & K_SHARED }
+    let t = kind & K_TYPE
+    let owned = (kind & (K_ROBUST | K_INHERIT)) != 0
+    if (kind & 0x7f) != 0 && (t == 1 || t == 2 || owned) {
+        if Raw.ld32(m + 8) != tid() { return EPERM }
+        if t == 1 && Raw.ld32(m + 4) != 0 && Raw.ld32(m + 4) != DEAD { Raw.st32(m + 4, Raw.ld32(m + 4) - 1); return 0 }
+        Raw.ast32(m + 8, 0)
+    }
+    if !owned {
+        if Raw.xchg32(m, 0) == 2 { wake(m, 1, shared) }
+        return 0
+    }
+    let list = Raw.tp() + T_ROBUST
+    if (kind & K_ROBUST) != 0 {
+        // given back without being put right: nobody can have it any more
+        if Raw.ld32(m + 20) != 0 { Raw.st32(m + 20, 0); Raw.ast32(m + 4, DEAD) }
+        Raw.st64(list + 16, (m + 32) | (if (kind & K_INHERIT) != 0 { 1 } else { 0 }))
+        Raw.barrier()
+        let n = Raw.ld64(m + 32)
+        let p = Raw.ld64(m + 24)
+        Raw.st64(p, n)
+        if n != list { Raw.st64(n - 8, p) }
+        Raw.barrier()
+    }
+    if (kind & K_INHERIT) != 0 {
+        let me = tid()
+        if Raw.cas32(m, me, 0) != me { let _ = Raw.sys6(202, m, 7 | (if shared != 0 { 0 } else { 128 }), 0, 0, 0, 0) }
+    } else if (Raw.xchg32(m, 0) & WAITERS) != 0 { wake(m, if Raw.ld32(m + 4) == DEAD { 0x7fffffff } else { 1 }, shared) }
+    if (kind & K_ROBUST) != 0 { Raw.barrier(); Raw.st64(list + 16, 0) }
+    0
+}
+
+@export("blc_pthread_mutex_init") @overflow(wrap) pub fn c_mutex_init(m: u64, attr: u64) -> i32 needs { Raw } {
+    let _ = fill(m, 0, 40)
+    if attr != 0 { Raw.st32(m + 16, Raw.ld32(attr)) }
+    0
+}
+@export("blc_pthread_mutex_destroy") @overflow(wrap) pub fn c_mutex_destroy(m: u64) -> i32 needs { Raw } { if (Raw.ld32(m + 16) & K_ROBUST) == 0 && (Raw.ald32(m) & 0xbfffffff) != 0 { EBUSY } else { Raw.st32(m + 16, 0xffffffff); 0 } }
+@export("blc_pthread_mutex_lock") pub fn c_mutex_lock(m: u64) -> i32 needs { Raw } { mutex_get(m, 1, 0, false) }
+@export("blc_pthread_mutex_trylock") pub fn c_mutex_trylock(m: u64) -> i32 needs { Raw } { mutex_get(m, 1, 0, true) }
+@export("blc_pthread_mutex_timedlock") pub fn c_mutex_timedlock(m: u64, when: u64) -> i32 needs { Raw } { mutex_get(m, 0, when, false) }
+@export("blc_pthread_mutex_clocklock") pub fn c_mutex_clocklock(m: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { return EINVAL }; mutex_get(m, id, when, false) }
+@export("blc_pthread_mutex_unlock") pub fn c_mutex_unlock(m: u64) -> i32 needs { Raw } { mutex_give(m) }
+@export("blc_pthread_mutex_consistent") @overflow(wrap) pub fn c_mutex_consistent(m: u64) -> i32 needs { Raw } {
+    if (Raw.ld32(m + 16) & K_ROBUST) == 0 || Raw.ld32(m + 20) == 0 || Raw.ld32(m + 8) != tid() { return EINVAL }
+    Raw.st32(m + 20, 0)
+    0
+}
+@export("blc_pthread_mutex_getprioceiling") pub fn c_mutex_getprioceiling(m: u64, o: u64) -> i32 needs { Raw } { EINVAL }
+@export("blc_pthread_mutex_setprioceiling") pub fn c_mutex_setprioceiling(m: u64, v: i32, o: u64) -> i32 needs { Raw } { EINVAL }
+
+@export("blc_pthread_mutexattr_init") pub fn c_mutexattr_init(a: u64) -> i32 needs { Raw } { Raw.st32(a, 0); 0 }
+@export("blc_pthread_mutexattr_destroy") pub fn c_mutexattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
+/// Sets the bits of `field` in an attribute word, when `v` is one it knows.
+@overflow(wrap) fn attr_set(a: u64, v: u32, max: u32, field: u32, unit: u32) -> i32 needs { Raw } {
+    if v > max { return EINVAL }
+    Raw.st32(a, (Raw.ld32(a) & (field ^ 0xffffffff)) | v * unit)
+    0
+}
+@export("blc_pthread_mutexattr_settype") pub fn c_mutexattr_settype(a: u64, v: u32) -> i32 needs { Raw } { attr_set(a, v, 3, K_TYPE, 1) }
+@export("blc_pthread_mutexattr_gettype") pub fn c_mutexattr_gettype(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a) & K_TYPE); 0 }
+@export("blc_pthread_mutexattr_setpshared") pub fn c_mutexattr_setpshared(a: u64, v: u32) -> i32 needs { Raw } { attr_set(a, v, 1, K_SHARED, K_SHARED) }
+@export("blc_pthread_mutexattr_getpshared") pub fn c_mutexattr_getpshared(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, if (Raw.ld32(a) & K_SHARED) != 0 { 1 } else { 0 }); 0 }
+@export("blc_pthread_mutexattr_setrobust") pub fn c_mutexattr_setrobust(a: u64, v: u32) -> i32 needs { Raw } { attr_set(a, v, 1, K_ROBUST, K_ROBUST) }
+@export("blc_pthread_mutexattr_getrobust") pub fn c_mutexattr_getrobust(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, if (Raw.ld32(a) & K_ROBUST) != 0 { 1 } else { 0 }); 0 }
+@export("blc_pthread_mutexattr_setprotocol") pub fn c_mutexattr_setprotocol(a: u64, v: u32) -> i32 needs { Raw } { if v == 2 { ENOTSUP } else { attr_set(a, v, 1, K_INHERIT, K_INHERIT) } }
+@export("blc_pthread_mutexattr_getprotocol") pub fn c_mutexattr_getprotocol(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, if (Raw.ld32(a) & K_INHERIT) != 0 { 1 } else { 0 }); 0 }
+@export("blc_pthread_mutexattr_setprioceiling") pub fn c_mutexattr_setprioceiling(a: u64, v: i32) -> i32 needs { Raw } { if v < 1 || v > 99 { EINVAL } else { ENOTSUP } }
+@export("blc_pthread_mutexattr_getprioceiling") pub fn c_mutexattr_getprioceiling(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, 1); 0 }
+
+// --- conditions: a count of signals at 0, how many wait at 4, its clock and whether it is shared at 8
+//
+// A waiter reads the count while it still holds the mutex, and sleeps only if the count hasn't moved.
+// So a signal between the two is never lost. The kernel wakes sleepers in the order they came.
+
+priv const C_LEAVING: u32 = 0x80000000
+
+@overflow(wrap) fn cond_wait(c: u64, m: u64, id: i32, when: u64) -> i32 needs { Raw } {
+    if bad_time(when) { return EINVAL }
+    c_pthread_testcancel()
+    let shared = Raw.ld32(c + 8) & 1
+    let _ = Raw.add32(c + 4, 1)
+    let seen = Raw.ald32(c)
+    // a recursive mutex is given up entirely, and taken back as deep as it was
+    let depth = Raw.ld32(m + 4)
+    let deep = (Raw.ld32(m + 16) & K_TYPE) == 1 && depth != 0
+    if deep { Raw.st32(m + 4, 0) }
+    let e = mutex_give(m)
+    if e != 0 { if deep { Raw.st32(m + 4, depth) }; cond_leave(c, shared); return e }
+    let r = try_cancel(202, c, wait_op(shared, id), seen.to_u64(), when, 0, 0xffffffff)
+    cond_leave(c, shared)
+    let back = mutex_get(m, 1, 0, false)
+    if deep { Raw.st32(m + 4, depth) }
+    if r == STOPPED { cancel_now() }
+    if back != 0 { back } else if r == -110 { ETIMEDOUT } else { 0 }
+}
+@overflow(wrap) fn cond_leave(c: u64, shared: u32) needs { Raw } { if Raw.add32(c + 4, 0xffffffff) == C_LEAVING + 1 { wake(c + 4, 1, shared) } }
+@overflow(wrap) fn cond_wake(c: u64, n: u32) needs { Raw } {
+    if Raw.ald32(c + 4) == 0 { return }
+    let _ = Raw.add32(c, 1)
+    wake(c, n, Raw.ld32(c + 8) & 1)
+}
+@export("blc_pthread_cond_init") @overflow(wrap) pub fn c_cond_init(c: u64, a: u64) -> i32 needs { Raw } { let _ = fill(c, 0, 48); if a != 0 { Raw.st32(c + 8, Raw.ld32(a)) }; 0 }
+/// Right after a broadcast the last waiters may still be on their way out; they are waited for.
+@export("blc_pthread_cond_destroy") @overflow(wrap) pub fn c_cond_destroy(c: u64) -> i32 needs { Raw } {
+    if Raw.ald32(c + 4) != 0 {
+        let _ = Raw.add32(c + 4, C_LEAVING)
+        loop { let v = Raw.ald32(c + 4); if (v & OWNER) == 0 { break }; let _ = wait_on(c + 4, v, Raw.ld32(c + 8) & 1, 1, 0) }
+        Raw.st32(c + 4, 0)
+    }
+    0
+}
+@export("blc_pthread_cond_wait") pub fn c_cond_wait(c: u64, m: u64) -> i32 needs { Raw } { cond_wait(c, m, 1, 0) }
+@export("blc_pthread_cond_timedwait") @overflow(wrap) pub fn c_cond_timedwait(c: u64, m: u64, when: u64) -> i32 needs { Raw } { cond_wait(c, m, if (Raw.ld32(c + 8) & 2) != 0 { 1 } else { 0 }, when) }
+@export("blc_pthread_cond_clockwait") pub fn c_cond_clockwait(c: u64, m: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { return EINVAL }; cond_wait(c, m, id, when) }
+@export("blc_pthread_cond_signal") pub fn c_cond_signal(c: u64) -> i32 needs { Raw } { cond_wake(c, 1); 0 }
+@export("blc_pthread_cond_broadcast") pub fn c_cond_broadcast(c: u64) -> i32 needs { Raw } { cond_wake(c, 0x7fffffff); 0 }
+@export("blc_pthread_condattr_init") pub fn c_condattr_init(a: u64) -> i32 needs { Raw } { Raw.st32(a, 0); 0 }
+@export("blc_pthread_condattr_destroy") pub fn c_condattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
+@export("blc_pthread_condattr_setpshared") pub fn c_condattr_setpshared(a: u64, v: u32) -> i32 needs { Raw } { attr_set(a, v, 1, 1, 1) }
+@export("blc_pthread_condattr_getpshared") pub fn c_condattr_getpshared(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a) & 1); 0 }
+@export("blc_pthread_condattr_setclock") pub fn c_condattr_setclock(a: u64, v: u32) -> i32 needs { Raw } { attr_set(a, v, 1, 2, 2) }
+@export("blc_pthread_condattr_getclock") pub fn c_condattr_getclock(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a) >> 1); 0 }
+
+// --- semaphores: the value at 0 and how many wait at 4, changed together; shared at 8
+
+@export("blc_sem_init") @overflow(wrap) pub fn c_sem_init(s: u64, shared: i32, v: u32) -> i32 needs { Raw } {
+    if v > 0x7fffffff { set_errno(EINVAL); return -1 }
+    Raw.st64(s, v.to_u64())
+    Raw.st32(s + 8, if shared != 0 { 1 } else { 0 })
+    0
+}
+@export("blc_sem_destroy") pub fn c_sem_destroy(s: u64) -> i32 needs { Raw } { 0 }
+@export("blc_sem_getvalue") pub fn c_sem_getvalue(s: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ald32(s)); 0 }
+@export("blc_sem_post") @overflow(wrap) pub fn c_sem_post(s: u64) -> i32 needs { Raw } {
+    // the semaphore may be gone the moment another thread sees the new value
+    let shared = Raw.ld32(s + 8)
+    loop {
+        let v = Raw.ald64(s)
+        if (v & 0xffffffff) == 0x7fffffff { set_errno(EOVERFLOW); return -1 }
+        if Raw.cas64(s, v, v + 1) == v { if (v >> 32) != 0 { wake(s, 1, shared) }; return 0 }
+    }
+}
+@overflow(wrap) fn sem_take(s: u64) -> bool needs { Raw } {
+    loop {
+        let v = Raw.ald64(s)
+        if (v & 0xffffffff) == 0 { return false }
+        if Raw.cas64(s, v, v - 1) == v { return true }
+    }
+}
+@overflow(wrap) fn sem_get(s: u64, id: i32, when: u64) -> i32 needs { Raw } {
+    c_pthread_testcancel()
+    if sem_take(s) { return 0 }
+    if bad_time(when) { set_errno(EINVAL); return -1 }
+    for _ in 0..40 { Raw.pause(); if Raw.ald32(s) != 0 && sem_take(s) { return 0 } }
+    let _ = Raw.add64(s, 0x100000000)
+    let e: i64 = 0
+    loop {
+        if sem_take(s) { break }
+        let r = try_cancel(202, s, wait_op(Raw.ld32(s + 8), id), 0, when, 0, 0xffffffff)
+        if r == -110 || r == -4 || r == STOPPED { e = r; break }
+    }
+    let _ = Raw.add64(s, 0xffffffff00000000)
+    if e == STOPPED { cancel_now() }
+    if e != 0 { set_errno((0 - e).to_i32()); return -1 }
+    0
+}
+@export("blc_sem_wait") pub fn c_sem_wait(s: u64) -> i32 needs { Raw } { sem_get(s, 1, 0) }
+@export("blc_sem_timedwait") pub fn c_sem_timedwait(s: u64, when: u64) -> i32 needs { Raw } { sem_get(s, 0, when) }
+@export("blc_sem_clockwait") pub fn c_sem_clockwait(s: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { set_errno(EINVAL); return -1 }; sem_get(s, id, when) }
+@export("blc_sem_trywait") pub fn c_sem_trywait(s: u64) -> i32 needs { Raw } { if sem_take(s) { 0 } else { set_errno(EAGAIN); -1 } }
+
+/// A named semaphore is a file of 32 bytes in /dev/shm.
+@overflow(wrap) fn shm_path(prefix: u64, name: u64, out: u64) -> bool needs { Raw } {
+    let s = name
+    while Raw.ld8(s) == 0x2f { s += 1 }
+    let n = length(s)
+    if n == 0 || n > 250 || Raw.ld8(find_or_end(s, 0x2f)) != 0 { set_errno(if n > 250 { 36 } else { EINVAL }); return false }
+    let _ = c_strcpy(out, prefix)
+    let _ = c_strcat(out, s)
+    true
+}
+@export("blc_shm_open") pub fn c_shm_open(name: u64, flags: u64, mode: u64) -> i32 needs { Raw } {
+    let b: [u8; 288] = [0u8; 288]
+    let p = Raw.addr(mut b)
+    if !shm_path(Raw.at("/dev/shm/\0"), name, p) { return -1 }
+    ret32(Raw.sys4(257, 0, p, flags | 0xa0000, mode))
+}
+@export("blc_shm_unlink") pub fn c_shm_unlink(name: u64) -> i32 needs { Raw } {
+    let b: [u8; 288] = [0u8; 288]
+    let p = Raw.addr(mut b)
+    if !shm_path(Raw.at("/dev/shm/\0"), name, p) { return -1 }
+    ret32(Raw.sys1(87, p))
+}
+@export("blc_sem_open4") @overflow(wrap) pub fn c_sem_open(name: u64, flags: u32, mode: u64, v: u32) -> u64 needs { Raw } {
+    let b: [u8; 288] = [0u8; 288]
+    let p = Raw.addr(mut b)
+    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p) { return 0 }
+    if (flags & 0x40) != 0 && v > 0x7fffffff { set_errno(EINVAL); return 0 }
+    let draft = Raw.at("/dev/shm/.sem-\0")
+    for _ in 0..100 {
+        if (flags & 0xc0) != 0xc0 {
+            let fd = Raw.sys4(257, 0, p, 0xa0002, 0)
+            if fd >= 0 { return sem_map(fd.to_u64()) }
+            if fd != -2 || (flags & 0x40) == 0 { let _ = ret(fd); return 0 }
+        }
+        // written in full under another name first, so that nobody opens half a semaphore
+        let c: [u8; 64] = [0u8; 64]
+        let q = Raw.addr(mut c)
+        let _ = c_strcpy(q, draft)
+        let r: [u8; 8] = [0u8; 8]
+        let rp = Raw.addr(mut r)
+        let _ = Raw.sys3(318, rp, 8, 0)
+        let end = put_digits(q + 40, Raw.ld64(rp), 16, false)
+        let n = q + 40 - end
+        let _ = copy(q + 14, end, n)
+        Raw.st8(q + 14 + n, 0)
+        let fd = Raw.sys4(257, 0, q, 0xa00c2, mode & 0x1ff)
+        if fd < 0 { let _ = ret(fd); return 0 }
+        let s: [u8; 32] = [0u8; 32]
+        let sp = Raw.addr(mut s)
+        Raw.st32(sp, v)
+        Raw.st32(sp + 8, 1)
+        let w = Raw.sys3(1, fd.to_u64(), sp, 32)
+        let l = if w == 32 { Raw.sys2(86, q, p) } else { -28 }
+        let _ = Raw.sys1(87, q)
+        if l == 0 { return sem_map(fd.to_u64()) }
+        let _ = Raw.sys1(3, fd.to_u64())
+        if l != -17 || (flags & 0x80) != 0 { let _ = ret(l); return 0 }
+    }
+    set_errno(EAGAIN)
+    0
+}
+// one semaphore opened twice must be one address: 64 of them, each with its file, address and users
+priv const SEMS: u64 = 5120        // in the library's block, to 7168
+@overflow(wrap) fn sem_map(fd: u64) -> u64 needs { Raw } {
+    let b: [u8; 144] = [0u8; 144]
+    let st = Raw.addr(mut b)
+    let g = Raw.g()
+    let r = Raw.sys2(5, fd, st)
+    lock(g + G_THREADS_LOCK)
+    let free: u64 = 0
+    let out: u64 = 0
+    for i in 0..64 {
+        let e = g + SEMS + i * 32
+        if Raw.ld64(e + 16) == 0 { if free == 0 { free = e }; continue }
+        if Raw.ld64(e) == Raw.ld64(st) && Raw.ld64(e + 8) == Raw.ld64(st + 8) { Raw.st64(e + 24, Raw.ld64(e + 24) + 1); out = Raw.ld64(e + 16) }
+    }
+    if out == 0 {
+        let m = if r < 0 { r } else if free == 0 { -24 } else { Raw.sys6(9, 0, 32, 3, 1, fd, 0) }
+        if m < 0 && m > -4096 { let _ = ret(m) } else {
+            out = m.to_u64()
+            Raw.st64(free, Raw.ld64(st))
+            Raw.st64(free + 8, Raw.ld64(st + 8))
+            Raw.st64(free + 16, out)
+            Raw.st64(free + 24, 1)
+        }
+    }
+    unlock(g + G_THREADS_LOCK)
+    let _ = Raw.sys1(3, fd)
+    out
+}
+@export("blc_sem_close") @overflow(wrap) pub fn c_sem_close(s: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    lock(g + G_THREADS_LOCK)
+    let found = false
+    for i in 0..64 {
+        let e = g + SEMS + i * 32
+        if s != 0 && Raw.ld64(e + 16) == s {
+            found = true
+            let n = Raw.ld64(e + 24) - 1
+            Raw.st64(e + 24, n)
+            if n == 0 { Raw.st64(e + 16, 0); let _ = Raw.sys2(11, s, 32) }
+        }
+    }
+    unlock(g + G_THREADS_LOCK)
+    if found { 0 } else { set_errno(EINVAL); -1 }
+}
+@export("blc_sem_unlink") pub fn c_sem_unlink(name: u64) -> i32 needs { Raw } {
+    let b: [u8; 288] = [0u8; 288]
+    let p = Raw.addr(mut b)
+    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p) { return -1 }
+    let r = Raw.sys1(87, p)
+    ret32(if r == -1 { -13 } else { r })
+}
+
+// --- read-write locks: readers at 0 (or the writer's bit), how many wait at 4, waiting writers at 8,
+// the writer at 24, shared at 28, kind at 48 (2 lets a waiting writer go before new readers)
+
+priv const W_HELD: u32 = 0x80000000
+
+@overflow(wrap) fn read_get(l: u64, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
+    loop {
+        let v = Raw.ald32(l)
+        let polite = Raw.ld32(l + 48) == 2 && Raw.ald32(l + 8) != 0
+        if v < W_HELD && !polite {
+            if v == W_HELD - 1 { return EAGAIN }
+            if Raw.cas32(l, v, v + 1) == v { return 0 }
+            continue
+        }
+        if try_only { return EBUSY }
+        if v == W_HELD && Raw.ald32(l + 24) == tid() { return EDEADLK }
+        if bad_time(when) { return EINVAL }
+        let _ = Raw.add32(l + 4, 1)
+        let now = Raw.ald32(l)
+        let r: i64 = 0
+        // with a polite lock free or read, there is a writer about to take it: look again soon
+        if now == W_HELD { r = wait_on(l, now, Raw.ld32(l + 28), id, when) }
+        else if Raw.ld32(l + 48) == 2 && Raw.ald32(l + 8) != 0 { r = if now == 0 { Raw.sys0(24) } else { wait_on(l, now, Raw.ld32(l + 28), id, when) } }
+        let _ = Raw.add32(l + 4, 0xffffffff)
+        if r == -110 { return ETIMEDOUT }
+    }
+}
+@overflow(wrap) fn write_get(l: u64, id: i32, when: u64, try_only: bool) -> i32 needs { Raw } {
+    if Raw.cas32(l, 0, W_HELD) == 0 { Raw.ast32(l + 24, tid()); return 0 }
+    if try_only { return EBUSY }
+    if Raw.ald32(l) == W_HELD && Raw.ald32(l + 24) == tid() { return EDEADLK }
+    if bad_time(when) { return EINVAL }
+    let r: i64 = 0
+    let _ = Raw.add32(l + 8, 1)
+    let _ = Raw.add32(l + 4, 1)
+    loop {
+        let v = Raw.ald32(l)
+        if v == 0 { if Raw.cas32(l, 0, W_HELD) == 0 { Raw.ast32(l + 24, tid()); break }; continue }
+        r = wait_on(l, v, Raw.ld32(l + 28), id, when)
+        if r == -110 { break }
+    }
+    let _ = Raw.add32(l + 4, 0xffffffff)
+    let last = Raw.add32(l + 8, 0xffffffff) == 1
+    if r == -110 && Raw.ald32(l) != W_HELD || r == -110 && Raw.ald32(l + 24) != tid() {
+        // readers that let us go first don't have to any more
+        if last && Raw.ald32(l + 4) != 0 { wake(l, 0x7fffffff, Raw.ld32(l + 28)) }
+        return ETIMEDOUT
+    }
+    0
+}
+@export("blc_pthread_rwlock_unlock") @overflow(wrap) pub fn c_rwlock_unlock(l: u64) -> i32 needs { Raw } {
+    let shared = Raw.ld32(l + 28)
+    let v = Raw.ald32(l)
+    if v == W_HELD {
+        Raw.ast32(l + 24, 0)
+        let _ = Raw.xchg32(l, 0)
+        if Raw.ald32(l + 4) != 0 { wake(l, 0x7fffffff, shared) }
+        return 0
+    }
+    if Raw.add32(l, 0xffffffff) == 1 && Raw.ald32(l + 4) != 0 { wake(l, 0x7fffffff, shared) }
+    0
+}
+@export("blc_pthread_rwlock_init") @overflow(wrap) pub fn c_rwlock_init(l: u64, a: u64) -> i32 needs { Raw } {
+    let _ = fill(l, 0, 56)
+    if a != 0 { Raw.st32(l + 48, Raw.ld32(a)); Raw.st32(l + 28, Raw.ld32(a + 4)) }
+    0
+}
+@export("blc_pthread_rwlock_destroy") pub fn c_rwlock_destroy(l: u64) -> i32 needs { Raw } { 0 }
+@export("blc_pthread_rwlock_rdlock") pub fn c_rwlock_rdlock(l: u64) -> i32 needs { Raw } { read_get(l, 1, 0, false) }
+@export("blc_pthread_rwlock_tryrdlock") pub fn c_rwlock_tryrdlock(l: u64) -> i32 needs { Raw } { read_get(l, 1, 0, true) }
+@export("blc_pthread_rwlock_timedrdlock") pub fn c_rwlock_timedrdlock(l: u64, when: u64) -> i32 needs { Raw } { read_get(l, 0, when, false) }
+@export("blc_pthread_rwlock_clockrdlock") pub fn c_rwlock_clockrdlock(l: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { return EINVAL }; read_get(l, id, when, false) }
+@export("blc_pthread_rwlock_wrlock") pub fn c_rwlock_wrlock(l: u64) -> i32 needs { Raw } { write_get(l, 1, 0, false) }
+@export("blc_pthread_rwlock_trywrlock") pub fn c_rwlock_trywrlock(l: u64) -> i32 needs { Raw } { write_get(l, 1, 0, true) }
+@export("blc_pthread_rwlock_timedwrlock") pub fn c_rwlock_timedwrlock(l: u64, when: u64) -> i32 needs { Raw } { write_get(l, 0, when, false) }
+@export("blc_pthread_rwlock_clockwrlock") pub fn c_rwlock_clockwrlock(l: u64, id: i32, when: u64) -> i32 needs { Raw } { if id != 0 && id != 1 { return EINVAL }; write_get(l, id, when, false) }
+@export("blc_pthread_rwlockattr_init") pub fn c_rwlockattr_init(a: u64) -> i32 needs { Raw } { Raw.st64(a, 0); 0 }
+@export("blc_pthread_rwlockattr_destroy") pub fn c_rwlockattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
+@export("blc_pthread_rwlockattr_setpshared") @overflow(wrap) pub fn c_rwlockattr_setpshared(a: u64, v: u32) -> i32 needs { Raw } { if v > 1 { return EINVAL }; Raw.st32(a + 4, v); 0 }
+@export("blc_pthread_rwlockattr_getpshared") @overflow(wrap) pub fn c_rwlockattr_getpshared(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + 4)); 0 }
+@export("blc_pthread_rwlockattr_setkind_np") pub fn c_rwlockattr_setkind(a: u64, v: u32) -> i32 needs { Raw } { if v > 2 { return EINVAL }; Raw.st32(a, v); 0 }
+@export("blc_pthread_rwlockattr_getkind_np") pub fn c_rwlockattr_getkind(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a)); 0 }
+
+// --- barriers: a lock at 0, how many it takes at 4, how many came at 8, the round at 12, how many
+// have yet to leave at 16, shared at 20
+
+@export("blc_pthread_barrier_init") @overflow(wrap) pub fn c_barrier_init(b: u64, a: u64, n: u32) -> i32 needs { Raw } {
+    if n == 0 || n > 0x7fffffff { return EINVAL }
+    let _ = fill(b, 0, 32)
+    Raw.st32(b + 4, n)
+    if a != 0 { Raw.st32(b + 20, Raw.ld32(a)) }
+    0
+}
+@overflow(wrap) fn hold_word(p: u64, shared: u32) needs { Raw } {
+    if Raw.cas32(p, 0, 1) == 0 { return }
+    while Raw.xchg32(p, 2) != 0 { let _ = wait_on(p, 2, shared, 1, 0) }
+}
+@export("blc_pthread_barrier_wait") @overflow(wrap) pub fn c_barrier_wait(b: u64) -> i32 needs { Raw } {
+    let shared = Raw.ld32(b + 20)
+    hold_word(b, shared)
+    let came = Raw.ld32(b + 8) + 1
+    let round = Raw.ld32(b + 12)
+    let last = came == Raw.ld32(b + 4)
+    Raw.st32(b + 8, if last { 0 } else { came })
+    if last { let _ = Raw.add32(b + 16, came); Raw.ast32(b + 12, round + 1) }
+    if Raw.xchg32(b, 0) == 2 { wake(b, 1, shared) }
+    if last { wake(b + 12, 0x7fffffff, shared) } else { while Raw.ald32(b + 12) == round { let _ = wait_on(b + 12, round, shared, 1, 0) } }
+    // whoever is last may destroy the barrier next, and `destroy` waits for this count
+    if Raw.add32(b + 16, 0xffffffff) == 1 { wake(b + 16, 1, shared) }
+    if last { -1 } else { 0 }
+}
+@export("blc_pthread_barrier_destroy") @overflow(wrap) pub fn c_barrier_destroy(b: u64) -> i32 needs { Raw } {
+    let shared = Raw.ld32(b + 20)
+    if Raw.ald32(b + 8) != 0 { return EBUSY }
+    loop { let v = Raw.ald32(b + 16); if v == 0 { return 0 }; let _ = wait_on(b + 16, v, shared, 1, 0) }
+}
+@export("blc_pthread_barrierattr_init") pub fn c_barrierattr_init(a: u64) -> i32 needs { Raw } { Raw.st32(a, 0); 0 }
+@export("blc_pthread_barrierattr_destroy") pub fn c_barrierattr_destroy(a: u64) -> i32 needs { Raw } { 0 }
+@export("blc_pthread_barrierattr_setpshared") pub fn c_barrierattr_setpshared(a: u64, v: u32) -> i32 needs { Raw } { if v > 1 { return EINVAL }; Raw.st32(a, v); 0 }
+@export("blc_pthread_barrierattr_getpshared") pub fn c_barrierattr_getpshared(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a)); 0 }
+
+@export("blc_pthread_spin_init") pub fn c_spin_init(l: u64, shared: i32) -> i32 needs { Raw } { Raw.ast32(l, 0); 0 }
+@export("blc_pthread_spin_destroy") pub fn c_spin_destroy(l: u64) -> i32 needs { Raw } { 0 }
+@export("blc_pthread_spin_lock") pub fn c_spin_lock(l: u64) -> i32 needs { Raw } { while Raw.cas32(l, 0, 1) != 0 { while Raw.ald32(l) != 0 { Raw.pause() } }; 0 }
+@export("blc_pthread_spin_trylock") pub fn c_spin_trylock(l: u64) -> i32 needs { Raw } { if Raw.cas32(l, 0, 1) == 0 { 0 } else { EBUSY } }
+@export("blc_pthread_spin_unlock") pub fn c_spin_unlock(l: u64) -> i32 needs { Raw } { Raw.ast32(l, 0); 0 }
+
+// --- once: 0 never, 1 running, 3 running and waited for, 2 done
+
+@export("blc_once_undo") pub fn c_once_undo(o: u64) needs { Raw } { if Raw.xchg32(o, 0) == 3 { wake(o, 0x7fffffff, 0) } }
+@export("blc_pthread_once") @overflow(wrap) pub fn c_pthread_once(o: u64, f: u64) -> i32 needs { Raw } {
+    if Raw.ald32(o) == 2 { return 0 }
+    loop {
+        let v = Raw.cas32(o, 0, 1)
+        if v == 2 { return 0 }
+        if v == 0 {
+            // if the thread is cancelled in there, the next one starts over
+            let e: [u8; 32] = [0u8; 32]
+            let p = Raw.addr(mut e)
+            c_cleanup_push(p, Raw.once_undo(), o)
+            let _ = Raw.call0(f)
+            c_cleanup_pop(p, 0)
+            if Raw.xchg32(o, 2) == 3 { wake(o, 0x7fffffff, 0) }
+            return 0
+        }
+        if v == 3 || Raw.cas32(o, 1, 3) == 1 { let _ = wait_on(o, 3, 0, 1, 0) }
+    }
+}
+
+// --- C11's names for the same things: 0 success, 1 busy, 2 error, 3 no memory, 4 timed out
+
+@overflow(wrap) fn c11(e: i32) -> i32 { if e == 0 { 0 } else if e == EBUSY { 1 } else if e == ENOMEM { 3 } else if e == ETIMEDOUT { 4 } else { 2 } }
+@export("blc_thrd_create") pub fn c_thrd_create(t: u64, f: u64, arg: u64) -> i32 needs { Raw } { let e = c_pthread_create(t, 0, f, arg); if e == EAGAIN { 3 } else { c11(e) } }
+@export("blc_thrd_exit") @overflow(wrap) pub fn c_thrd_exit(v: i32) needs { Raw } { c_pthread_exit(v.to_i64().to_u64()) }
+@export("blc_thrd_join") @overflow(wrap) pub fn c_thrd_join(t: u64, out: u64) -> i32 needs { Raw } {
+    let b: [u8; 8] = [0u8; 8]
+    let p = Raw.addr(mut b)
+    let e = c_pthread_join(t, p)
+    if e == 0 && out != 0 { Raw.st32(out, Raw.ld32(p)) }
+    c11(e)
+}
+@export("blc_thrd_detach") pub fn c_thrd_detach(t: u64) -> i32 needs { Raw } { c11(c_pthread_detach(t)) }
+@export("blc_thrd_yield") pub fn c_thrd_yield() needs { Raw } { let _ = Raw.sys0(24) }
+@export("blc_thrd_sleep") pub fn c_thrd_sleep(t: u64, rem: u64) -> i32 needs { Raw } { let r = cancellable(35, t, rem, 0, 0, 0, 0); if r == 0 { 0 } else if r == -4 { -1 } else { -2 } }
+@export("blc_mtx_init") pub fn c_mtx_init(m: u64, kind: i32) -> i32 needs { Raw } { let _ = c_mutex_init(m, 0); if kind < 0 || kind > 3 { return 2 }; if (kind & 1) != 0 { Raw.st32(m + 16, 1) }; 0 }
+@export("blc_mtx_lock") pub fn c_mtx_lock(m: u64) -> i32 needs { Raw } { c11(c_mutex_lock(m)) }
+@export("blc_mtx_trylock") pub fn c_mtx_trylock(m: u64) -> i32 needs { Raw } { c11(c_mutex_trylock(m)) }
+@export("blc_mtx_timedlock") pub fn c_mtx_timedlock(m: u64, t: u64) -> i32 needs { Raw } { c11(c_mutex_timedlock(m, t)) }
+@export("blc_mtx_unlock") pub fn c_mtx_unlock(m: u64) -> i32 needs { Raw } { c11(c_mutex_unlock(m)) }
+@export("blc_mtx_destroy") pub fn c_mtx_destroy(m: u64) needs { Raw } { let _ = c_mutex_destroy(m) }
+@export("blc_cnd_init") pub fn c_cnd_init(c: u64) -> i32 needs { Raw } { c_cond_init(c, 0) }
+@export("blc_cnd_destroy") pub fn c_cnd_destroy(c: u64) needs { Raw } { let _ = c_cond_destroy(c) }
+@export("blc_cnd_wait") pub fn c_cnd_wait(c: u64, m: u64) -> i32 needs { Raw } { c11(c_cond_wait(c, m)) }
+@export("blc_cnd_timedwait") pub fn c_cnd_timedwait(c: u64, m: u64, t: u64) -> i32 needs { Raw } { c11(c_cond_timedwait(c, m, t)) }
+@export("blc_tss_create") pub fn c_tss_create(k: u64, f: u64) -> i32 needs { Raw } { c11(c_pthread_key_create(k, f)) }
+@export("blc_tss_delete") pub fn c_tss_delete(k: u32) needs { Raw } { let _ = c_pthread_key_delete(k) }
+@export("blc_tss_set") pub fn c_tss_set(k: u32, v: u64) -> i32 needs { Raw } { c11(c_pthread_setspecific(k, v)) }
+@export("blc_call_once") pub fn c_call_once(o: u64, f: u64) needs { Raw } { let _ = c_pthread_once(o, f) }

@@ -283,8 +283,10 @@ namespace libc;
 @export("blc_execv") pub fn c_execv(p: u64, argv: u64) -> i32 needs { Raw } { ret32(Raw.sys3(59, p, argv, Raw.ld64(Raw.g_environ()))) }
 @export("blc_execvp") pub fn c_execvp(p: u64, argv: u64) -> i32 needs { Raw } { c_execvpe(p, argv, Raw.ld64(Raw.g_environ())) }
 @export("blc_fork") @overflow(wrap) pub fn c_fork() -> i32 needs { Raw } {
-    run_fork(0)
+    fork_hooks(0)
+    fork_locks(0)
     let r = Raw.sys0(57)
-    run_fork(if r == 0 { 2 } else { 1 })
+    fork_locks(if r == 0 { 2 } else { 1 })
+    fork_hooks(if r == 0 { 2 } else { 1 })
     ret32(r)
 }

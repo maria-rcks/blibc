@@ -63,7 +63,7 @@ priv const BUF: u64 = 16384
 @inline(always) pub fn release(f: u64) needs { Raw } { if Raw.ld32(Raw.g() + G_THREADED) != 0 { c_funlockfile(f) } }
 @export("blc_flockfile") @overflow(wrap) pub fn c_flockfile(f: u64) needs { Raw } {
     let me = Raw.tp()
-    if Raw.ald64(f + F_OWNER) != me { lock(f + F_LOCK); Raw.ast64(f + F_OWNER, me) }
+    if Raw.ald64(f + F_OWNER) != me { take_lock(f + F_LOCK); Raw.ast64(f + F_OWNER, me) }
     Raw.st32(f + F_DEPTH, Raw.ld32(f + F_DEPTH) + 1)
 }
 @export("blc_ftrylockfile") @overflow(wrap) pub fn c_ftrylockfile(f: u64) -> i32 needs { Raw } {
@@ -79,7 +79,7 @@ priv const BUF: u64 = 16384
     if Raw.ald64(f + F_OWNER) != Raw.tp() { return }
     let d = Raw.ld32(f + F_DEPTH) - 1
     Raw.st32(f + F_DEPTH, d)
-    if d == 0 { Raw.ast64(f + F_OWNER, 0); unlock(f + F_LOCK) }
+    if d == 0 { Raw.ast64(f + F_OWNER, 0); give_lock(f + F_LOCK) }
 }
 
 /// Finds a buffer, and settles whether it empties at each line: it does for a terminal.

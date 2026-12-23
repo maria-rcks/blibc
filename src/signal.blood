@@ -6,7 +6,7 @@ namespace libc;
     let all: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]
     let p = Raw.addr(mut all)
     let _ = Raw.sys4(14, 0, p, p + 8, 8)
-    let r = ret32(Raw.sys3(234, Raw.sys0(39).to_u64(), Raw.sys0(186).to_u64(), sig.to_i64().to_u64()))
+    let r = ret32(Raw.sys3(234, Raw.sys0(39).to_u64(), tid().to_u64(), sig.to_i64().to_u64()))
     let _ = Raw.sys4(14, 2, p + 8, 0, 8)
     r
 }
@@ -57,13 +57,13 @@ namespace libc;
     let r = c_pthread_sigmask(how, new, old)
     if r == 0 { 0 } else { set_errno(r); -1 }
 }
-@export("blc_sigsuspend") pub fn c_sigsuspend(m: u64) -> i32 needs { Raw } { ret32(Raw.sys2(130, m, 8)) }
+@export("blc_sigsuspend") pub fn c_sigsuspend(m: u64) -> i32 needs { Raw } { ret32(cancellable(130, m, 8, 0, 0, 0, 0)) }
 @export("blc_sigpending") @overflow(wrap) pub fn c_sigpending(m: u64) -> i32 needs { Raw } { let _ = fill(m, 0, 128); ret32(Raw.sys2(127, m, 8)) }
-@export("blc_sigtimedwait") pub fn c_sigtimedwait(m: u64, info: u64, time: u64) -> i32 needs { Raw } { ret32(Raw.sys4(128, m, info, time, 8)) }
+@export("blc_sigtimedwait") pub fn c_sigtimedwait(m: u64, info: u64, time: u64) -> i32 needs { Raw } { ret32(cancellable(128, m, info, time, 8, 0, 0)) }
 @export("blc_sigwaitinfo") pub fn c_sigwaitinfo(m: u64, info: u64) -> i32 needs { Raw } { c_sigtimedwait(m, info, 0) }
 @export("blc_sigwait") @overflow(wrap) pub fn c_sigwait(m: u64, sig: u64) -> i32 needs { Raw } {
-    let r = Raw.sys4(128, m, 0, 0, 8)
-    while r == -4 { r = Raw.sys4(128, m, 0, 0, 8) }
+    let r = cancellable(128, m, 0, 0, 8, 0, 0)
+    while r == -4 { r = cancellable(128, m, 0, 0, 8, 0, 0) }
     if r < 0 { return (0 - r).to_i32() }
     Raw.st32(sig, r.to_u32())
     0

@@ -1,5 +1,598 @@
-/// Threads. So far: what a program with one thread asks for, keys, and the hooks around `fork`.
+/// Threads: their life, cancellation, keys, and `fork` in a program that has several.
+///
+/// A thread is one mapping: a guard, its stack, the program's thread-local variables, its block. A
+/// `pthread_t` is the block's address, which is also what %fs points at.
 namespace libc;
+
+pub const TS_JOINABLE: u32 = 0
+pub const TS_DETACHED: u32 = 1
+pub const TS_ENDED: u32 = 2
+
+/// This thread's number, asked for once.
+@inline(always) @overflow(wrap) pub fn tid() -> u32 needs { Raw } {
+    let p = Raw.tp() + T_TID
+    let t = Raw.ld32(p)
+    if t != 0 { return t }
+    let n = Raw.sys0(186).to_u32()
+    Raw.st32(p, n)
+    n
+}
+@export("blc_gettid") pub fn c_gettid() -> i32 needs { Raw } { Raw.sys0(186).to_i32() }
+
+/// Waits while the word at `p` holds `v`, until `when` on a clock (0 real time, 1 monotonic) if it isn't 0.
+/// Answers 0 or a negative error. `shared` is 0 for threads of one process and 1 for several processes.
+@overflow(wrap) pub fn wait_on(p: u64, v: u32, shared: u32, id: i32, when: u64) -> i64 needs { Raw } {
+    Raw.sys6(202, p, wait_op(shared, id), v.to_u64(), when, 0, 0xffffffff)
+}
+@inline(always) @overflow(wrap) fn wait_op(shared: u32, id: i32) -> u64 { 9 | (if shared != 0 { 0 } else { 128 }) | (if id == 0 { 256 } else { 0 }) }
+@inline(always) @overflow(wrap) pub fn wake(p: u64, n: u32, shared: u32) needs { Raw } { let _ = Raw.sys3(202, p, if shared != 0 { 1 } else { 129 }, n.to_u64()) }
+/// Whether a time makes sense, for the calls that must say so.
+@overflow(wrap) pub fn bad_time(t: u64) -> bool needs { Raw } { t != 0 && Raw.ld64(t + 8) >= 1000000000 }
+
+// --- cancellation
+
+priv const STOPPED: i64 = -0x7fffffffffffffff
+
+/// A system call in which the thread can be cancelled.
+@overflow(wrap) pub fn cancellable(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
+    let r = try_cancel(n, a, b, c, d, e, f)
+    if r == STOPPED { cancel_now() }
+    r
+}
+/// The same, but the caller has something to put right first when the answer is `STOPPED`.
+@inline(always) @overflow(wrap) fn try_cancel(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } {
+    if Raw.ld32(Raw.g() + G_THREADED) == 0 { return Raw.sys6(n, a, b, c, d, e, f) }
+    let tp = Raw.tp()
+    if Raw.ld32(tp + T_CANCEL_OFF) != 0 { return Raw.sys6(n, a, b, c, d, e, f) }
+    let r = Raw.cancel_call(tp + T_CANCEL, n, a, b, c, d, e, f)
+    // calls such as `pause` don't go on after a signal, not even after the one that cancels
+    if r == -4 && Raw.ald32(tp + T_CANCEL) != 0 { STOPPED } else { r }
+}
+@inline(never) @overflow(wrap) fn cancel_now() needs { Raw } {
+    let tp = Raw.tp()
+    Raw.st32(tp + T_CANCEL_OFF, 1)
+    Raw.st32(tp + T_CANCEL_ASYNC, 0)
+    c_pthread_exit(std.u64.MAX)
+}
+/// Runs on signal 32, in the thread that is to end.
+@export("blc_on_cancel") @overflow(wrap) pub fn c_on_cancel(sig: i32, info: u64, at: u64) needs { Raw } {
+    let tp = Raw.tp()
+    if Raw.ald32(tp + T_CANCEL) == 0 || Raw.ld32(tp + T_CANCEL_OFF) != 0 { return }
+    if Raw.ld32(tp + T_CANCEL_ASYNC) != 0 { cancel_now() }
+    let rip = Raw.ld64(at + 168)
+    if rip >= Raw.cancel_window(0) && rip < Raw.cancel_window(1) { Raw.st64(at + 168, Raw.cancel_window(2)) }
+}
+@overflow(wrap) fn set_handlers() needs { Raw } {
+    let g = Raw.g()
+    if Raw.xchg32(g + G_HANDLERS, 1) != 0 { return }
+    let k: [u8; 32] = [0u8; 32]
+    let a = Raw.addr(mut k)
+    // SA_SIGINFO | SA_RESTART | SA_RESTORER, and everything blocked while it runs
+    Raw.st64(a + 8, 0x14000004)
+    Raw.st64(a + 16, Raw.restore_rt())
+    Raw.st64(a + 24, std.u64.MAX)
+    Raw.st64(a, Raw.on_cancel())
+    let _ = Raw.sys4(13, 32, a, 0, 8)
+    Raw.st64(a, Raw.on_ids())
+    let _ = Raw.sys4(13, 33, a, 0, 8)
+}
+@export("blc_pthread_cancel") @overflow(wrap) pub fn c_pthread_cancel(t: u64) -> i32 needs { Raw } {
+    first_time()
+    set_handlers()
+    Raw.ast32(t + T_CANCEL, 1)
+    Raw.barrier()
+    if t == Raw.tp() {
+        if Raw.ld32(t + T_CANCEL_OFF) == 0 && Raw.ld32(t + T_CANCEL_ASYNC) != 0 { cancel_now() }
+        return 0
+    }
+    if Raw.ald32(t + T_ALIVE) == 0 { return 0 }
+    let r = Raw.sys3(234, Raw.sys0(39).to_u64(), Raw.ld32(t + T_TID).to_u64(), 32)
+    if r == -3 { 0 } else { (0 - r).to_i32() }
+}
+@export("blc_pthread_testcancel") @overflow(wrap) pub fn c_pthread_testcancel() needs { Raw } {
+    let tp = Raw.tp()
+    if Raw.ald32(tp + T_CANCEL) != 0 && Raw.ld32(tp + T_CANCEL_OFF) == 0 { cancel_now() }
+}
+@export("blc_pthread_setcancelstate") @overflow(wrap) pub fn c_pthread_setcancelstate(v: i32, old: u64) -> i32 needs { Raw } {
+    if v != 0 && v != 1 { return EINVAL }
+    let tp = Raw.tp()
+    if old != 0 { Raw.st32(old, Raw.ld32(tp + T_CANCEL_OFF)) }
+    Raw.st32(tp + T_CANCEL_OFF, v.to_u32())
+    Raw.barrier()
+    if v == 0 && Raw.ld32(tp + T_CANCEL_ASYNC) != 0 { c_pthread_testcancel() }
+    0
+}
+@export("blc_pthread_setcanceltype") @overflow(wrap) pub fn c_pthread_setcanceltype(v: i32, old: u64) -> i32 needs { Raw } {
+    if v != 0 && v != 1 { return EINVAL }
+    let tp = Raw.tp()
+    if old != 0 { Raw.st32(old, Raw.ld32(tp + T_CANCEL_ASYNC)) }
+    Raw.st32(tp + T_CANCEL_ASYNC, v.to_u32())
+    Raw.barrier()
+    if v != 0 { c_pthread_testcancel() }
+    0
+}
+
+// What to run at the end is a chain. An entry of glibc's headers is a jmp_buf of 72 bytes and then
+// four words that are ours: the first holds the entry before. Our own entries are a function, its
+// argument and the entry before, and have the lowest bit of their address set.
+@export("blc___pthread_register_cancel") @overflow(wrap) pub fn c_register_cancel(b: u64) needs { Raw } {
+    let tp = Raw.tp()
+    Raw.st64(b + 72, Raw.ld64(tp + T_CLEANUP))
+    Raw.st64(tp + T_CLEANUP, b)
+}
+@export("blc___pthread_unregister_cancel") @overflow(wrap) pub fn c_unregister_cancel(b: u64) needs { Raw } { Raw.st64(Raw.tp() + T_CLEANUP, Raw.ld64(b + 72)) }
+@export("blc___pthread_register_cancel_defer") @overflow(wrap) pub fn c_register_cancel_defer(b: u64) needs { Raw } {
+    c_register_cancel(b)
+    let t = Raw.tp() + T_CANCEL_ASYNC
+    Raw.st64(b + 80, Raw.ld32(t).to_u64())
+    Raw.st32(t, 0)
+}
+@export("blc___pthread_unregister_cancel_restore") @overflow(wrap) pub fn c_unregister_cancel_restore(b: u64) needs { Raw } {
+    c_unregister_cancel(b)
+    let _ = c_pthread_setcanceltype(Raw.ld64(b + 80).to_i32(), 0)
+}
+@export("blc__pthread_cleanup_push") @overflow(wrap) pub fn c_cleanup_push(b: u64, f: u64, arg: u64) needs { Raw } {
+    let tp = Raw.tp()
+    Raw.st64(b, f)
+    Raw.st64(b + 8, arg)
+    Raw.st64(b + 24, Raw.ld64(tp + T_CLEANUP))
+    Raw.st64(tp + T_CLEANUP, b | 1)
+}
+@export("blc__pthread_cleanup_pop") @overflow(wrap) pub fn c_cleanup_pop(b: u64, run: i32) needs { Raw } {
+    Raw.st64(Raw.tp() + T_CLEANUP, Raw.ld64(b + 24))
+    if run != 0 { let _ = Raw.call1(Raw.ld64(b), Raw.ld64(b + 8)) }
+}
+/// Goes on with the chain; when it is empty, the thread is over.
+@overflow(wrap) fn run_cleanup() needs { Raw } {
+    let tp = Raw.tp()
+    loop {
+        let b = Raw.ld64(tp + T_CLEANUP)
+        if b == 0 { break }
+        if (b & 1) != 0 {
+            let e = b - 1
+            Raw.st64(tp + T_CLEANUP, Raw.ld64(e + 24))
+            let _ = Raw.call1(Raw.ld64(e), Raw.ld64(e + 8))
+        } else { Raw.st64(tp + T_CLEANUP, Raw.ld64(b + 72)); Raw.jump(b, 1) }
+    }
+    thread_end()
+}
+@export("blc___pthread_unwind_next") pub fn c_unwind_next(b: u64) needs { Raw } { run_cleanup() }
+@export("blc_pthread_exit") @overflow(wrap) pub fn c_pthread_exit(v: u64) needs { Raw } {
+    let tp = Raw.tp()
+    Raw.st64(tp + T_RESULT, v)
+    Raw.st32(tp + T_CANCEL_OFF, 1)
+    run_cleanup()
+}
+
+// --- the end of a thread
+
+@export("blc___cxa_thread_atexit_impl") @overflow(wrap) pub fn c_thread_atexit(f: u64, obj: u64, lib: u64) -> i32 needs { Raw } {
+    let e = Raw.pub_malloc(24)
+    if e == 0 { return -1 }
+    let tp = Raw.tp()
+    Raw.st64(e, hide(f))
+    Raw.st64(e + 8, obj)
+    Raw.st64(e + 16, Raw.ld64(tp + T_DTORS))
+    Raw.st64(tp + T_DTORS, e)
+    0
+}
+/// Destroys the C++ `thread_local` objects of this thread. `exit` does it for its caller.
+@overflow(wrap) pub fn run_dtors() needs { Raw } {
+    let p = Raw.tp() + T_DTORS
+    loop {
+        let e = Raw.ld64(p)
+        if e == 0 { return }
+        Raw.st64(p, Raw.ld64(e + 16))
+        let f = unhide(Raw.ld64(e))
+        let obj = Raw.ld64(e + 8)
+        Raw.pub_free(e)
+        let _ = Raw.call1(f, obj)
+    }
+}
+@inline(never) @overflow(wrap) fn thread_end() needs { Raw } {
+    let g = Raw.g()
+    let tp = Raw.tp()
+    run_dtors()
+    run_key_dtors()
+    // the last one to leave ends the process, as if `main` had returned 0
+    if Raw.ld32(g + G_THREADED) == 0 { c_exit(0) }
+    let all: [u8; 8] = [255u8; 8]
+    let _ = Raw.sys4(14, 0, Raw.addr(mut all), 0, 8)
+    take_lock(g + G_THREADS_LOCK)
+    if Raw.ld32(g + G_THREAD_COUNT) == 1 {
+        give_lock(g + G_THREADS_LOCK)
+        let none: [u8; 8] = [0u8; 8]
+        let _ = Raw.sys4(14, 2, Raw.addr(mut none), 0, 8)
+        c_exit(0)
+    }
+    Raw.st32(g + G_THREAD_COUNT, Raw.ld32(g + G_THREAD_COUNT) - 1)
+    let n = Raw.ld64(tp + T_NEXT)
+    let p = Raw.ld64(tp + T_PREV)
+    Raw.st64(p + T_NEXT, n)
+    Raw.st64(n + T_PREV, p)
+    if Raw.ld64(g + G_THREADS) == tp { Raw.st64(g + G_THREADS, n) }
+    give_lock(g + G_THREADS_LOCK)
+    heap_leave(tp)
+    let more = Raw.ld64(tp + T_MORE_KEYS)
+    if more != 0 { let _ = Raw.sys2(11, more, MORE_KEYS_SIZE) }
+    if Raw.xchg32(tp + T_STATE, TS_ENDED) == TS_DETACHED && Raw.ld64(tp + T_MAP) != 0 {
+        // nobody will come for the stack. The kernel must not write to it after it is gone
+        if Raw.ld32(tp + T_ROBUST_ON) != 0 { robust_leave(tp); let _ = Raw.sys2(273, 0, 24) }
+        let _ = Raw.sys1(218, 0)
+        Raw.unmap_exit(Raw.ld64(tp + T_MAP), Raw.ld64(tp + T_MAP_SIZE))
+    }
+    while true { let _ = Raw.sys1(60, 0) }
+}
+
+// --- the start of a thread
+
+// pthread_attr_t, 56 bytes: detached, schedule set, policy, priority (32 bits each), stack size,
+// lowest address of a given stack, guard size, processors, their size
+priv const A_DETACHED: u64 = 0
+priv const A_EXPLICIT: u64 = 4
+priv const A_POLICY: u64 = 8
+priv const A_PRIORITY: u64 = 12
+priv const A_SIZE: u64 = 16
+priv const A_STACK: u64 = 24
+priv const A_GUARD: u64 = 32
+priv const A_CPUS: u64 = 40
+priv const A_CPUS_SIZE: u64 = 48
+priv const STACK_MIN: u64 = 16384
+
+/// Before the second thread: the first joins the ring, and locks count from here on.
+@overflow(wrap) fn first_time() needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld32(g + G_THREADED) != 0 { return }
+    let tp = Raw.tp()
+    let _ = tid()
+    Raw.st32(tp + T_ALIVE, 1)
+    let _ = Raw.sys1(218, tp + T_ALIVE)
+    Raw.st64(tp + T_NEXT, tp)
+    Raw.st64(tp + T_PREV, tp)
+    Raw.st64(g + G_THREADS, tp)
+    Raw.st32(g + G_THREAD_COUNT, 1)
+    Raw.ast32(g + G_THREADED, 1)
+}
+@overflow(wrap) fn default_stack() -> u64 needs { Raw } {
+    let l: [u8; 16] = [0u8; 16]
+    let p = Raw.addr(mut l)
+    let _ = Raw.sys2(97, 3, p)
+    let v = Raw.ld64(p)
+    if v > 0x10000000000 { 0x200000 } else if v < STACK_MIN { STACK_MIN } else { (v + 4095) & 0xfffffffffffff000 }
+}
+/// The stack of a thread that was joined, if one has this size.
+@overflow(wrap) fn stack_again(size: u64) -> u64 needs { Raw } {
+    let s = Raw.g() + G_STACKS
+    for i in 0..8 {
+        let e = s + i * 16
+        let m = Raw.ald64(e)
+        if m != 0 && Raw.ld64(e + 8) == size && Raw.cas64(e, m, 1) == m {
+            // it was ours a moment ago, but its size may have been another's when we looked
+            if Raw.ld64(e + 8) == size { Raw.ast64(e, 0); return m }
+            Raw.ast64(e, m)
+        }
+    }
+    0
+}
+@overflow(wrap) fn stack_free(t: u64) needs { Raw } {
+    let m = Raw.ld64(t + T_MAP)
+    let size = Raw.ld64(t + T_MAP_SIZE)
+    if m == 0 { return }
+    if size <= 0x1000000 && Raw.ld64(t + T_GUARD_SIZE) == 4096 {
+        for i in 0..8 {
+            let e = Raw.g() + G_STACKS + i * 16
+            if Raw.cas64(e, 0, 1) == 0 { Raw.st64(e + 8, size); Raw.ast64(e, m); return }
+        }
+    }
+    let _ = Raw.sys2(11, m, size)
+}
+
+@export("blc_thread_entry") @overflow(wrap) pub fn c_thread_entry(tp: u64) needs { Raw } {
+    while Raw.ald32(tp + T_GATE) == 1 { let _ = wait_on(tp + T_GATE, 1, 0, 1, 0) }
+    if Raw.ld32(tp + T_GATE) == 2 {
+        Raw.st32(tp + T_STATE, TS_ENDED)
+        while true { let _ = Raw.sys1(60, 0) }
+    }
+    let _ = Raw.sys4(14, 2, tp + T_MASK, 0, 8)
+    c_pthread_exit(Raw.call1(Raw.ld64(tp + T_START), Raw.ld64(tp + T_ARG)))
+}
+
+@export("blc_pthread_create") @overflow(wrap) pub fn c_pthread_create(out: u64, attr: u64, f: u64, arg: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    first_time()
+    let me = Raw.tp()
+    let size = if attr != 0 && Raw.ld64(attr + A_SIZE) != 0 { Raw.ld64(attr + A_SIZE) } else { default_stack() }
+    let guard = if attr != 0 { (Raw.ld64(attr + A_GUARD) + 4095) & 0xfffffffffffff000 } else { 4096 }
+    let given = if attr != 0 { Raw.ld64(attr + A_STACK) } else { 0 }
+    let room = tls_room()
+    let m: u64 = 0
+    let whole: u64 = 0
+    let low = given
+    let top = given + size
+    if given == 0 {
+        whole = (size + guard + room + 4095) & 0xfffffffffffff000
+        m = if guard == 4096 && whole <= 0x1000000 { stack_again(whole) } else { 0 }
+        if m > 1 { let _ = fill(m + whole - room, 0, room) } else {
+            let r = Raw.sys6(9, 0, whole, 3, 0x20022, std.u64.MAX, 0)
+            if r < 0 { return EAGAIN }
+            m = r.to_u64()
+            if guard != 0 && Raw.sys3(10, m, guard, 0) < 0 { let _ = Raw.sys2(11, m, whole); return EAGAIN }
+        }
+        low = m + guard
+        top = m + whole
+    } else {
+        if size < room + 2048 { return EINVAL }
+        let _ = fill(top - room, 0, room)
+    }
+    let tp = tls_place(top - room, top)
+    Raw.st64(tp + T_CANARY, Raw.ld64(me + T_CANARY))
+    Raw.st64(tp + T_GUARD, Raw.ld64(me + T_GUARD))
+    Raw.st64(tp + T_MAP, m)
+    Raw.st64(tp + T_MAP_SIZE, whole)
+    Raw.st64(tp + T_STACK, low)
+    Raw.st64(tp + T_STACK_SIZE, top - low)
+    Raw.st64(tp + T_GUARD_SIZE, if given == 0 { guard } else { 0 })
+    Raw.st64(tp + T_START, f)
+    Raw.st64(tp + T_ARG, arg)
+    Raw.st32(tp + T_STATE, if attr != 0 { Raw.ld32(attr + A_DETACHED) } else { TS_JOINABLE })
+    Raw.st32(tp + T_ALIVE, 1)
+    let strict = attr != 0 && (Raw.ld32(attr + A_EXPLICIT) != 0 || Raw.ld64(attr + A_CPUS) != 0)
+    Raw.st32(tp + T_GATE, if strict { 1 } else { 0 })
+    // its first steps are not for signals, nor are ours while the ring is open
+    let all: [u8; 8] = [255u8; 8]
+    let _ = Raw.sys4(14, 0, Raw.addr(mut all), tp + T_MASK, 8)
+    let mask = Raw.ld64(tp + T_MASK)
+    take_lock(g + G_THREADS_LOCK)
+    // VM FS FILES SIGHAND THREAD SYSVSEM SETTLS PARENT_SETTID CHILD_CLEARTID
+    let r = Raw.clone(0x3d0f00, thread_stack_top(tp), tp + T_TID, tp + T_ALIVE, tp, Raw.thread_entry(), tp)
+    if r >= 0 {
+        let n = Raw.ld64(me + T_NEXT)
+        Raw.st64(tp + T_NEXT, n)
+        Raw.st64(tp + T_PREV, me)
+        Raw.st64(n + T_PREV, tp)
+        Raw.st64(me + T_NEXT, tp)
+        Raw.st32(g + G_THREAD_COUNT, Raw.ld32(g + G_THREAD_COUNT) + 1)
+        // before it can run, end and have its number reused
+        if out != 0 { Raw.st64(out, tp) }
+    }
+    let e: i64 = r
+    if r >= 0 && strict {
+        if Raw.ld32(attr + A_EXPLICIT) != 0 { e = Raw.sys3(144, r.to_u64(), Raw.ld32(attr + A_POLICY).to_u64(), attr + A_PRIORITY) }
+        if e >= 0 && Raw.ld64(attr + A_CPUS) != 0 { e = Raw.sys3(203, r.to_u64(), Raw.ld64(attr + A_CPUS_SIZE), Raw.ld64(attr + A_CPUS)) }
+        if e < 0 {
+            let n = Raw.ld64(tp + T_NEXT)
+            Raw.st64(me + T_NEXT, n)
+            Raw.st64(n + T_PREV, me)
+            Raw.st32(g + G_THREAD_COUNT, Raw.ld32(g + G_THREAD_COUNT) - 1)
+        }
+        Raw.ast32(tp + T_GATE, if e < 0 { 2 } else { 0 })
+        wake(tp + T_GATE, 1, 0)
+        if e < 0 { wait_dead(tp) }
+    }
+    give_lock(g + G_THREADS_LOCK)
+    let m8: [u8; 8] = [0u8; 8]
+    let mp = Raw.addr(mut m8)
+    Raw.st64(mp, mask)
+    let _ = Raw.sys4(14, 2, mp, 0, 8)
+    if e < 0 {
+        if m != 0 { let _ = Raw.sys2(11, m, whole) }
+        return if e == -12 { EAGAIN } else { (0 - e).to_i32() }
+    }
+    0
+}
+/// The stack starts under the thread-local variables.
+@overflow(wrap) fn thread_stack_top(tp: u64) -> u64 needs { Raw } {
+    let a = Raw.ld64(Raw.g() + G_TLS_ALIGN);
+    (tp - Raw.ld64(Raw.g() + G_TLS_MEMSZ) - (if a < 64 { 64 } else { a })) & 0xfffffffffffffff0
+}
+@overflow(wrap) fn wait_dead(t: u64) needs { Raw } {
+    // the kernel's own wake at the end is a shared one
+    loop { let v = Raw.ald32(t + T_ALIVE); if v == 0 { break }; let _ = wait_on(t + T_ALIVE, v, 1, 1, 0) }
+}
+
+@overflow(wrap) fn join_thread(t: u64, out: u64, id: i32, when: u64) -> i32 needs { Raw } {
+    if t == Raw.tp() { return EDEADLK }
+    if Raw.ald32(t + T_STATE) == TS_DETACHED { return EINVAL }
+    if bad_time(when) { return EINVAL }
+    c_pthread_testcancel()
+    loop {
+        let v = Raw.ald32(t + T_ALIVE)
+        if v == 0 { break }
+        let r = cancellable(202, t + T_ALIVE, wait_op(1, id), v.to_u64(), when, 0, 0xffffffff)
+        if r == -110 { return ETIMEDOUT }
+    }
+    if out != 0 { Raw.st64(out, Raw.ld64(t + T_RESULT)) }
+    stack_free(t)
+    0
+}
+@export("blc_pthread_join") pub fn c_pthread_join(t: u64, out: u64) -> i32 needs { Raw } { join_thread(t, out, 1, 0) }
+@export("blc_pthread_timedjoin_np") pub fn c_pthread_timedjoin(t: u64, out: u64, when: u64) -> i32 needs { Raw } { join_thread(t, out, 0, when) }
+@export("blc_pthread_clockjoin_np") pub fn c_pthread_clockjoin(t: u64, out: u64, id: i32, when: u64) -> i32 needs { Raw } { join_thread(t, out, id, when) }
+@export("blc_pthread_tryjoin_np") @overflow(wrap) pub fn c_pthread_tryjoin(t: u64, out: u64) -> i32 needs { Raw } { if Raw.ald32(t + T_ALIVE) != 0 { EBUSY } else { join_thread(t, out, 1, 0) } }
+@export("blc_pthread_detach") @overflow(wrap) pub fn c_pthread_detach(t: u64) -> i32 needs { Raw } {
+    let s = Raw.cas32(t + T_STATE, TS_JOINABLE, TS_DETACHED)
+    if s == TS_DETACHED { return EINVAL }
+    if s == TS_ENDED { wait_dead(t); stack_free(t) }
+    0
+}
+@export("blc_pthread_self") pub fn c_pthread_self() -> u64 needs { Raw } { Raw.tp() }
+@export("blc_pthread_equal") pub fn c_pthread_equal(a: u64, b: u64) -> i32 needs { Raw } { if a == b { 1 } else { 0 } }
+
+// --- attributes
+
+@export("blc_pthread_attr_init") @overflow(wrap) pub fn c_attr_init(a: u64) -> i32 needs { Raw } { let _ = fill(a, 0, 56); Raw.st64(a + A_GUARD, 4096); 0 }
+@export("blc_pthread_attr_destroy") @overflow(wrap) pub fn c_attr_destroy(a: u64) -> i32 needs { Raw } { Raw.pub_free(Raw.ld64(a + A_CPUS)); Raw.st64(a + A_CPUS, 0); 0 }
+@export("blc_pthread_attr_setdetachstate") @overflow(wrap) pub fn c_attr_setdetachstate(a: u64, v: u32) -> i32 needs { Raw } { if v > 1 { return EINVAL }; Raw.st32(a + A_DETACHED, v); 0 }
+@export("blc_pthread_attr_getdetachstate") @overflow(wrap) pub fn c_attr_getdetachstate(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + A_DETACHED)); 0 }
+@export("blc_pthread_attr_setstacksize") @overflow(wrap) pub fn c_attr_setstacksize(a: u64, v: u64) -> i32 needs { Raw } { if v < STACK_MIN { return EINVAL }; Raw.st64(a + A_SIZE, v); 0 }
+@export("blc_pthread_attr_getstacksize") @overflow(wrap) pub fn c_attr_getstacksize(a: u64, o: u64) -> i32 needs { Raw } { let v = Raw.ld64(a + A_SIZE); Raw.st64(o, if v == 0 { default_stack() } else { v }); 0 }
+@export("blc_pthread_attr_setstack") @overflow(wrap) pub fn c_attr_setstack(a: u64, p: u64, v: u64) -> i32 needs { Raw } { if v < STACK_MIN { return EINVAL }; Raw.st64(a + A_STACK, p); Raw.st64(a + A_SIZE, v); 0 }
+@export("blc_pthread_attr_getstack") @overflow(wrap) pub fn c_attr_getstack(a: u64, p: u64, v: u64) -> i32 needs { Raw } { Raw.st64(p, Raw.ld64(a + A_STACK)); c_attr_getstacksize(a, v) }
+@export("blc_pthread_attr_setguardsize") @overflow(wrap) pub fn c_attr_setguardsize(a: u64, v: u64) -> i32 needs { Raw } { Raw.st64(a + A_GUARD, v); 0 }
+@export("blc_pthread_attr_getguardsize") @overflow(wrap) pub fn c_attr_getguardsize(a: u64, o: u64) -> i32 needs { Raw } { Raw.st64(o, Raw.ld64(a + A_GUARD)); 0 }
+@export("blc_pthread_attr_setinheritsched") @overflow(wrap) pub fn c_attr_setinheritsched(a: u64, v: u32) -> i32 needs { Raw } { if v > 1 { return EINVAL }; Raw.st32(a + A_EXPLICIT, v); 0 }
+@export("blc_pthread_attr_getinheritsched") @overflow(wrap) pub fn c_attr_getinheritsched(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + A_EXPLICIT)); 0 }
+@export("blc_pthread_attr_setschedpolicy") @overflow(wrap) pub fn c_attr_setschedpolicy(a: u64, v: u32) -> i32 needs { Raw } { if v > 2 { return EINVAL }; Raw.st32(a + A_POLICY, v); 0 }
+@export("blc_pthread_attr_getschedpolicy") @overflow(wrap) pub fn c_attr_getschedpolicy(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, Raw.ld32(a + A_POLICY)); 0 }
+@export("blc_pthread_attr_setschedparam") @overflow(wrap) pub fn c_attr_setschedparam(a: u64, p: u64) -> i32 needs { Raw } {
+    let v = Raw.ld32(p)
+    let rt = Raw.ld32(a + A_POLICY) != 0
+    if (rt && (v < 1 || v > 99)) || (!rt && v != 0) { return EINVAL }
+    Raw.st32(a + A_PRIORITY, v)
+    0
+}
+@export("blc_pthread_attr_getschedparam") @overflow(wrap) pub fn c_attr_getschedparam(a: u64, p: u64) -> i32 needs { Raw } { Raw.st32(p, Raw.ld32(a + A_PRIORITY)); 0 }
+@export("blc_pthread_attr_setscope") pub fn c_attr_setscope(a: u64, v: u32) -> i32 needs { Raw } { if v == 0 { 0 } else if v == 1 { ENOTSUP } else { EINVAL } }
+@export("blc_pthread_attr_getscope") pub fn c_attr_getscope(a: u64, o: u64) -> i32 needs { Raw } { Raw.st32(o, 0); 0 }
+@export("blc_pthread_attr_setaffinity_np") @overflow(wrap) pub fn c_attr_setaffinity(a: u64, n: u64, set: u64) -> i32 needs { Raw } {
+    let p = Raw.pub_malloc(n)
+    if p == 0 { return ENOMEM }
+    Raw.pub_free(Raw.ld64(a + A_CPUS))
+    Raw.st64(a + A_CPUS, copy(p, set, n))
+    Raw.st64(a + A_CPUS_SIZE, n)
+    0
+}
+/// What a running thread has. The first thread's stack may grow to the limit, down from its top.
+@export("blc_pthread_getattr_np") @overflow(wrap) pub fn c_getattr(t: u64, a: u64) -> i32 needs { Raw } {
+    let _ = c_attr_init(a)
+    if Raw.ld32(t + T_STATE) == TS_DETACHED { Raw.st32(a + A_DETACHED, 1) }
+    if Raw.ld64(t + T_STACK) != 0 {
+        Raw.st64(a + A_STACK, Raw.ld64(t + T_STACK))
+        Raw.st64(a + A_SIZE, Raw.ld64(t + T_STACK_SIZE))
+        Raw.st64(a + A_GUARD, Raw.ld64(t + T_GUARD_SIZE))
+        return 0
+    }
+    // the program's name is the highest string on the stack
+    let name = c_getauxval(31)
+    let from = if name != 0 { name } else { Raw.ld64(Raw.g() + G_STACK_END) }
+    let top = (from + 4095 + 16) & 0xfffffffffffff000
+    let size = default_stack()
+    Raw.st64(a + A_STACK, top - size)
+    Raw.st64(a + A_SIZE, size)
+    Raw.st64(a + A_GUARD, 0)
+    0
+}
+
+// --- things to do to a thread
+
+@export("blc_pthread_kill") @overflow(wrap) pub fn c_pthread_kill(t: u64, sig: u32) -> i32 needs { Raw } {
+    if sig == 32 || sig == 33 { return EINVAL }
+    if t == Raw.tp() { return (0 - Raw.sys3(234, Raw.sys0(39).to_u64(), tid().to_u64(), sig.to_u64())).to_i32() }
+    if Raw.ald32(t + T_ALIVE) == 0 { return if sig > 64 { EINVAL } else { 0 } }
+    let r = Raw.sys3(234, Raw.sys0(39).to_u64(), Raw.ld32(t + T_TID).to_u64(), sig.to_u64())
+    if r == -3 { 0 } else { (0 - r).to_i32() }
+}
+@overflow(wrap) fn tid_of(t: u64) -> u64 needs { Raw } { if t == Raw.tp() { tid().to_u64() } else { Raw.ld32(t + T_TID).to_u64() } }
+@export("blc_pthread_getschedparam") @overflow(wrap) pub fn c_getschedparam(t: u64, policy: u64, p: u64) -> i32 needs { Raw } {
+    let r = Raw.sys1(145, tid_of(t))
+    if r < 0 { return (0 - r).to_i32() }
+    Raw.st32(policy, r.to_u32());
+    (0 - Raw.sys2(143, tid_of(t), p)).to_i32()
+}
+@export("blc_pthread_setschedparam") @overflow(wrap) pub fn c_setschedparam(t: u64, policy: u64, p: u64) -> i32 needs { Raw } { (0 - Raw.sys3(144, tid_of(t), policy, p)).to_i32() }
+@export("blc_pthread_setschedprio") @overflow(wrap) pub fn c_setschedprio(t: u64, v: u32) -> i32 needs { Raw } {
+    let b: [u8; 4] = [0u8; 4]
+    let p = Raw.addr(mut b)
+    Raw.st32(p, v);
+    (0 - Raw.sys2(142, tid_of(t), p)).to_i32()
+}
+@export("blc_pthread_setaffinity_np") @overflow(wrap) pub fn c_setaffinity(t: u64, n: u64, set: u64) -> i32 needs { Raw } { (0 - Raw.sys3(203, tid_of(t), n, set)).to_i32() }
+@export("blc_pthread_getaffinity_np") @overflow(wrap) pub fn c_getaffinity(t: u64, n: u64, set: u64) -> i32 needs { Raw } {
+    let r = Raw.sys3(204, tid_of(t), if n < 0x7fffffff { n } else { 0x7fffffff }, set)
+    if r < 0 { return (0 - r).to_i32() }
+    let _ = fill(set + r.to_u64(), 0, n - r.to_u64())
+    0
+}
+@export("blc_pthread_getcpuclockid") @overflow(wrap) pub fn c_getcpuclockid(t: u64, out: u64) -> i32 needs { Raw } { Raw.st32(out, (((tid_of(t) ^ std.u64.MAX) << 3) | 6).to_u32()); 0 }
+/// /proc/self/task/NUMBER/comm, for the name of another thread.
+@overflow(wrap) fn name_file(t: u64, p: u64) needs { Raw } {
+    let _ = c_strcpy(p, Raw.at("/proc/self/task/\0"))
+    let q = put_digits(p + 40, tid_of(t), 10, false)
+    let _ = copy(p + 16, q, p + 40 - q)
+    let _ = c_strcpy(p + 16 + (p + 40 - q), Raw.at("/comm\0"))
+}
+@export("blc_pthread_setname_np") @overflow(wrap) pub fn c_setname(t: u64, name: u64) -> i32 needs { Raw } {
+    let n = length(name)
+    if n > 15 { return ERANGE }
+    if t == Raw.tp() { return (0 - Raw.sys2(157, 15, name)).to_i32() }
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    name_file(t, p)
+    let fd = Raw.sys4(257, 0xffffffffffffff9c, p, 0x80001, 0)
+    if fd < 0 { return (0 - fd).to_i32() }
+    let r = Raw.sys3(1, fd.to_u64(), name, n)
+    let _ = Raw.sys1(3, fd.to_u64())
+    if r < 0 { (0 - r).to_i32() } else { 0 }
+}
+@export("blc_pthread_getname_np") @overflow(wrap) pub fn c_getname(t: u64, out: u64, n: u64) -> i32 needs { Raw } {
+    if n < 16 { return ERANGE }
+    if t == Raw.tp() { return (0 - Raw.sys2(157, 16, out)).to_i32() }
+    let b: [u8; 64] = [0u8; 64]
+    let p = Raw.addr(mut b)
+    name_file(t, p)
+    let fd = Raw.sys4(257, 0xffffffffffffff9c, p, 0x80000, 0)
+    if fd < 0 { return (0 - fd).to_i32() }
+    let r = Raw.sys3(0, fd.to_u64(), out, n)
+    let _ = Raw.sys1(3, fd.to_u64())
+    if r <= 0 { return if r == 0 { ESRCH } else { (0 - r).to_i32() } }
+    Raw.st8(out + r.to_u64() - 1, 0)
+    0
+}
+
+// --- user and group numbers belong to a process, but the kernel keeps them for each thread
+
+priv const IDS: u64 = 3960         // in the library's block: the call, three arguments, answer, threads left
+/// Runs on signal 33 in every other thread.
+@export("blc_on_ids") @overflow(wrap) pub fn c_on_ids(sig: i32) needs { Raw } {
+    let p = Raw.g() + IDS
+    let r = Raw.sys3(Raw.ld64(p).to_i64(), Raw.ld64(p + 8), Raw.ld64(p + 16), Raw.ld64(p + 24))
+    // a process whose threads disagree about who they are is not safe to go on
+    if r != 0 { die("setuid: a thread kept its old rights\n") }
+    if Raw.add32(p + 32, 0xffffffff) == 1 { wake(p + 32, 1, 0) }
+}
+@overflow(wrap) fn everywhere(n: i64, a: u64, b: u64, c: u64) -> i32 needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld32(g + G_THREADED) == 0 { return ret32(Raw.sys3(n, a, b, c)) }
+    set_handlers()
+    let m: [u8; 16] = [255u8; 16]
+    let mask = Raw.addr(mut m)
+    let _ = Raw.sys4(14, 0, mask, mask + 8, 8)
+    take_lock(g + G_THREADS_LOCK)
+    let r = Raw.sys3(n, a, b, c)
+    if r == 0 {
+        let p = g + IDS
+        Raw.st64(p, n.to_u64())
+        Raw.st64(p + 8, a)
+        Raw.st64(p + 16, b)
+        Raw.st64(p + 24, c)
+        let me = Raw.tp()
+        let pid = Raw.sys0(39).to_u64()
+        let t = Raw.ld64(me + T_NEXT)
+        while t != me {
+            // one at a time: slower, and nobody has to count who is still there
+            Raw.ast32(p + 32, 1)
+            if Raw.sys3(234, pid, Raw.ld32(t + T_TID).to_u64(), 33) == 0 {
+                while Raw.ald32(p + 32) != 0 { let _ = wait_on(p + 32, 1, 0, 1, 0) }
+            }
+            t = Raw.ld64(t + T_NEXT)
+        }
+    }
+    give_lock(g + G_THREADS_LOCK)
+    let _ = Raw.sys4(14, 2, mask + 8, 0, 8)
+    ret32(r)
+}
+priv const SAME: u64 = 0xffffffff
+@export("blc_setuid") pub fn c_setuid(id: u64) -> i32 needs { Raw } { everywhere(105, id, 0, 0) }
+@export("blc_setgid") pub fn c_setgid(id: u64) -> i32 needs { Raw } { everywhere(106, id, 0, 0) }
+@export("blc_seteuid") pub fn c_seteuid(id: u64) -> i32 needs { Raw } { everywhere(117, SAME, id, SAME) }
+@export("blc_setegid") pub fn c_setegid(id: u64) -> i32 needs { Raw } { everywhere(119, SAME, id, SAME) }
+@export("blc_setreuid") pub fn c_setreuid(a: u64, b: u64) -> i32 needs { Raw } { everywhere(113, a, b, 0) }
+@export("blc_setregid") pub fn c_setregid(a: u64, b: u64) -> i32 needs { Raw } { everywhere(114, a, b, 0) }
+@export("blc_setresuid") pub fn c_setresuid(a: u64, b: u64, c: u64) -> i32 needs { Raw } { everywhere(117, a, b, c) }
+@export("blc_setresgid") pub fn c_setresgid(a: u64, b: u64, c: u64) -> i32 needs { Raw } { everywhere(119, a, b, c) }
+@export("blc_setgroups") pub fn c_setgroups(n: u64, list: u64) -> i32 needs { Raw } { everywhere(116, n, list, 0) }
+
+// --- fork
 
 priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of three functions
 @export("blc_pthread_atfork") @overflow(wrap) pub fn c_pthread_atfork(before: u64, parent: u64, child: u64) -> i32 needs { Raw } {
@@ -14,7 +607,7 @@ priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of t
     0
 }
 /// 0 before, newest first; 1 in the parent and 2 in the child, oldest first.
-@overflow(wrap) pub fn run_fork(when: u64) needs { Raw } {
+@overflow(wrap) pub fn fork_hooks(when: u64) needs { Raw } {
     let g = Raw.g()
     let n = Raw.ld64(g + HOOKS)
     for i in 0..n {
@@ -22,27 +615,95 @@ priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of t
         let f = Raw.ld64(g + HOOKS + 8 + k * 24 + when * 8)
         if f != 0 { let _ = Raw.call0(f) }
     }
-    if when == 2 { Raw.st32(Raw.tp() + T_TID, 0); Raw.st32(g + G_THREADED, 0) }
 }
-@export("blc_pthread_self") pub fn c_pthread_self() -> u64 needs { Raw } { Raw.tp() }
-@export("blc_pthread_equal") pub fn c_pthread_equal(a: u64, b: u64) -> i32 needs { Raw } { if a == b { 1 } else { 0 } }
-
-// a key's entry is its destructor, or 1 when it has none, so that 0 means free
-@export("blc_pthread_key_create") @overflow(wrap) pub fn c_pthread_key_create(out: u64, f: u64) -> i32 needs { Raw } {
+/// The child has one thread. Every lock of the library is ours while the process is copied, so that
+/// none is left with a thread that no longer exists.
+@overflow(wrap) pub fn fork_locks(when: u64) needs { Raw } {
     let g = Raw.g()
-    for i in 0..128 {
-        if Raw.cas64(g + G_KEYS + i * 8, 0, if f == 0 { 1 } else { f }) == 0 { Raw.st32(out, i.to_u32()); return 0 }
+    let many = Raw.ld32(g + G_THREADED) != 0
+    if many && when == 0 { for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_LOCK] { take_lock(g + l) } }
+    if many && when == 1 { for l in [M_LOCK, G_THREADS_LOCK, Z_LOCK, G_ENV_LOCK, G_ATEXIT_LOCK, G_FILES_LOCK] { give_lock(g + l) } }
+    if when == 2 {
+        let tp = Raw.tp()
+        Raw.st32(tp + T_TID, 0)
+        Raw.st32(tp + T_ROBUST_ON, 0)
+        for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_LOCK] { Raw.st32(g + l, 0) }
+        if many {
+            let f = Raw.ld64(g + G_FILES)
+            while f != 0 {
+                if Raw.ld64(f + F_OWNER) != tp { Raw.st32(f + F_LOCK, 0); Raw.st32(f + F_DEPTH, 0); Raw.st64(f + F_OWNER, 0) }
+                f = Raw.ld64(f + F_CHAIN)
+            }
+        }
+        Raw.st32(g + G_THREADED, 0)
+        Raw.st32(g + G_THREAD_COUNT, 1)
+    }
+}
+
+// --- keys
+
+priv const KEYS: u64 = 1024
+priv const NEAR: u64 = 32
+priv const MORE_KEYS_SIZE: u64 = 16384
+
+/// Where this thread keeps the value for key `k`: the turn of the key, then the value.
+@overflow(wrap) fn key_slot(k: u64, make: bool) -> u64 needs { Raw } {
+    let tp = Raw.tp()
+    if k < NEAR { return tp + T_KEYS + k * 16 }
+    let m = Raw.ld64(tp + T_MORE_KEYS)
+    if m == 0 {
+        if !make { return 0 }
+        let r = Raw.sys6(9, 0, MORE_KEYS_SIZE, 3, 0x22, std.u64.MAX, 0)
+        if r < 0 { return 0 }
+        m = r.to_u64()
+        Raw.st64(tp + T_MORE_KEYS, m)
+    }
+    m + (k - NEAR) * 16
+}
+@export("blc_pthread_key_create") @overflow(wrap) pub fn c_pthread_key_create(out: u64, f: u64) -> i32 needs { Raw } {
+    for i in 0..KEYS {
+        let e = Raw.keys() + i * 16
+        let turn = Raw.ald64(e)
+        if (turn & 1) == 0 && Raw.cas64(e, turn, turn + 1) == turn { Raw.ast64(e + 8, f); Raw.st32(out, i.to_u32()); return 0 }
     }
     EAGAIN
 }
 @export("blc_pthread_key_delete") @overflow(wrap) pub fn c_pthread_key_delete(k: u32) -> i32 needs { Raw } {
-    if k >= 128 { return EINVAL }
-    Raw.st64(Raw.tp() + T_KEYS + k.to_u64() * 8, 0)
-    if Raw.xchg64(Raw.g() + G_KEYS + k.to_u64() * 8, 0) == 0 { EINVAL } else { 0 }
+    if k.to_u64() >= KEYS { return EINVAL }
+    let e = Raw.keys() + k.to_u64() * 16
+    let turn = Raw.ald64(e)
+    if (turn & 1) != 0 && Raw.cas64(e, turn, turn + 1) == turn { 0 } else { EINVAL }
 }
 @export("blc_pthread_setspecific") @overflow(wrap) pub fn c_pthread_setspecific(k: u32, v: u64) -> i32 needs { Raw } {
-    if k >= 128 || Raw.ald64(Raw.g() + G_KEYS + k.to_u64() * 8) == 0 { return EINVAL }
-    Raw.st64(Raw.tp() + T_KEYS + k.to_u64() * 8, v)
+    if k.to_u64() >= KEYS { return EINVAL }
+    let turn = Raw.ald64(Raw.keys() + k.to_u64() * 16)
+    if (turn & 1) == 0 { return EINVAL }
+    let p = key_slot(k.to_u64(), v != 0)
+    if p == 0 { return if v == 0 { 0 } else { ENOMEM } }
+    Raw.st64(p, turn)
+    Raw.st64(p + 8, v)
     0
 }
-@export("blc_pthread_getspecific") @overflow(wrap) pub fn c_pthread_getspecific(k: u32) -> u64 needs { Raw } { if k >= 128 { 0 } else { Raw.ld64(Raw.tp() + T_KEYS + k.to_u64() * 8) } }
+@export("blc_pthread_getspecific") @overflow(wrap) pub fn c_pthread_getspecific(k: u32) -> u64 needs { Raw } {
+    if k.to_u64() >= KEYS { return 0 }
+    let p = key_slot(k.to_u64(), false)
+    // a value stored for a key that was deleted since isn't the new key's
+    if p == 0 || Raw.ld64(p) != Raw.ald64(Raw.keys() + k.to_u64() * 16) { 0 } else { Raw.ld64(p + 8) }
+}
+/// A destructor may store values again; after four rounds they are left alone.
+@overflow(wrap) fn run_key_dtors() needs { Raw } {
+    for _ in 0..4 {
+        let again = false
+        let n = if Raw.ld64(Raw.tp() + T_MORE_KEYS) != 0 { KEYS } else { NEAR }
+        for i in 0..n {
+            let p = key_slot(i, false)
+            let v = Raw.ld64(p + 8)
+            if v == 0 { continue }
+            Raw.st64(p + 8, 0)
+            let e = Raw.keys() + i * 16
+            let f = Raw.ald64(e + 8)
+            if Raw.ld64(p) == Raw.ald64(e) && f != 0 { let _ = Raw.call1(f, v); again = true }
+        }
+        if !again { return }
+    }
+}

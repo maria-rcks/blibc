@@ -57,6 +57,19 @@ define i64 @blp_std_buf(i32 %i) alwaysinline nounwind {
 declare void @blc_spawn_child(i64)
 define i64 @blp_spawn_child() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_spawn_child to i64) }
 
+declare void @blc_thread_entry(i64)
+declare void @blc_on_cancel(i32, i64, i64)
+declare void @blc_on_ids(i32)
+define i64 @blp_thread_entry() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_thread_entry to i64) }
+define i64 @blp_on_cancel() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_cancel to i64) }
+declare void @blc_once_undo(i64)
+define i64 @blp_once_undo() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_once_undo to i64) }
+define i64 @blp_on_ids() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_on_ids to i64) }
+
+; 1024 thread keys: how often each was made (odd while in use) and its destructor
+@blc_keys = internal global [1024 x [2 x i64]] zeroinitializer, align 64
+define i64 @blp_keys() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_keys to i64) }
+
 ; tzname, timezone, daylight, in one piece
 @blc_zone = internal global { ptr, ptr, i64, i32 } { ptr @blc_utc, ptr @blc_utc, i64 0, i32 0 }, align 8
 @blc_utc = internal constant [4 x i8] c"UTC\00"

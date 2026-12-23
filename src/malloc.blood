@@ -31,7 +31,7 @@ priv const S_MAP_SIZE: u64 = 88
 
 priv const CLASSES: u64 = 36
 priv const SMALL_MAX: u64 = 16384
-priv const M_LOCK: u64 = 4096      // in the library's block: the shared part
+pub const M_LOCK: u64 = 4096      // in the library's block: the shared part
 priv const M_POOL: u64 = 4104      // empty slabs, linked by S_NEXT
 priv const M_POOLED: u64 = 4112
 priv const M_AREA: u64 = 4120      // the part of the last mapping not yet cut into slabs

@@ -4,11 +4,14 @@ namespace libc;
 
 priv const AT_FDCWD: u64 = 0xffffffffffffff9c
 
-@overflow(wrap) pub fn do_open(dir: u64, path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { ret32(Raw.sys4(257, dir, path, flags, mode)) }
+@overflow(wrap) pub fn do_open(dir: u64, path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { ret32(cancellable(257, dir, path, flags, mode, 0, 0)) }
 @export("blc_open3") pub fn c_open3(path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { do_open(AT_FDCWD, path, flags, mode) }
 @export("blc_openat4") pub fn c_openat4(dir: u64, path: u64, flags: u64, mode: u64) -> i32 needs { Raw } { do_open(dir, path, flags, mode) }
 @export("blc___open_2") pub fn c_open_2(path: u64, flags: u64) -> i32 needs { Raw } { do_open(AT_FDCWD, path, flags, 0) }
-@export("blc_fcntl3") pub fn c_fcntl3(fd: u64, cmd: i32, arg: u64) -> i32 needs { Raw } { ret32(Raw.sys3(72, fd, cmd.to_i64().to_u64(), arg)) }
+@export("blc_fcntl3") pub fn c_fcntl3(fd: u64, cmd: i32, arg: u64) -> i32 needs { Raw } {
+    if cmd == 7 || cmd == 38 { return ret32(cancellable(72, fd, cmd.to_i64().to_u64(), arg, 0, 0, 0)) }
+    ret32(Raw.sys3(72, fd, cmd.to_i64().to_u64(), arg))
+}
 @export("blc_syscall6") pub fn c_syscall6(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } { ret(Raw.sys6(n, a, b, c, d, e, f)) }
 
 @export("blc_fstatat") pub fn c_fstatat(dir: u64, path: u64, st: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, dir, path, st, flags)) }
@@ -74,23 +77,19 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
     let _ = copy(p, at + 65, if k + 1 < n { k + 1 } else { n })
     if k >= n { set_errno(36); -1 } else { 0 }
 }
-@export("blc_waitpid") pub fn c_waitpid(pid: u64, status: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, pid, status, flags, 0)) }
-@export("blc_wait") pub fn c_wait(status: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, std.u64.MAX, status, 0, 0)) }
-@export("blc_wait4") pub fn c_wait4(pid: u64, status: u64, flags: u64, use: u64) -> i32 needs { Raw } { ret32(Raw.sys4(61, pid, status, flags, use)) }
-@export("blc_waitid") pub fn c_waitid(kind: u64, id: u64, info: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys5(247, kind, id, info, flags, 0)) }
-@export("blc_setuid") pub fn c_setuid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys1(105, id)) }
-@export("blc_setgid") pub fn c_setgid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys1(106, id)) }
-@export("blc_seteuid") pub fn c_seteuid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys3(117, std.u64.MAX, id, std.u64.MAX)) }
-@export("blc_setegid") pub fn c_setegid(id: u64) -> i32 needs { Raw } { ret32(Raw.sys3(119, std.u64.MAX, id, std.u64.MAX)) }
-@export("blc_poll") pub fn c_poll(fds: u64, n: u64, ms: u64) -> i32 needs { Raw } { ret32(Raw.sys3(7, fds, n, ms)) }
+@export("blc_waitpid") pub fn c_waitpid(pid: u64, status: u64, flags: u64) -> i32 needs { Raw } { ret32(cancellable(61, pid, status, flags, 0, 0, 0)) }
+@export("blc_wait") pub fn c_wait(status: u64) -> i32 needs { Raw } { ret32(cancellable(61, std.u64.MAX, status, 0, 0, 0, 0)) }
+@export("blc_wait4") pub fn c_wait4(pid: u64, status: u64, flags: u64, use: u64) -> i32 needs { Raw } { ret32(cancellable(61, pid, status, flags, use, 0, 0)) }
+@export("blc_waitid") pub fn c_waitid(kind: u64, id: u64, info: u64, flags: u64) -> i32 needs { Raw } { ret32(cancellable(247, kind, id, info, flags, 0, 0)) }
+@export("blc_poll") pub fn c_poll(fds: u64, n: u64, ms: u64) -> i32 needs { Raw } { ret32(cancellable(7, fds, n, ms, 0, 0, 0)) }
 @export("blc_ppoll") @overflow(wrap) pub fn c_ppoll(fds: u64, n: u64, time: u64, mask: u64) -> i32 needs { Raw } {
     // the kernel writes the time left into its argument, and C promises not to
     let t: [u8; 16] = [0u8; 16]
     let at = Raw.addr(mut t)
     if time != 0 { Raw.st64(at, Raw.ld64(time)); Raw.st64(at + 8, Raw.ld64(time + 8)) }
-    ret32(Raw.sys5(271, fds, n, if time == 0 { 0 } else { at }, mask, 8))
+    ret32(cancellable(271, fds, n, if time == 0 { 0 } else { at }, mask, 8, 0))
 }
-@export("blc_select") @overflow(wrap) pub fn c_select(n: u64, r: u64, w: u64, x: u64, tv: u64) -> i32 needs { Raw } { ret32(Raw.sys5(23, n, r, w, x, tv)) }
+@export("blc_select") @overflow(wrap) pub fn c_select(n: u64, r: u64, w: u64, x: u64, tv: u64) -> i32 needs { Raw } { ret32(cancellable(23, n, r, w, x, tv, 0)) }
 @export("blc_lockf") @overflow(wrap) pub fn c_lockf(fd: u64, cmd: i32, len: u64) -> i32 needs { Raw } {
     let l: [u8; 32] = [0u8; 32]
     let p = Raw.addr(mut l)

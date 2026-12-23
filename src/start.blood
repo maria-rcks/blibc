@@ -242,6 +242,7 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
 }
 
 @export("blc_exit") @overflow(wrap) pub fn c_exit(code: i32) needs { Raw } {
+    run_dtors()
     run_exits(0, code.to_i64().to_u64())
     let from = Raw.array(4)
     let p = Raw.array(5)
@@ -293,8 +294,10 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
 /// A lock for the library's own short sections: 0 free, 1 taken, 2 taken and somebody waits.
 @inline(always) @overflow(wrap) pub fn lock(p: u64) needs { Raw } {
     if Raw.ld32(Raw.g() + G_THREADED) == 0 { return }
-    if Raw.cas32(p, 0, 1) != 0 { lock_slow(p) }
+    take_lock(p)
 }
+@inline(always) @overflow(wrap) pub fn take_lock(p: u64) needs { Raw } { if Raw.cas32(p, 0, 1) != 0 { lock_slow(p) } }
+@inline(always) @overflow(wrap) pub fn give_lock(p: u64) needs { Raw } { if Raw.xchg32(p, 0) == 2 { let _ = Raw.sys3(202, p, 129, 1) } }
 @inline(never) @overflow(wrap) fn lock_slow(p: u64) needs { Raw } {
     for _ in 0..60 {
         if Raw.ald32(p) == 0 && Raw.cas32(p, 0, 1) == 0 { return }
@@ -304,5 +307,5 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
 }
 @inline(always) @overflow(wrap) pub fn unlock(p: u64) needs { Raw } {
     if Raw.ld32(Raw.g() + G_THREADED) == 0 { return }
-    if Raw.xchg32(p, 0) == 2 { let _ = Raw.sys3(202, p, 129, 1) }
+    give_lock(p)
 }

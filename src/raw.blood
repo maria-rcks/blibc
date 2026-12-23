@@ -99,6 +99,15 @@ extern service Raw {
     fn restore_rt() -> u64 = "blp_restore_rt_addr"
     fn unmap_exit(base: u64, size: u64) = "blp_unmap_exit"
 
+    fn cancel_call(flag: u64, n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 = "blp_cancel_call"
+    fn cancel_window(which: u32) -> u64 = "blp_cancel_window"
+    fn thread_entry() -> u64 = "blp_thread_entry"
+    fn on_cancel() -> u64 = "blp_on_cancel"
+    fn on_ids() -> u64 = "blp_on_ids"
+    fn once_undo() -> u64 = "blp_once_undo"
+    fn keys() -> u64 = "blp_keys"
+    fn jump(buf: u64, v: i32) = "longjmp"
+
     // public names a program may replace, so that ours call the program's
     fn pub_malloc(n: u64) -> u64 = "malloc"
     fn pub_free(p: u64) = "free"

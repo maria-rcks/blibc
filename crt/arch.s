@@ -144,3 +144,40 @@ blp_unmap_exit:
 blp_restore_rt_addr:
 	lea blp_restore_rt(%rip), %rax
 	ret
+
+# long blp_cancel_call(flag, n, a, b, c, d, e, f): a system call that a cancelled thread doesn't enter.
+# The handler for the cancelling signal looks where the thread was: from `begin` up to and with the
+# `syscall` instruction it moves it to `stop`. After that instruction the call has had its effect,
+# and its result counts.
+	.globl blp_cancel_call
+	.hidden blp_cancel_call
+	.type blp_cancel_call,@function
+blp_cancel_call:
+cp_begin:
+	cmpl $0, (%rdi)
+	jnz cp_stop
+	mov %rsi, %rax
+	mov %rdx, %rdi
+	mov %rcx, %rsi
+	mov %r8, %rdx
+	mov %r9, %r10
+	mov 8(%rsp), %r8
+	mov 16(%rsp), %r9
+	syscall
+cp_end:
+	ret
+cp_stop:
+	mov $0x8000000000000001, %rax
+	ret
+	.globl blp_cancel_window
+	.hidden blp_cancel_window
+	.type blp_cancel_window,@function
+blp_cancel_window:
+	lea cp_begin(%rip), %rax
+	test %edi, %edi
+	jz 7f
+	lea cp_end(%rip), %rax
+	cmp $1, %edi
+	je 7f
+	lea cp_stop(%rip), %rax
+7:	ret
