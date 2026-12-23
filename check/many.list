@@ -1,0 +1,37 @@
+# Lines of real programs for check/debian.sh blibc-many, as in check/debian.list: what a package of Debian is asked to do
+python3-numpy	python3 -c 'import numpy as np; z=np.array([1+2j,-3.5+0.1j,1e-5j]); print(np.round(np.exp(z),9), np.round(np.sqrt(z),9), np.round(np.arcsin(z),9), np.round(z**(0.5+1j),9))'
+python3-numpy	python3 -c 'import numpy as np; z=np.array([1+2j,-3.5+0.1j],dtype=np.clongdouble); print(np.round(np.log(z),9), np.round(np.tanh(z),9)); print(np.linalg.eigvals(np.array([[0,-1],[1,0]])))'
+octave	octave-cli --norc --eval 'x = roots([1 0 1]), y = exp(i*pi/3), asin(2+3i), fft([1 2 3 4])'
+r-base-core	Rscript -e 'print(polyroot(c(6,-5,1))); print(exp(1i*pi/4)); print(summary(lm(mpg~wt, mtcars))$r.squared); print(asin(2+1i))'
+gnuplot-nox	gnuplot -e 'print exp({0,1}); print sqrt({-4,0}); print asin({2,1}); print ({1,2})**({2,1})'
+elfutils	eu-readelf --help | head -40; eu-readelf -h /usr/bin/true | head; eu-nm --usage; eu-size /usr/bin/true; eu-strings --foo
+elfutils	eu-readelf -d /usr/bin/bash | head -20; eu-elflint --gnu-ld /usr/bin/true; eu-objdump --version | head -1
+passwd	pwck -r; grpck -r; grep ^root: /etc/shadow | cut -d: -f1,2,4-; useradd -m -s /bin/bash anna && echo 'anna:geheim' | chpasswd && grep ^anna: /etc/passwd && passwd -S anna | cut -d' ' -f1-2; groupadd team && gpasswd -a anna team && grep team /etc/group /etc/gshadow; userdel -r anna; tail -1 /etc/passwd
+sudo	sudo -n id; sudo -l | head -3; su -c 'id -un' root
+tmux	tmux -L t new-session -d 'echo in tmux; sleep 1' && tmux -L t list-sessions | cut -d' ' -f1-3; tmux -L t capture-pane -p | head -1; tmux -L t kill-server; tmux -V
+e2fsprogs	mkfs.ext4 -q -F -U 11111111-2222-3333-4444-555555555555 disk 8M 2>&1 || (truncate -s 8M disk; mkfs.ext4 -q -F disk); e2fsck -fn disk | tail -1 | cut -d: -f2; dumpe2fs -h disk 2>/dev/null | grep -E 'Block count|Inode size'
+btrfs-progs	truncate -s 120M b; mkfs.btrfs -q -U 11111111-2222-3333-4444-555555555555 b; btrfs inspect-internal dump-super b | grep -E 'total_bytes|sectorsize|^fsid'; btrfs filesystem show b | head -2; btrfs --help | head -4
+parted	truncate -s 20M p; parted -s p mklabel gpt mkpart one ext4 1MiB 10MiB print | tail -3; sgdisk -p p 2>/dev/null | tail -1
+rsync	mkdir a; echo x >a/f; ln -s f a/l; rsync -a --stats a/ c/ | grep -E 'Number of files|Total file'; diff -r a c && echo same; rsync -an --delete -i a/ c/ | wc -l
+postgresql-17	psql --version; su postgres -c '/usr/lib/postgresql/17/bin/initdb -D /tmp/pg -A trust --no-sync' | grep -E 'Success|encoding'; su postgres -c "/usr/lib/postgresql/17/bin/postgres --single -D /tmp/pg postgres" <<<"select sum(g), upper('abc'), 2^0.5 from generate_series(1,100) g" 2>&1 | grep -E '^.?.?[0-9]:|=' | head -5
+redis-server	redis-server --port 7777 --daemonize yes >/dev/null; for i in 1 2 3 4 5 6 7 8 9; do redis-cli -p 7777 ping >/dev/null 2>&1 && break; sleep 0.2; done; redis-cli -p 7777 set a 5; redis-cli -p 7777 incr a; redis-cli -p 7777 eval 'return {1,2,{3,"x"}}' 0; redis-cli -p 7777 shutdown nosave
+ffmpeg	ffmpeg -v error -f lavfi -i 'testsrc=duration=1:size=64x64:rate=5' -f framecrc - | tail -2; ffmpeg -v error -f lavfi -i 'sine=frequency=440:duration=1' -af volume=0.5 -f crc -
+imagemagick	convert -size 32x32 gradient:red-blue -blur 0x2 -resize 16x16 txt:- | head -4; convert -size 16x16 plasma:fractal -seed 3 -fft +depth info:- 2>&1 | head -2 | cut -c1-40; identify -version | head -1
+ghostscript	gs -q -dNODISPLAY -dBATCH -c '3 4 add == 2 sqrt == (abc) length == quit'; echo '%PDF' >x.pdf; pdfinfo x.pdf 2>&1 | head -2
+ruby3.3	ruby -e 'puts [1,2,3].sum, Math.sqrt(2), Complex(1,2)**2, "é".bytes.inspect, Time.at(0).utc; Thread.new{puts :t}.join; puts `echo sub`'
+php8.4-cli	php -r 'echo json_encode([1,"a"=>2.5]), PHP_EOL, date("Y-m-d", 0), PHP_EOL, md5("x"), PHP_EOL, sprintf("%05.1f", 3.14159), PHP_EOL, implode(",", array_map(fn($x)=>$x*2,[1,2,3])), PHP_EOL;'
+lua5.4	lua5.4 -e 'print(string.format("%5.2f %q", 3.14159, "a\nb"), os.date("!%F", 0), 7//2, 2^53)'
+gcc-14	printf 'int main(void){return 42;}' >m.c; gcc -O2 m.c -o m && ./m; echo $?; printf '#include <iostream>\n#include <map>\nint main(){std::map<std::string,int> m{{"a",1}};std::cout<<m["a"]+1.5<<std::endl;try{throw 5;}catch(int e){std::cout<<e;}}' >n.cc; g++ -O1 n.cc -o n && ./n
+clang-19	printf '#include <stdio.h>\n#include <complex.h>\nint main(void){double complex z=csqrt(-1);printf("%%g %%g\\n",creal(z),cimag(z));}' >k.c; clang -O2 k.c -lm -o k && ./k
+golang-1.24-go	printf 'package main\nimport "fmt"\nfunc main(){c:=make(chan int);go func(){c<-6*7}();fmt.Println(<-c)}\n' >h.go; GOCACHE=/tmp/gc GOFLAGS=-mod=mod go run h.go
+rustc	printf 'fn main(){let v:Vec<u64>=(1..=5).collect();println!("{}",v.iter().product::<u64>());std::thread::spawn(||println!("t")).join().unwrap();}' >r.rs; rustc r.rs -o r 2>&1 && ./r
+cmake	printf 'cmake_minimum_required(VERSION 3.20)\nproject(x C)\nfile(WRITE ${CMAKE_BINARY_DIR}/y.c "int main(void){return 0;}")\nadd_executable(y y.c)\n' >CMakeLists.txt; cmake -G Ninja . >/dev/null && ninja | tail -1; ./y; echo $?
+openssl	openssl enc -aes-128-cbc -k x -pbkdf2 -S 0102030405060708 -in /etc/debian_version | sha256sum; openssl genpkey -algorithm ed25519 | wc -l; gpg --version | head -1; echo hi | gpg --batch --yes --passphrase x --symmetric -o g.gpg && gpg --batch --passphrase x -d g.gpg 2>/dev/null
+7zip	7z a -bso0 -bsp0 z.7z /etc/passwd && 7z l z.7z | grep passwd | awk '{print $6}'; zip -q u.zip /etc/group 2>/dev/null; unzip -v | head -1 | cut -c1-20; xz -9k </etc/services | xz -d | cmp - /etc/services && echo same
+sox	sox -n -r 8000 -b 16 t.wav synth 0.1 sine 440 && soxi t.wav | grep -E 'Duration|Rate'; flac -s t.wav && flac -t t.flac 2>&1 | tail -1 | cut -c1-40
+vim-tiny	vim -es -u NONE -c 'call writefile([string(sqrt(2)), strftime("%Y", 0)], "v")' -c q; cat v; jq -n '[1,2,3]|add, (now|type), ("a1b2"|gsub("[0-9]";""))'; gawk 'BEGIN{printf "%.3f %s\n", atan2(1,1), strftime("%Y",0,1); srand(3); print toupper("abc")}'
+qemu-utils	qemu-img create -q -f qcow2 q.qcow2 10M && qemu-img info q.qcow2 | head -3; strace -c true 2>&1 | tail -1 | awk '{print $NF}'; valgrind --version; man --version; systemd-analyze calendar --base-time '2026-01-01' daily 2>/dev/null | head -2; systemctl --version | head -1
+iproute2	ip -br link | awk '{print $1}' | head -1; ip rule | head -1; ss -ltn | head -1; nft --version | cut -d' ' -f1; ping -V | cut -c1-10; curl -s file:///etc/debian_version; wget --version | head -1; ssh -V 2>&1 | cut -c1-12; ssh-keygen -q -t ed25519 -N '' -f key && ssh-keygen -y -f key | cut -c1-20
+gdb	gdb -q -batch -ex 'print 6*7' -ex 'info line main' /usr/bin/true 2>&1 | head -3; printf 'int main(void){volatile int x=5;\nreturn x;}' | gcc -g -x c - -o dbg && gdb -q -batch -ex 'break 2' -ex run -ex 'info locals' dbg 2>&1 | grep "x ="
+libc-bin	locale; locale -a | head -3; getconf PAGESIZE; getconf _NPROCESSORS_ONLN | wc -l; zdump UTC | cut -c1-5
+man-db	man -k printf 2>&1 | head -2; man --path; printf '.TH X 1\n.SH NAME\nx \\- test\n' >x.1; man -l x.1 2>/dev/null | head -4
