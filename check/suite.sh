@@ -1,6 +1,6 @@
 #!/bin/bash
 # check/suite.sh LIBC_TEST [FOLDERS]: musl's libc-test, compiled once and linked with glibc and with ours
-set -uo pipefail; cd "$(dirname "$0")/.."; s=$(realpath "$1") t=$PWD/out/check/suite; shift; rm -rf "$t"; mkdir -p "$t"; root=$PWD
+set -uo pipefail; cd "$(dirname "$0")/.."; s=$(realpath "$1") t=$PWD/out/check/${T:-suite}; shift; rm -rf "$t"; mkdir -p "$t"; root=$PWD
 export s t root; gen="$s/src/common"
 for f in print path vmfill fdfill utf8 memfill setrlim rand mtest; do [ -f "$gen/$f.c" ] && clang -w -O1 -fno-builtin -D_GNU_SOURCE -I"$gen" -c "$gen/$f.c" -o "$t/common-$f.o"; done
 one() { n=$1; k=$(echo "$n" | tr / -); o=$t/$k; f=$s/src/$n.c
