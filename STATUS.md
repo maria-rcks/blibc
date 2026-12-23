@@ -90,7 +90,7 @@ These numbers are from an earlier version, against glibc 2.39 and musl 1.2.4. Ra
 | a block that grows with `realloc` | 1 | 7.7 | 7.4 | 0.9 |
 | | 16 | **90** | **103** | 0 |
 
-**Mathematics**: `docs/table-maths.md` has every function against glibc 2.44, musl and LLVM's libc: 38 rows won, 148 lost. `exp`, `exp2`, `exp10`, `log` and `erfc` are ahead or level; a `float` that goes through the double's function takes two to four times as long as glibc's own form.
+**Mathematics**: `docs/table-maths.md` has every function against glibc 2.44, musl and LLVM's libc: 38 rows won, 148 lost. `exp`, `exp2`, `exp10`, `log`, `sin` and `cos` are ahead or level. The worst are `tan` and the functions of a `float` that go through the double's: two to six times glibc's time.
 
 **Hot functions**, blibc against glibc, median of 3: faster in `snprintf` of short and exact floating point (1.4 to 1.7), `fputs`, `fgets`, `getenv`, `exp`, `sin` (1.4 to 1.7), `log`, `qsort`, short `strlen` and `strcmp` (1.1 to 1.3). About level in `memcpy`, `memset` and `memcmp` of 4 KB and more, `memchr`, `strtol`, `snprintf` of integers. **Slower** in `strcmp` of 1,000 bytes (0.39), `strstr` (0.39), `memset` of 64 bytes (0.48), `pow` (0.60), `snprintf` of very large numbers (0.66), `sscanf` (0.69), `snprintf` with text (0.72), `localtime_r` (0.74), `strtod` (0.79 to 0.92), `memcpy` of 256 bytes (0.80).
 
