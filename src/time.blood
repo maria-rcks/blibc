@@ -175,7 +175,8 @@ priv const Z_FROM: u64 = 360       // when summer time starts and ends: kind, mo
 priv const Z_TO: u64 = 400
 priv const Z_STD_NAME: u64 = 440
 priv const Z_DST_NAME: u64 = 480
-priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
+priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 984
+priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two names, seconds west, whether there is summer time
 
 @overflow(wrap) fn be32(p: u64) -> i64 needs { Raw } { std.u32.swap_bytes(Raw.ld32(p)).to_i32().to_i64() }
 @overflow(wrap) fn be64(p: u64) -> i64 needs { Raw } { std.u64.swap_bytes(Raw.ld64(p)).to_i64() }
@@ -330,9 +331,10 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
     let g = Raw.g()
     let tz = c_getenv(Raw.at("TZ\0"))
     let text = if tz == 0 { Raw.at("\x01\0") } else { tz }
-    if Raw.ld32(g + Z_READY) != 0 && compare_text(text, g + Z_TEXT, 500) == 0 { return }
+    if Raw.ld32(g + Z_READY) != 0 && compare_text(text, g + Z_TEXT, 460) == 0 { return }
+    Raw.st64(g + Z_ANSWER, 0)
     Raw.st32(g + Z_READY, 1)
-    let _ = c_strlcpy(g + Z_TEXT, text, 500)
+    let _ = c_strlcpy(g + Z_TEXT, text, 460)
     if Raw.ld64(g + Z_FILE) != 0 { let _ = Raw.sys2(11, Raw.ld64(g + Z_FILE), Raw.ld64(g + Z_SIZE)); Raw.st64(g + Z_FILE, 0) }
     Raw.st64(g + Z_RULE, 0)
     let ok = false
@@ -455,12 +457,19 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
     let _ = bs
     if r == 0 { -1 } else { t }
 }
+@inline(always) @overflow(wrap) fn give_zone(from: u64, v: u64) needs { Raw } {
+    Raw.st64(v, Raw.ld64(from))
+    Raw.st64(v + 8, Raw.ld64(from + 8))
+    Raw.st64(v + 16, Raw.ld64(from + 16))
+    Raw.st32(v + 24, Raw.ld64(from + 24).to_u32())
+}
 @export("blc_tzset") @overflow(wrap) pub fn c_tzset() needs { Raw } {
     let g = Raw.g()
     lock(g + Z_LOCK)
     zone_load()
-    // the last standard time and the last summer time that the zone has ever had
     let v = Raw.zone_vars()
+    if Raw.ld64(g + Z_ANSWER) != 0 { give_zone(g + Z_ANSWER, v); unlock(g + Z_LOCK); return }
+    // the last standard time and the last summer time that the zone has ever had
     let std = Raw.ld64(g + Z_STD).to_i64()
     let names = g + Z_STD_NAME
     let summer = if Raw.ld64(g + Z_HAS_DST) != 0 { g + Z_DST_NAME } else { 0 }
@@ -479,10 +488,11 @@ priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 1024
         }
         if names == 0 { names = Raw.ld64(g + Z_NAMES) + Raw.ld8(Raw.ld64(g + Z_KINDS) + 5).to_u64(); std = be32(Raw.ld64(g + Z_KINDS)) }
     }
-    Raw.st64(v, names)
-    Raw.st64(v + 8, if summer != 0 { summer } else if Raw.ld8(g + Z_TEXT) == 0 { Raw.at("\0") } else { names })
-    Raw.st64(v + 16, (0 - std).to_u64())
-    Raw.st32(v + 24, if summer != 0 { 1 } else { 0 })
+    Raw.st64(g + Z_ANSWER, names)
+    Raw.st64(g + Z_ANSWER + 8, if summer != 0 { summer } else if Raw.ld8(g + Z_TEXT) == 0 { Raw.at("\0") } else { names })
+    Raw.st64(g + Z_ANSWER + 16, (0 - std).to_u64())
+    Raw.st64(g + Z_ANSWER + 24, if summer != 0 { 1 } else { 0 })
+    give_zone(g + Z_ANSWER, v)
     unlock(g + Z_LOCK)
 }
 
@@ -493,8 +503,12 @@ priv const MONTHS: str = "January\0February\0March\0April\0May\0June\0July\0Augu
 
 struct Text { p: u64, end: u64 }
 @overflow(wrap) fn add_text(mut o: Text, s: u64, n: u64) needs { Raw } { if o.p != 0 && n < o.end - o.p { let _ = copy(o.p, s, n); o.p += n } else { o.p = 0 } }
+@inline(always) @overflow(wrap) fn two_digits(p: u64, v: u64) needs { Raw } { Raw.st8(p, (0x30 + v / 10).to_u8()); Raw.st8(p + 1, (0x30 + v % 10).to_u8()) }
 /// A number with at least `width` digits, filled with `with` (0 for nothing).
 @overflow(wrap) fn add_number(mut o: Text, v: i64, width: u64, with: u8) needs { Raw } {
+    // nearly all of them: two digits, and years with four
+    if v >= 0 && v < 100 && width == 2 && with == 0x30 && o.p != 0 && o.end - o.p > 2 { two_digits(o.p, v.to_u64()); o.p += 2; return }
+    if v >= 1000 && v < 10000 && width <= 4 && o.p != 0 && o.end - o.p > 4 { two_digits(o.p, v.to_u64() / 100); two_digits(o.p + 2, v.to_u64() % 100); o.p += 4; return }
     let b: [u8; 48] = [0u8; 48]
     let end = Raw.addr(mut b) + 48
     let q = put_digits(end, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false)
@@ -520,8 +534,10 @@ struct Text { p: u64, end: u64 }
 @overflow(wrap) fn write_time(mut o: Text, fmt: u64, tm: u64) needs { Raw } {
     let p = fmt
     loop {
-        let q = find_or_end(p, 0x25)
-        add_text(mut o, p, q - p)
+        let q = p
+        // one letter between two numbers, or none
+        if Raw.ld8(q) != 0x25 && Raw.ld8(q) != 0 && Raw.ld8(q + 1) == 0x25 && o.end - o.p > 1 { Raw.st8(o.p, Raw.ld8(q)); o.p += 1; q += 1 }
+        if Raw.ld8(q) != 0x25 { q = find_or_end(p, 0x25); add_text(mut o, p, q - p) }
         if Raw.ld8(q) == 0 || o.p == 0 { return }
         p = q + 1
         // GNU's additions: _ pads with spaces, - not at all, 0 with zeros, ^ is upper case, # swaps case
