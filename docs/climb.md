@@ -78,6 +78,9 @@ From here on `bench/table.py --lost` decides the order: it shows how often real 
 22. **Functions of a `float` in short `double` arithmetic, and conversions that don't wait.** Thirty of them were a `double` function, rounded. They now have polynomials of their own (`build/floatdata.py`), and nearly every answer is still the nearest `float`. ns: `tanhf` 14 → 2.4 (glibc 2.5), `erff` 13.6 → 2.5 (2.4), `acoshf` 16.3 → 3.7 (2.9), `tgammaf` 51 → 16 (20 in the same run). `tan` 21.6 → 9.9 (6.7), wrong by 0.500 units at most, by a table in place of two branches on where in a turn the argument lies.
     - `cvtss2sd` keeps the upper half of its register, so a call waited for the one before it. LLVM breaks such chains inside a function, but not where one begins. With the register cleared first, in the same program: `atanf` 14.1 → 5.8, `acoshf` 10.4 → 4.6, `expf` 4.0 → 2.4. Only builds without AVX have this: `docs/float-conversions.md` has the smallest case.
     - A sign, or which of two sizes is larger, can't be guessed. Both are bits now and not branches.
+23. **Powers and logarithms of `long double` in whole numbers.** They were dozens of x87 steps, each waiting for the one before. Now they are about 20 multiplications of 64 bits (`src/fixed.blood`), and x87 does one addition at the end, which rounds as the program has set it. ns, before → after (glibc): `expl` 69 → 24 (23), `expm1l` 84 → 26 (18), `sinhl` 92 → 26 (40), `coshl` 88 → 26 (42), `logl` 68 → 30 (22), `log2l` 77 → 29 (22), `log10l` 79 → 30 (22), `powl` 155 → 128 (347).
+    - Of 20,000 random arguments at most 4 in one of these functions, `powl` aside, aren't rounded to the nearest number. In glibc it is 3 to 51 of a hundred.
+    - Still far behind: the arcs, `tanhl`, `hypotl`, sine and cosine beside musl, and the Bessel functions.
 
 ## The table after step 11
 

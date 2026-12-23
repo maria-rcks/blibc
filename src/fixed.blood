@@ -1,0 +1,294 @@
+/// The powers of long double in whole numbers of 128 bits: a few multiplications of 64 bits where x87 takes dozens of steps in turn. About
+/// 12 bits more than the answer needs are right. Our own, from Taylor's series; the table comes from build/quaddata.py.
+namespace libc;
+
+/// x times a constant of 128 bits, which stands for 1 to 2 or, with up = 1, for 2 to 4: the whole number below it, and 128 bits after the point.
+/// For |x| below 2^15.
+@inline(always) @overflow(wrap) fn fixed_product(x: Wide, ih: u64, il: u64, up: u64) -> (i64, u64, u64) {
+    let p0 = x.m * il
+    let p1 = std.u64.mul_hi(x.m, il)
+    let v = x.m * ih
+    let p2 = std.u64.mul_hi(x.m, ih)
+    p1 += v
+    if p1 < v { p2 += 1 }
+    // the point stands 190 bits from the right for x of 1 to 2: down to 128
+    let n = 0x3fff + 62 - up - x.top()
+    let k: u64 = 0
+    let h: u64 = 0
+    let l: u64 = 0
+    if n < 64 { k = p2 >> n; h = (p2 << (64 - n)) | (p1 >> n); l = (p1 << (64 - n)) | (p0 >> n) }
+    else if n < 128 { let m = n - 64; h = p2 >> m; l = (p1 >> m) | (if m == 0 { 0 } else { p2 << (64 - m) }) }
+    else if n < 192 { l = p2 >> (n - 128) }
+    if x.is_neg() {
+        l = 0 - l
+        h = ~h
+        if l == 0 { h += 1 }
+        k = ~k
+        if l == 0 && h == 0 { k += 1 }
+    }
+    (k.to_i64(), h, l)
+}
+/// 2^(h:l / 2^128) as a number of 128 bits whose first stands for 1.
+@inline(always) @overflow(wrap) fn fixed_power(h: u64, l: u64) -> (u64, u64) needs { Raw } {
+    let row = Raw.q_two() + (h >> 57) * 16
+    let t = (h << 7) | (l >> 57)
+    let tl = l << 7
+    // (2^(t/128) - 1) 2^7 = t ln 2 + t^2 (..) / 2^7
+    let q = 0x3d7f7bff058b1d51 + std.u64.mul_hi(t, 0x1c6b08d704a0c0 + std.u64.mul_hi(t, 0x9d955b7dd27 + std.u64.mul_hi(t, 0x2bb0ffcf1 + std.u64.mul_hi(t, 0xa18489 + std.u64.mul_hi(t, 0x1ffd + std.u64.mul_hi(t, 0x6))))))
+    let w = std.u64.mul_hi(t, q)
+    let wh = std.u64.mul_hi(t, w)
+    let wl = ((t * w) >> 7) | (wh << 57)
+    let s = std.u64.mul_hi(t, 0xb17217f7d1cf79ab)
+    let sl = t * 0xb17217f7d1cf79ab
+    let v = std.u64.mul_hi(t, 0xc9e3b39803f2f6af)
+    sl += v; if sl < v { s += 1 }
+    v = std.u64.mul_hi(tl, 0xb17217f7d1cf79ab)
+    sl += v; if sl < v { s += 1 }
+    sl += wl; if sl < wl { s += 1 }
+    s += wh >> 7
+    // the row and the row times s / 2^7
+    let a = Raw.ld64(row)
+    let b = Raw.ld64(row + 8)
+    let c = std.u64.mul_hi(a, s)
+    let d = a * s
+    v = std.u64.mul_hi(a, sl)
+    d += v; if d < v { c += 1 }
+    v = std.u64.mul_hi(b, s)
+    d += v; if d < v { c += 1 }
+    let low = b + ((d >> 7) | (c << 57))
+    let high = a + (c >> 7)
+    if low < b { high += 1 }
+    (high, low)
+}
+/// (h:l / 2^127) 2^k as two long doubles whose sum isn't exact: for normal numbers with room below.
+@inline(always) @overflow(wrap) fn fixed_put(h: u64, l0: u64, k: i64) -> Wide needs { Raw } {
+    let l = l0 | 1
+    let z = std.u64.leading_zeros(l)
+    let e = (k + 0x3fff).to_u64()
+    (Wide { m: h, e: e }).add(Wide { m: l << z, e: e - 64 - z })
+}
+/// The same as two parts for further work, of which the second is no more than half a unit of the first.
+@inline(always) @overflow(wrap) fn fixed_pair(h: u64, l: u64) -> (Wide, Wide) {
+    if l == 0 || h == 0xffffffffffffffff { return (Wide { m: h, e: 0x3fff }, if l == 0 { Wide { m: 0, e: 0 } } else { let z = std.u64.leading_zeros(l); Wide { m: l << z, e: 0x3fff - 64 - z } }) }
+    let over = l >> 63
+    let m = if over != 0 { 0 - l } else { l }
+    let z = std.u64.leading_zeros(m)
+    (Wide { m: h + over, e: 0x3fff }, Wide { m: m << z, e: (0x3fff - 64 - z) | (over << 15) })
+}
+/// Whether 2^k and what stands 128 bits below it are normal numbers.
+@inline(always) @overflow(wrap) fn fixed_room(k: i64) -> bool { (k + 16240).to_u64() < 32600 }
+/// The upper half of a product of 128 by 128 bits, a few units short.
+@inline(always) @overflow(wrap) fn fixed_times(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+    let h = std.u64.mul_hi(a, c)
+    let l = a * c
+    let v = std.u64.mul_hi(a, d)
+    l += v; if l < v { h += 1 }
+    v = std.u64.mul_hi(b, c)
+    l += v; if l < v { h += 1 }
+    (h, l)
+}
+/// (h:l / 2^127) 2^e rounded, for h that may begin with zeros, and that isn't 0. Never exact.
+@inline(always) @overflow(wrap) fn fixed_round(h0: u64, l0: u64, e: i64, sign: u64) -> Wide needs { Raw } {
+    let z = std.u64.leading_zeros(h0)
+    let h = if z == 0 { h0 } else { (h0 << z) | (l0 >> (64 - z)) }
+    let l = (l0 << z) | 1
+    let y = std.u64.leading_zeros(l)
+    let t = (e + 0x3fff).to_u64() - z
+    (Wide { m: h, e: t | sign }).add(Wide { m: l << y, e: (t - 64 - y) | sign })
+}
+/// e^y - 1 for a small y of either sign: (mh:ml / 2^127) 2^e with e from -70 to -7.
+@inline(always) @overflow(wrap) fn fixed_less_one_small(mh: u64, ml: u64, e: i64, neg: bool) -> Wide needs { Raw } {
+    let n = (0 - 1 - e).to_u64()
+    let x = if n < 64 { mh >> n } else { 0 }
+    let xl = if n < 64 { (mh << (64 - n)) | (ml >> n) } else { mh >> (n - 64) }
+    let s: u64 = if neg { 0xffffffffffffffff } else { 0 }
+    // y (1 + y (1/2 + y (1/6 + y (1/24 + ..)))), and every other sign turned for y below 0
+    let r = 0x5b05b05b05b05b + ((std.u64.mul_hi(x, 0xd00d00d00d00d + ((std.u64.mul_hi(x, 0x1a01a01a01a01 + ((std.u64.mul_hi(x, 0x2e3bc74aad8e) ^ s) - s)) ^ s) - s)) ^ s) - s)
+    r = 0x2aaaaaaaaaaaaaaa + ((std.u64.mul_hi(x, 0xaaaaaaaaaaaaaaa + ((std.u64.mul_hi(x, 0x222222222222222 + ((std.u64.mul_hi(x, r) ^ s) - s)) ^ s) - s)) ^ s) - s)
+    let a = std.u64.mul_hi(x, r)
+    let b = x * r
+    let p = if neg { 0x8000000000000000 - a - (if b != 0 { 1 } else { 0 }) } else { 0x8000000000000000 + a }
+    let q = if neg { 0 - b } else { b }
+    let (u, ul) = fixed_times(p, q, x, xl)
+    let (g, gl) = fixed_times(mh, ml, u, ul)
+    if neg {
+        let l = ml - gl
+        return fixed_round(mh - g - (if ml < gl { 1 } else { 0 }), l, e, 0x8000)
+    }
+    let l = ml + gl
+    let h = mh + g + (if l < gl { 1 } else { 0 })
+    if h < mh { fixed_round((h >> 1) | 0x8000000000000000, (l >> 1) | (h << 63), e + 1, 0) } else { fixed_round(h, l, e, 0) }
+}
+/// 2^(k + h:l / 2^128) - 1, for what isn't smaller than about 1/100, and k below 16300.
+@inline(always) @overflow(wrap) fn fixed_less_one(k: i64, h: u64, l: u64) -> Wide needs { Raw } {
+    let (a, b) = fixed_power(h, l)
+    if k > 126 { return fixed_put(a, b, k) }
+    if k >= 0 {
+        let n = (127 - k).to_u64()
+        if n >= 64 { return fixed_round(a - (1u64 << (n - 64)), b, k, 0) }
+        let one = 1u64 << n
+        return fixed_round(a - (if b < one { 1 } else { 0 }), b - one, k, 0)
+    }
+    let n = (0 - k).to_u64()
+    let p = if n < 64 { a >> n } else { 0 }
+    let q = if n < 64 { (b >> n) | (a << (64 - n)) } else if n < 128 { a >> (n - 64) } else { 0 }
+    q = q | 1
+    fixed_round(0x8000000000000000 - p - 1, 0 - q, 0, 0x8000)
+}
+/// 1/2 - r/3 + r^2/4 - .. for r = R / 2^128 below 1/100, or all with a plus when `s` is all ones, for r below 0.
+@inline(always) @overflow(wrap) fn fixed_tail(x: u64, xl: u64, s: u64) -> (u64, u64) {
+    // the signs: every step takes away, or adds
+    let t = 0x1c71c71c71c71c71 - ((std.u64.mul_hi(x, 0x1999999999999999 - ((std.u64.mul_hi(x, 0x1745d1745d1745d1) ^ s) - s)) ^ s) - s)
+    t = 0x2aaaaaaaaaaaaaaa - ((std.u64.mul_hi(x, 0x2492492492492492 - ((std.u64.mul_hi(x, 0x2000000000000000 - ((std.u64.mul_hi(x, t) ^ s) - s)) ^ s) - s)) ^ s) - s)
+    t = 0x4000000000000000 - ((std.u64.mul_hi(x, 0x3333333333333333 - ((std.u64.mul_hi(x, t) ^ s) - s)) ^ s) - s)
+    // 1/3 and 1/2 with all their bits
+    let a = std.u64.mul_hi(x, t)
+    let b = x * t
+    let p: u64 = 0x5555555555555555
+    let q: u64 = 0x5555555555555555
+    if s == 0 { p = p - a - (if q < b { 1 } else { 0 }); q = q - b } else { q = q + b; p = p + a + (if q < b { 1 } else { 0 }) }
+    let (c, d) = fixed_times(p, q, x, xl)
+    if s == 0 { (0x8000000000000000 - c - (if d != 0 { 1 } else { 0 }), 0 - d) } else { (0x8000000000000000 + c, d) }
+}
+/// The logarithm of 1 + r for r = (m / 2^63) 2^e of either sign, with e from -70 to -8, or -7 above 0: a number of 128 bits that begins with
+/// at most one zero, for the same power of 2.
+@inline(always) @overflow(wrap) fn fixed_log_near(m: u64, e: i64, neg: bool) -> (u64, u64, i64) {
+    let n = (0 - 1 - e).to_u64()
+    let x = if n < 64 { m >> n } else { 0 }
+    let xl = if n < 64 { m << (64 - n) } else { m >> (n - 64) }
+    let (p, q) = fixed_tail(x, xl, if neg { 0xffffffffffffffff } else { 0 })
+    let (u, ul) = fixed_times(p, q, x, xl)
+    let g = std.u64.mul_hi(m, u)
+    let gl = m * u
+    let v = std.u64.mul_hi(m, ul)
+    gl += v; if gl < v { g += 1 }
+    if !neg { return (m - g - (if gl != 0 { 1 } else { 0 }), 0 - gl, e) }
+    let h = m + g
+    if h < m { ((h >> 1) | 0x8000000000000000, (gl >> 1) | (h << 63), e + 1) } else { (h, gl, e) }
+}
+/// The logarithm of (mh:ml / 2^127) 2^e, for what isn't near 1 on a line whose number is 1: (h:l / 2^127) 2^e, h with its first bit, and the sign.
+@inline(always) @overflow(wrap) fn fixed_log(mh: u64, ml: u64, e: i64, row: u64) -> (u64, u64, i64, u64) needs { Raw } {
+    let word = Raw.ld64(row)
+    let up = word >> 16
+    let c = word & 0xffff
+    // m c = 1 + r, and the 1 falls out at the left
+    let n = 57 - up
+    let lo = mh * c
+    let hi = std.u64.mul_hi(mh, c)
+    let r = (hi << n) | (lo >> (64 - n))
+    let rl = lo << n
+    if ml != 0 { let y = std.u64.mul_hi(ml, c); let v = (y << n) | ((ml * c) >> (64 - n)); r += y >> (64 - n); rl += v; if rl < v { r += 1 } }
+    let s = (r.to_i64() >> 63).to_u64()
+    let x = r ^ s
+    let xl = rl ^ s
+    if s != 0 { xl += 1; if xl == 0 { x += 1 } }
+    let (p, q) = fixed_tail(x, xl, s)
+    let (y, yl) = fixed_times(x, xl, x, xl)
+    let (g, gl) = fixed_times(y, yl, p, q)
+    // k ln 2 - ln c + r - r^2 (..), 64 bits before the point and 128 behind it
+    let k = e + up.to_i64()
+    let t = (k >> 63).to_u64()
+    let a = (k.to_u64() ^ t) - t
+    let l = a * 0xc9e3b39803f2f6af
+    let h = a * 0xb17217f7d1cf79ab
+    let w = std.u64.mul_hi(a, 0xb17217f7d1cf79ab)
+    let v = std.u64.mul_hi(a, 0xc9e3b39803f2f6af)
+    h += v; if h < v { w += 1 }
+    if t != 0 { l = 0 - l; h = ~h; w = ~w; if l == 0 { h += 1; if h == 0 { w += 1 } } }
+    v = Raw.ld64(row + 24)
+    l += v
+    let o: u64 = if l < v { 1 } else { 0 }
+    v = Raw.ld64(row + 16)
+    h += o; let o2: u64 = if h < o { 1 } else { 0 }
+    h += v; if h < v { o2 += 1 }
+    w = w + Raw.ld64(row + 8) + o2
+    l += rl
+    o = if l < rl { 1 } else { 0 }
+    h += o; o2 = if h < o { 1 } else { 0 }
+    h += r; if h < r { o2 += 1 }
+    w = w + s + o2
+    o = if l < gl { 1 } else { 0 }
+    l = l - gl
+    o2 = if h < o { 1 } else { 0 }
+    h = h - o
+    if h < g { o2 += 1 }
+    h = h - g
+    w = w - o2
+    let sign = (w.to_i64() >> 63).to_u64()
+    if sign != 0 { l = 0 - l; h = ~h; w = ~w; if l == 0 { h += 1; if h == 0 { w += 1 } } }
+    // the first bit to its place
+    if w != 0 { let z = std.u64.leading_zeros(w); return (if z == 0 { w } else { (w << z) | (h >> (64 - z)) }, if z == 0 { h } else { (h << z) | (l >> (64 - z)) }, 63 - z.to_i64(), sign & 0x8000) }
+    let z = std.u64.leading_zeros(h)
+    (if z == 0 { h } else { (h << z) | (l >> (64 - z)) }, l << z, 0 - 1 - z.to_i64(), sign & 0x8000)
+}
+/// The logarithm of a positive number that isn't 1, times a constant of 128 bits for 1 to 2 in units of 2^place, or as it is for ch = 0.
+@inline(always) @overflow(wrap) fn fixed_log_of(mh: u64, ml: u64, e: i64, ch: u64, cl: u64, place: i64) -> Wide needs { Raw } {
+    let j = (mh >> 56) & 127
+    if e == 0 && j == 0 && ml == 0 { let m = mh << 1; let z = std.u64.leading_zeros(m); return fixed_log_put(m << z, 0 - 1 - z.to_i64(), false, ch, cl, place) }
+    if e == -1 && j == 127 && ml == 0 { let m = 0 - mh; let z = std.u64.leading_zeros(m); return fixed_log_put(m << z, 0 - 1 - z.to_i64(), true, ch, cl, place) }
+    let (h, l, k, sign) = fixed_log(mh, ml, e, Raw.q_lines() + j * 32)
+    if ch == 0 { return fixed_round(h, l, k, sign) }
+    let (a, b) = fixed_times(h, l, ch, cl)
+    fixed_round(a, b, k + 1 + place, sign)
+}
+@inline(always) @overflow(wrap) fn fixed_log_put(m: u64, e: i64, neg: bool, ch: u64, cl: u64, place: i64) -> Wide needs { Raw } {
+    let (h, l, k) = fixed_log_near(m, e, neg)
+    let sign: u64 = if neg { 0x8000 } else { 0 }
+    if ch == 0 { return fixed_round(h, l, k, sign) }
+    let (a, b) = fixed_times(h, l, ch, cl)
+    fixed_round(a, b, k + 1 + place, sign)
+}
+/// sinh for x of 0 to 1/8, and either sign of it.
+@inline(always) @overflow(wrap) fn fixed_sinh_small(x: Wide) -> Wide needs { Raw } {
+    let e = x.top().to_i64() - 0x3fff
+    let n = (0 - 1 - e).to_u64()
+    let a = x.m >> n
+    let b = if n == 0 { 0 } else { x.m << (64 - n) }
+    let (z, zl) = fixed_times(a, b, a, b)
+    // x (1 + z (1/6 + z (1/120 + ..)))
+    let r = 0x222222222222222 + std.u64.mul_hi(z, 0xd00d00d00d00d + std.u64.mul_hi(z, 0x2e3bc74aad8e + std.u64.mul_hi(z, 0x6b99159fd5 + std.u64.mul_hi(z, 0xb092309d))))
+    let p = 0x2aaaaaaaaaaaaaaa + std.u64.mul_hi(z, r)
+    let q = 0xaaaaaaaaaaaaaaaa + z * r
+    if q < 0xaaaaaaaaaaaaaaaa { p += 1 }
+    let (u, ul) = fixed_times(z, zl, p, q)
+    let g = std.u64.mul_hi(x.m, u)
+    let gl = x.m * u
+    let v = std.u64.mul_hi(x.m, ul)
+    gl += v; if gl < v { g += 1 }
+    let h = x.m + g
+    let sign = x.e & 0x8000
+    if h < g { fixed_round((h >> 1) | 0x8000000000000000, (gl >> 1) | (h << 63), e + 1, sign) } else { fixed_round(h, gl, e, sign) }
+}
+/// (e^x + e^-x) / 2 or, with `less`, their difference, for x = (k + h:l / 2^128) ln 2 of at least 1/8, k below 16300.
+@inline(always) @overflow(wrap) fn fixed_hyper(k: i64, h: u64, l: u64, less: bool, sign: u64) -> Wide needs { Raw } {
+    let (a, b) = fixed_power(h, l)
+    let n = (2 * k + 1).to_u64()
+    if n > 126 { return fixed_round(a, b, k - 1, sign) }
+    let (c, d) = fixed_power(~h, 0 - l)
+    let p = if n < 64 { c >> n } else { 0 }
+    let q = if n < 64 { (d >> n) | (c << (64 - n)) } else { c >> (n - 64) }
+    if less { return fixed_round(a - p - (if b < q { 1 } else { 0 }), b - q, k - 1, sign) }
+    let y = b + q
+    let x = a + p + (if y < q { 1 } else { 0 })
+    if x < a { fixed_round((x >> 1) | 0x8000000000000000, (y >> 1) | (x << 63), k, sign) } else { fixed_round(x, y, k - 1, sign) }
+}
+/// 1 + x for x above -1, neither tiny nor beyond 2^120, as (h:l / 2^127) 2^e.
+@inline(always) @overflow(wrap) fn fixed_one_more(x: Wide) -> (u64, u64, i64) {
+    let e = x.top().to_i64() - 0x3fff
+    if e >= 0 {
+        let n = (127 - e).to_u64()
+        let h = x.m
+        let l: u64 = 0
+        if n >= 64 { h += 1u64 << (n - 64) } else { l = 1u64 << n }
+        return if h < x.m { ((h >> 1) | 0x8000000000000000, h << 63, e + 1) } else { (h, l, e) }
+    }
+    let n = (0 - e).to_u64()
+    let a = if n < 64 { x.m >> n } else { 0 }
+    let b = if n < 64 { x.m << (64 - n) } else { x.m >> (n - 64) }
+    if !x.is_neg() { return (0x8000000000000000 + a, b, 0i64) }
+    let h = 0x8000000000000000 - a - (if b != 0 { 1 } else { 0 })
+    let l = 0 - b
+    if h == 0 { let z = std.u64.leading_zeros(l); return (l << z, 0u64, 0 - 64 - z.to_i64()) }
+    let z = std.u64.leading_zeros(h)
+    ((h << z) | (l >> (64 - z)), l << z, 0 - z.to_i64())
+}

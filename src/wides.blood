@@ -38,18 +38,25 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
 @inline(always) fn wide_pair_sqrt(a: Wide, al: Wide) -> (Wide, Wide) needs { Raw } { let r = a.sqrt(); let (p, e) = wide_two_mul(r, r); wide_quick_sum(r, a.sub(p).sub(e).add(al).div(r.add(r))) }
 @inline(always) @overflow(wrap) fn wide_row(t: u64) -> Wide needs { Raw } { Wide { m: Raw.ld64(t), e: Raw.ld64(t + 8) & 0xffff } }
 
+// 1 / ln 2
+priv const TURNS_E: u64 = 0xb8aa3b295c17f0bb
+priv const TURNS_E_REST: u64 = 0xbe87fed0691d3e89
 /// e^(x + low) as (a + b) * 2^k, for sizes up to 20,000.
 @inline(never) @overflow(wrap) fn wide_pair_exp(x: Wide, low: Wide) -> (Wide, Wide, i64) needs { Raw } {
-    let n = Raw.toint(x.mul(Wide { m: 0xb8aa3b295c17f0bc, e: 0x4004 }).to())
-    let f = wide_int(n)
-    // the first part of log(2)/32 has 44 bits, so its product is exact
-    let (r, rl) = wide_two_sum(x.sub(f.mul(Wide { m: 0xb17217f7d1d00000, e: 0x3ff9 })), f.mul(Wide { m: 0x8654361c4c67fc0d, e: 0xbfc9 }).neg())
-    let e = rl.add(low)
-    let p = r.mul(r).mul(r.mul(r.mul(r.mul(r.mul(r.mul(r.mul(r.mul(r.mul(Wide { m: 0x93f27dbbc4fae397, e: 0x3fe9 }).add(Wide { m: 0xb8ef1d2ab6399c7d, e: 0x3fec })).add(Wide { m: 0xd00d00d00d00d00d, e: 0x3fef })).add(Wide { m: 0xd00d00d00d00d00d, e: 0x3ff2 })).add(Wide { m: 0xb60b60b60b60b60b, e: 0x3ff5 })).add(Wide { m: 0x8888888888888889, e: 0x3ff8 })).add(Wide { m: 0xaaaaaaaaaaaaaaab, e: 0x3ffa })).add(Wide { m: 0xaaaaaaaaaaaaaaab, e: 0x3ffc })).add(Wide { m: 0x8000000000000000, e: 0x3ffe })).add(e.add(e.mul(r))).add(r)
-    let t = Raw.m_wide_exp() + (n & 31).to_u64() * 16
-    let s = Wide { m: Raw.ld64(t), e: 0x3fff }
-    let (a, b) = wide_quick_sum(s, s.mul(p).add(wide(real(Raw.ld64(t + 8)))))
-    (a, b, n >> 5)
+    let (k, h, l) = fixed_product(x, TURNS_E, TURNS_E_REST, 0)
+    if !low.is_zero() {
+        let (k2, h2, l2) = fixed_product(low, TURNS_E, TURNS_E_REST, 0)
+        l += l2
+        let c: u64 = if l < l2 { 1 } else { 0 }
+        h += h2
+        k += k2
+        if h < h2 { k += 1 }
+        h += c
+        if h < c { k += 1 }
+    }
+    let (a, b) = fixed_power(h, l)
+    let (p, q) = fixed_pair(a, b)
+    (p, q, k)
 }
 /// (a + b) * 2^k rounded once, with the error a result out of range calls for.
 @inline(always) fn wide_put(a: Wide, b: Wide, k: i64) -> Wide needs { Raw } {
@@ -103,18 +110,29 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
     wide_put(a, b, k)
 }
 @inline(always) fn wide_power_end(x: Wide) -> Wide needs { Raw } { if x.is_inf() && x.is_neg() { wide_zero() } else { x.add(x) } }
-@export("blc_expl") pub fn wide_exp(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_power_end(x) }; if x.top() < 0x3fff - 66 { return wide_one().add(x) }; wide_power(x, wide_zero()) }
+@export("blc_expl") pub fn wide_exp(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_power_end(x) }; if x.top() < 0x3fff - 66 { return wide_one().add(x) }
+    if x.top() < 0x3fff + 14 { let (k, h, l) = fixed_product(x, TURNS_E, TURNS_E_REST, 0); if fixed_room(k) { let (a, b) = fixed_power(h, l); return fixed_put(a, b, k) } }
+    wide_power(x, wide_zero())
+}
 @export("blc_exp2l") pub fn wide_exp2(move x: Wide) -> Wide needs { Raw } {
     if x.is_no() { return wide_power_end(x) }
     if x.top() < 0x3fff - 66 { return wide_one().add(x) }
     if x.top() > 0x3fff + 14 { return if x.is_neg() { wide_too_small(false) } else { wide_too_big(false) } }
-    let n = wide_roundeven(x)
-    let (h, l) = wide_pair_mul(x.sub(n), wide_zero(), W_LN2, W_LN2_LOW)
-    let (a, b, k) = wide_pair_exp(h, l)
-    wide_put(a, b, k + Raw.w_toint(n))
+    let (k, h, l) = fixed_product(x, WHOLE, 0, 0)
+    if (h | l) == 0 { return wide_put(wide_one(), wide_zero(), k) }
+    let (a, b) = fixed_power(h, l)
+    if fixed_room(k) { return fixed_put(a, b, k) }
+    let (p, q) = fixed_pair(a, b)
+    wide_put(p, q, k)
 }
 @inline(always) fn wide_exp10_parts(x: Wide) -> (Wide, Wide) needs { Raw } { wide_pair_mul(x, wide_zero(), W_LN10, W_LN10_LOW) }
-@export("blc_exp10l") pub fn wide_exp10(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_power_end(x) }; if x.top() < 0x3fff - 66 { return wide_one().add(x) }; if x.top() > 0x3fff + 13 { return if x.is_neg() { wide_too_small(false) } else { wide_too_big(false) } }; let (h, l) = wide_exp10_parts(x); wide_power(h, l) }
+@export("blc_exp10l") pub fn wide_exp10(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_power_end(x) }; if x.top() < 0x3fff - 66 { return wide_one().add(x) }; if x.top() > 0x3fff + 13 { return if x.is_neg() { wide_too_small(false) } else { wide_too_big(false) } }; 
+    // whole powers up to 10^27 are exact, and come out so below
+    let whole = x.top() >= 0x3fff && (x.m << (x.top() - 0x3ffe)) == 0
+    if !whole { let (k, h, l) = fixed_product(x, 0xd49a784bcd1b8afe, 0x492bf6ff4dafdb4d, 1); if fixed_room(k) { let (a, b) = fixed_power(h, l); return fixed_put(a, b, k) } }
+    let (h, l) = wide_exp10_parts(x)
+    wide_power(h, l)
+}
 @inline(always) fn wide_tiny(x: Wide) -> Wide needs { Raw } { if x.top() == 0 && !x.is_zero() { underflow() }; x }
 /// A small x times a constant of two parts, rounded once.
 @inline(always) fn wide_tiny_times(x: Wide, c: Wide, cl: Wide) -> Wide needs { Raw } { if x.is_zero() { return x }; let (p, e) = wide_pair_mul(x.times2(200), wide_zero(), c, cl); wide_put(p, e, -200) }
@@ -125,12 +143,33 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
     a.add(b)
 }
 @inline(always) fn wide_less_one_end(x: Wide) -> Wide needs { Raw } { if x.is_inf() && x.is_neg() { wide_one().neg() } else { x.add(x) } }
-@export("blc_expm1l") pub fn wide_expm1(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_less_one_end(x) }; if x.top() < 0x3fff - 66 { return wide_tiny(x) }; wide_less_one(x, wide_zero()) }
+@export("blc_expm1l") pub fn wide_expm1(move x: Wide) -> Wide needs { Raw } { if x.is_no() { return wide_less_one_end(x) }; if x.top() < 0x3fff - 66 { return wide_tiny(x) }
+    if x.top() < 0x3fff - 6 { return fixed_less_one_small(x.m, 0, x.top().to_i64() - 0x3fff, x.is_neg()) }
+    if x.top() < 0x3fff + 14 { let (k, h, l) = fixed_product(x, TURNS_E, TURNS_E_REST, 0); if k < 16300 { return fixed_less_one(k, h, l) } }
+    wide_less_one(x, wide_zero())
+}
+/// 2^y - 1 for y = x c, and c = (ch:cl / 2^127) 2^up; ln c' = (lh:ll / 2^127) 2^place is the logarithm of the base. For x that isn't whole.
+@inline(always) @overflow(wrap) fn wide_based_less_one(x: Wide, ch: u64, cl: u64, up: u64, lh: u64, ll: u64, place: i64) -> (bool, Wide) needs { Raw } {
+    let e = x.top().to_i64() - 0x3fff
+    if e < -8 {
+        let g = std.u64.mul_hi(x.m, lh)
+        let gl = x.m * lh
+        let v = std.u64.mul_hi(x.m, ll)
+        gl += v; if gl < v { g += 1 }
+        let z = std.u64.leading_zeros(g)
+        return (true, fixed_less_one_small(if z == 0 { g } else { (g << 1) | (gl >> 63) }, gl << z, e + place + 1 - z.to_i64(), x.is_neg()))
+    }
+    if e >= 0 && (x.m << (e + 1).to_u64()) == 0 { return (false, x) }
+    let (k, h, l) = fixed_product(x, ch, cl, up)
+    if k < 16300 { (true, fixed_less_one(k, h, l)) } else { (false, x) }
+}
 @export("blc_exp2m1l") pub fn wide_exp2m1(move x: Wide) -> Wide needs { Raw } {
     if x.is_no() { return wide_less_one_end(x) }
     if x.top() < 0x3fff - 66 { return wide_tiny_times(x, W_LN2, W_LN2_LOW) }
     if x.top() > 0x3fff + 14 { return if x.is_neg() { wide_one().neg().add(wide_pow2(-100)) } else { wide_too_big(false) } }
     if !x.is_neg() && x.top() >= 0x3fff + 7 { return wide_exp2(x) }
+    let (done, r) = wide_based_less_one(x, WHOLE, 0, 0, 0xb17217f7d1cf79ab, 0xc9e3b39803f2f6af, -1)
+    if done { return r }
     let (h, l) = wide_pair_mul(x, wide_zero(), W_LN2, W_LN2_LOW)
     wide_less_one(h, l)
 }
@@ -138,6 +177,8 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
     if x.is_no() { return wide_less_one_end(x) }
     if x.top() < 0x3fff - 66 { return wide_tiny_times(x, W_LN10, W_LN10_LOW) }
     if x.top() > 0x3fff + 13 { return if x.is_neg() { wide_one().neg().add(wide_pow2(-100)) } else { wide_too_big(false) } }
+    let (done, r) = wide_based_less_one(x, 0xd49a784bcd1b8afe, 0x492bf6ff4dafdb4d, 1, 0x935d8dddaaa8ac16, 0xea56d62b82d30a29, 1)
+    if done { return r }
     let (h, l) = wide_exp10_parts(x)
     wide_less_one(h, l)
 }
@@ -150,10 +191,23 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
     if x.is_nan() || x.is_neg() { return (true, wide_no_answer(x)) }
     (x.is_inf(), x)
 }
-@inline(always) fn wide_log_in(x: Wide, c: Wide, cl: Wide) -> Wide needs { Raw } { let (h, l) = wide_pair_log(x, wide_zero()); let (p, e) = wide_pair_mul(h, l, c, cl); p.add(e) }
-@export("blc_logl") pub fn wide_log(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { return r }; let (h, l) = wide_pair_log(x, wide_zero()); h.add(l) }
-@export("blc_log2l") pub fn wide_log2(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { r } else { wide_log_in(x, W_PER_LN2, W_PER_LN2_LOW) } }
-@export("blc_log10l") pub fn wide_log10(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { r } else { wide_log_in(x, W_PER_LN10, W_PER_LN10_LOW) } }
+// 4 / ln 10
+priv const TURNS_TEN: u64 = 0xde5bd8a937287195
+priv const TURNS_TEN_REST: u64 = 0x355baaafad33dc32
+@inline(always) @overflow(wrap) fn wide_log_of(x: Wide, ch: u64, cl: u64, place: i64) -> Wide needs { Raw } {
+    if x.m == WHOLE && x.e == 0x3fff { return wide_zero() }
+    let (m, e) = wide_unpack(x)
+    fixed_log_of(m, 0, e - 0x3fff, ch, cl, place)
+}
+@inline(always) @overflow(wrap) fn wide_log1p_of(x: Wide, ch: u64, cl: u64, place: i64) -> Wide needs { Raw } {
+    if x.top() < 0x3fff - 8 { return fixed_log_put(x.m, x.top().to_i64() - 0x3fff, x.is_neg(), ch, cl, place) }
+    if x.top() > 0x3fff + 120 { return fixed_log_of(x.m, 1, x.top().to_i64() - 0x3fff, ch, cl, place) }
+    let (h, l, e) = fixed_one_more(x)
+    fixed_log_of(h, l, e, ch, cl, place)
+}
+@export("blc_logl") pub fn wide_log(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { return r }; wide_log_of(x, 0, 0, 0) }
+@export("blc_log2l") pub fn wide_log2(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { return r }; if x.m == WHOLE { return wide_int(x.top().to_i64() - 0x3fff) }; wide_log_of(x, TURNS_E, TURNS_E_REST, 0) }
+@export("blc_log10l") pub fn wide_log10(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log_end(x); if done { r } else { wide_log_of(x, TURNS_TEN, TURNS_TEN_REST, -2) } }
 @inline(always) fn wide_pair_log1p(x: Wide) -> (Wide, Wide) needs { Raw } { if x.top() > 0x3fff + 130 { return wide_pair_log(x, wide_zero()) }; let (s, e) = wide_two_sum(wide_one(), x); wide_pair_log(s, e) }
 @inline(always) fn wide_log1p_end(x: Wide) -> (bool, Wide) needs { Raw } {
     if x.is_nan() { return (true, x.add(x)) }
@@ -161,17 +215,15 @@ priv const W_EULER_LOW: Wide = Wide { m: 0xb90701fbfab4d2a5, e: 0xbfbc }
     if x.le(m) { return (true, if x.eq(m) { wide_pole(true) } else { wide_no_answer(wide_inf(false)) }) }
     (x.is_inf(), x)
 }
-@export("blc_log1pl") pub fn wide_log1p(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log1p_end(x); if done { return r }; if x.top() < 0x3fff - 66 { return wide_tiny(x) }; let (h, l) = wide_pair_log1p(x); h.add(l) }
-@inline(always) fn wide_log1p_in(x: Wide, c: Wide, cl: Wide) -> Wide needs { Raw } {
+@export("blc_log1pl") pub fn wide_log1p(move x: Wide) -> Wide needs { Raw } { let (done, r) = wide_log1p_end(x); if done { return r }; if x.top() < 0x3fff - 66 { return wide_tiny(x) }; wide_log1p_of(x, 0, 0, 0) }
+@inline(always) fn wide_log1p_in(x: Wide, c: Wide, cl: Wide, ch: u64, ci: u64, place: i64) -> Wide needs { Raw } {
     let (done, r) = wide_log1p_end(x)
     if done { return r }
     if x.top() < 0x3fff - 66 { return wide_tiny_times(x, c, cl) }
-    let (h, l) = wide_pair_log1p(x)
-    let (p, e) = wide_pair_mul(h, l, c, cl)
-    p.add(e)
+    wide_log1p_of(x, ch, ci, place)
 }
-@export("blc_log2p1l") pub fn wide_log2p1(move x: Wide) -> Wide needs { Raw } { wide_log1p_in(x, W_PER_LN2, W_PER_LN2_LOW) }
-@export("blc_log10p1l") pub fn wide_log10p1(move x: Wide) -> Wide needs { Raw } { wide_log1p_in(x, W_PER_LN10, W_PER_LN10_LOW) }
+@export("blc_log2p1l") pub fn wide_log2p1(move x: Wide) -> Wide needs { Raw } { wide_log1p_in(x, W_PER_LN2, W_PER_LN2_LOW, TURNS_E, TURNS_E_REST, 0) }
+@export("blc_log10p1l") pub fn wide_log10p1(move x: Wide) -> Wide needs { Raw } { wide_log1p_in(x, W_PER_LN10, W_PER_LN10_LOW, TURNS_TEN, TURNS_TEN_REST, -2) }
 
 // --- powers
 
@@ -249,25 +301,18 @@ fn wide_e_to(p: Wide, e: Wide, neg: bool) -> Wide needs { Raw } {
 @export("blc_sinhl") pub fn wide_sinh(move x: Wide) -> Wide needs { Raw } {
     if x.is_no() { return x.add(x) }
     let a = x.size()
-    if x.top() < 0x3ffe {
-        if x.top() < 0x3fff - 34 { return wide_tiny(x) }
-        let z = x.mul(x)
-        return x.mul(z).mul(z.mul(z.mul(z.mul(z.mul(z.mul(z.mul(z.mul(z.mul(z.mul(Wide { m: 0xb8dc77b6e7ab8c5f, e: 0x3fbd }).add(Wide { m: 0x97a4da340a0ab926, e: 0x3fc6 })).add(Wide { m: 0xca963b81856a5359, e: 0x3fce })).add(Wide { m: 0xd73f9f399dc0f88f, e: 0x3fd6 })).add(Wide { m: 0xb092309d43684be5, e: 0x3fde })).add(Wide { m: 0xd7322b3faa271c7f, e: 0x3fe5 })).add(Wide { m: 0xb8ef1d2ab6399c7d, e: 0x3fec })).add(Wide { m: 0xd00d00d00d00d00d, e: 0x3ff2 })).add(Wide { m: 0x8888888888888889, e: 0x3ff8 })).add(Wide { m: 0xaaaaaaaaaaaaaaab, e: 0x3ffc })).add(x)
-    }
-    if (Wide { m: 0xc000000000000000, e: 0x4004 }).lt(a) { return wide_half_exp(a, x.is_neg()) }
-    let (h, l, q, e) = wide_both_exps(a)
-    let (s, t) = wide_pair_add(h, l, q.neg(), e.neg())
-    s.add(t).mul(Wide { m: 0x8000000000000000, e: 0x3ffe }).signed(x)
+    if x.top() < 0x3fff - 34 { return wide_tiny(x) }
+    if x.top() < 0x3fff - 3 { return fixed_sinh_small(x) }
+    if x.top() < 0x3fff + 14 { let (k, h, l) = fixed_product(a, TURNS_E, TURNS_E_REST, 0); if k < 16300 { return fixed_hyper(k, h, l, true, x.e & 0x8000) } }
+    wide_half_exp(a, x.is_neg())
 }
 @export("blc_coshl") pub fn wide_cosh(move x: Wide) -> Wide needs { Raw } {
     if x.is_no() { return x.mul(x) }
     let a = x.size()
     if x.is_zero() { return wide_one() }
     if x.top() < 0x3fff - 34 { return wide_one().add(wide_pow2(-100)) }
-    if (Wide { m: 0xc000000000000000, e: 0x4004 }).lt(a) { return wide_half_exp(a, false) }
-    let (h, l, q, e) = wide_both_exps(a)
-    let (s, t) = wide_pair_add(h, l, q, e)
-    s.add(t).mul(Wide { m: 0x8000000000000000, e: 0x3ffe })
+    if x.top() < 0x3fff + 14 { let (k, h, l) = fixed_product(a, TURNS_E, TURNS_E_REST, 0); if k < 16300 { return fixed_hyper(k, h, l, false, 0) } }
+    wide_half_exp(a, false)
 }
 @export("blc_tanhl") pub fn wide_tanh(move x: Wide) -> Wide needs { Raw } {
     if x.is_nan() { return x.add(x) }

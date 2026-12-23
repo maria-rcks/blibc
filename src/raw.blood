@@ -267,6 +267,8 @@ extern service Raw {
     fn q_atan() -> u64 = "blp_q_atan"
     fn q_const() -> u64 = "blp_q_const"
     fn q_turn() -> u64 = "blp_q_turn"
+    fn q_two() -> u64 = "blp_q_two"
+    fn q_lines() -> u64 = "blp_q_lines"
     fn w_hide(move x: Wide) -> Wide = "blp_w_hide"
     fn used(x: f64) = "blp_use"
     fn mxcsr() -> u32 = "blp_mxcsr"
