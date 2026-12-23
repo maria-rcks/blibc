@@ -23,10 +23,10 @@ Never put it in place of a system's own C library. Try it in a container or a vi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="blibc static: 10 µs. musl static: 12. musl dynamic: 80. glibc static: 122. glibc dynamic: 202." width="760">
+  <img src="docs/numbers-light.svg" alt="blibc static: 22 µs. musl static: 22. musl dynamic: 70. glibc static: 99. glibc dynamic: 185." width="760">
 </picture>
 
-The time a small C program needs on top of one that only exits, middle of 3,000 starts. It makes 4 system calls on blibc, 11 on musl and 18 on glibc, each static. [How it was measured](STATUS.md#start-up).
+The time a small C program needs on top of one that only exits, measured by an independent check. blibc and musl are level. An earlier version of this chart showed 10 µs and a lead over musl. That was wrong: the comparison program had been measured under worse conditions.
 
 ## License
 
