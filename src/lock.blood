@@ -345,11 +345,11 @@ priv const C_LEAVING: u32 = 0x80000000
 @export("blc_sem_trywait") pub fn c_sem_trywait(s: u64) -> i32 needs { Raw } { if sem_take(s) { 0 } else { set_errno(EAGAIN); -1 } }
 
 /// A named semaphore is a file of 32 bytes in /dev/shm.
-@overflow(wrap) fn shm_path(prefix: u64, name: u64, out: u64) -> bool needs { Raw } {
+@overflow(wrap) fn shm_path(prefix: u64, name: u64, out: u64, most: u64) -> bool needs { Raw } {
     let s = name
     while Raw.ld8(s) == 0x2f { s += 1 }
     let n = length(s)
-    if n == 0 || n > 250 || Raw.ld8(find_or_end(s, 0x2f)) != 0 { set_errno(if n > 250 { 36 } else { EINVAL }); return false }
+    if n == 0 || n > most || Raw.ld8(find_or_end(s, 0x2f)) != 0 { set_errno(if n > most { 36 } else { EINVAL }); return false }
     let _ = c_strcpy(out, prefix)
     let _ = c_strcat(out, s)
     true
@@ -357,19 +357,19 @@ priv const C_LEAVING: u32 = 0x80000000
 @export("blc_shm_open") pub fn c_shm_open(name: u64, flags: u64, mode: u64) -> i32 needs { Raw } {
     let b: [u8; 288] = [0u8; 288]
     let p = Raw.addr(mut b)
-    if !shm_path(Raw.at("/dev/shm/\0"), name, p) { return -1 }
+    if !shm_path(Raw.at("/dev/shm/\0"), name, p, 255) { return -1 }
     ret32(Raw.sys4(257, 0, p, flags | 0xa0000, mode))
 }
 @export("blc_shm_unlink") pub fn c_shm_unlink(name: u64) -> i32 needs { Raw } {
     let b: [u8; 288] = [0u8; 288]
     let p = Raw.addr(mut b)
-    if !shm_path(Raw.at("/dev/shm/\0"), name, p) { return -1 }
+    if !shm_path(Raw.at("/dev/shm/\0"), name, p, 255) { return -1 }
     ret32(Raw.sys1(87, p))
 }
 @export("blc_sem_open4") @overflow(wrap) pub fn c_sem_open(name: u64, flags: u32, mode: u64, v: u32) -> u64 needs { Raw } {
     let b: [u8; 288] = [0u8; 288]
     let p = Raw.addr(mut b)
-    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p) { return 0 }
+    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p, 251) { return 0 }
     if (flags & 0x40) != 0 && v > 0x7fffffff { set_errno(EINVAL); return 0 }
     let draft = Raw.at("/dev/shm/.sem-\0")
     for _ in 0..100 {
@@ -453,7 +453,7 @@ priv const SEMS: u64 = 5120        // in the library's block, to 7168
 @export("blc_sem_unlink") pub fn c_sem_unlink(name: u64) -> i32 needs { Raw } {
     let b: [u8; 288] = [0u8; 288]
     let p = Raw.addr(mut b)
-    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p) { return -1 }
+    if !shm_path(Raw.at("/dev/shm/sem.\0"), name, p, 251) { return -1 }
     let r = Raw.sys1(87, p)
     ret32(if r == -1 { -13 } else { r })
 }

@@ -72,7 +72,9 @@ pub const T_ROBUST_ON: u64 = 0x120 // u32
 pub const T_MORE_KEYS: u64 = 0x128
 pub const T_KEYS: u64 = 0x130      // the first 32 values, each with the turn of the key it was stored for
 pub const T_BINS: u64 = 0x330      // malloc: the slab in use for each of 36 sizes
-pub const T_SIZE: u64 = 0x480
+pub const T_BIG: u64 = 0x450       // malloc: big blocks kept, for each of 24 sizes
+pub const T_BIG_BYTES: u64 = 0x510
+pub const T_SIZE: u64 = 0x540
 
 /// Whether the processor has AVX2 and its companions.
 @inline(always) pub fn v3() -> bool needs { Raw } { (Raw.ld64(Raw.g()) & CPU_V3) != 0 }

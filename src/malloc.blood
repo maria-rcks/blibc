@@ -13,6 +13,7 @@ namespace libc;
 
 priv const SLAB: u64 = 65536
 priv const HEAD: u64 = 128         // a slab's own words, before its first block
+priv const SPREAD: u64 = 2048      // the words start at one of 16 places, so that slabs don't share cache lines' sets
 priv const S_MAGIC: u64 = 0        // the slab's address mixed with the random word
 priv const S_OWNER: u64 = 8        // the owner's thread block, or 0
 priv const S_FREE: u64 = 16        // the owner's list
@@ -43,6 +44,9 @@ priv const M_KEPT: u64 = 4480      // 32 freed mappings
 priv const FIRST_SLABS: u64 = 7
 priv const POOL_MAX: u64 = 64
 priv const BIG_MAX: u64 = 67108864
+priv const BIG_CLASSED: u64 = 1048576
+priv const BIG_CLASSES: u64 = 24
+priv const BIG_MINE: u64 = 8388608 // bytes one thread keeps to itself
 
 @inline(always) @overflow(wrap) fn class_of(n: u64) -> u64 {
     if n <= 128 { return if n == 0 { 0 } else { (n - 1) / 16 } }
@@ -63,7 +67,7 @@ priv const BIG_MAX: u64 = 67108864
 
 @inline(never) fn broken() needs { Raw } { die("malloc: the heap is damaged, or a block was freed twice\n") }
 
-@overflow(wrap) fn map(size: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn map(size: u64, unit: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     // ask for the place below the last one: it is aligned already, and usually free
     let hint = Raw.ald64(g + M_HINT)
@@ -71,18 +75,18 @@ priv const BIG_MAX: u64 = 67108864
     if hint != 0 {
         r = Raw.sys6(9, hint, size, 3, 0x22, std.u64.MAX, 0)
         if r < 0 && r > -4096 { return 0 }
-        if (r.to_u64() & (SLAB - 1)) != 0 { let _ = Raw.sys2(11, r.to_u64(), size); hint = 0 }
+        if (r.to_u64() & (unit - 1)) != 0 { let _ = Raw.sys2(11, r.to_u64(), size); hint = 0 }
     }
     let at = r.to_u64()
     if hint == 0 {
-        r = Raw.sys6(9, 0, size + SLAB, 3, 0x22, std.u64.MAX, 0)
+        r = Raw.sys6(9, 0, size + unit, 3, 0x22, std.u64.MAX, 0)
         if r < 0 && r > -4096 { return 0 }
         let low = r.to_u64()
-        at = (low + SLAB - 1) & (0 - SLAB)
+        at = (low + unit - 1) & (0 - unit)
         if at > low { let _ = Raw.sys2(11, low, at - low) }
-        if low + SLAB > at { let _ = Raw.sys2(11, at + size, low + SLAB - at) }
+        if low + unit > at { let _ = Raw.sys2(11, at + size, low + unit - at) }
     }
-    Raw.ast64(g + M_HINT, (at - ((size + SLAB - 1) & (0 - SLAB))) & (0 - SLAB))
+    Raw.ast64(g + M_HINT, (at - ((size + unit - 1) & (0 - unit))) & (0 - unit))
     at
 }
 
@@ -109,7 +113,7 @@ priv const BIG_MAX: u64 = 67108864
         Raw.st64(g + M_AREA_END, a + 16 * SLAB)
     }
     Raw.st64(g + M_AREA, a + SLAB)
-    (a, true)
+    (words(a), true)
 }
 @overflow(wrap) fn slab_give(s: u64) needs { Raw } {
     let g = Raw.g()
@@ -123,7 +127,7 @@ priv const BIG_MAX: u64 = 67108864
         Raw.st64(g + M_POOLED, n + 1)
     }
     unlock(g + M_LOCK)
-    if !keep { let _ = Raw.sys2(11, s, SLAB) }
+    if !keep { let _ = Raw.sys2(11, s & (0 - SLAB), SLAB) }
 }
 
 // a thread keeps its slabs of one class in a ring, and T_BINS holds the one it takes from
@@ -154,7 +158,7 @@ priv const BIG_MAX: u64 = 67108864
     if Raw.ald64(s + S_REMOTE) == 0 { return false }
     let p = Raw.xchg64(s + S_REMOTE, 0)
     while p != 0 {
-        if (p & (0 - SLAB)) != s { broken() }
+        if ((p ^ s) & (0 - SLAB)) != 0 { broken() }
         let next = seal(p, Raw.ld64(p))
         Raw.st64(p, seal(p, Raw.ld64(s + S_FREE)))
         Raw.st64(s + S_FREE, p)
@@ -169,7 +173,7 @@ priv const BIG_MAX: u64 = 67108864
     let p = Raw.ld64(s + S_FREE)
     if p != 0 {
         let next = seal(p, Raw.ld64(p))
-        if next != 0 && (next & (0 - SLAB)) != s { broken() }
+        if next != 0 && ((next ^ s) & (0 - SLAB)) != 0 { broken() }
         Raw.st64(s + S_FREE, next)
         Raw.st64(p + 8, 0)
         Raw.st32(s + S_USED, Raw.ld32(s + S_USED) + 1)
@@ -222,7 +226,7 @@ priv const BIG_MAX: u64 = 67108864
     Raw.st32(n + S_SIZE, size.to_u32())
     Raw.st32(n + S_CLASS, c.to_u32())
     Raw.st32(n + S_USED, 0)
-    Raw.st32(n + S_FRESH, ((SLAB - HEAD) / size).to_u32())
+    Raw.st32(n + S_FRESH, (((n & (0 - SLAB)) + SLAB - n - HEAD) / size).to_u32())
     Raw.st32(n + S_FLAGS, if zero { 2 } else { 0 })
     Raw.st32(n + S_INVERSE, (0x100000000 / size + 1).to_u32())
     Raw.st64(n + S_END, n + HEAD)
@@ -232,39 +236,58 @@ priv const BIG_MAX: u64 = 67108864
     slab_block(n)
 }
 
+/// Big blocks come in sizes too, four for each doubling up to 1 MiB, and a thread keeps a few of each.
+@inline(always) @overflow(wrap) fn big_class(size: u64) -> u64 {
+    let x = size - 1
+    let top = 63 - std.u64.leading_zeros(x);
+    (top - 14) * 4 + ((x >> (top - 2)) & 3)
+}
 /// A block with a mapping of its own: `align` is a power of two.
 @inline(never) @overflow(wrap) fn big(n: u64, align: u64) -> u64 needs { Raw } {
     let g = Raw.g()
     if n > 0x7fffffffffff0000 { set_errno(ENOMEM); return 0 }
-    let lead = if align <= 128 { 128 } else { align }
-    let size = (n + lead + (if lead > 128 { 128 } else { 0 }) + 4095) & 0xfffffffffffff000
-    if lead > SLAB / 2 { size = (n + align + 2 * SLAB + 4095) & 0xfffffffffffff000 }
+    let tp = Raw.tp()
+    let size = (n + SPREAD + HEAD + 4095) & 0xfffffffffffff000
+    if align > 128 { size = (n + align + SPREAD + HEAD + 4095) & 0xfffffffffffff000 }
+    if align > SLAB / 2 { size = (n + align + 2 * SLAB + 4095) & 0xfffffffffffff000 }
     let m: u64 = 0
-    if lead <= 128 {
-        // one that was freed a moment ago, if it isn't much too big
-        lock(g + M_LOCK)
-        for i in 0..32 {
-            let e = g + M_KEPT + i * 8
-            let k = Raw.ld64(e)
-            if k != 0 {
-                let have = Raw.ld64(k + S_MAP_SIZE)
-                if have >= size && have - size <= size / 4 {
-                    Raw.st64(e, 0)
-                    Raw.st64(g + M_BIG, Raw.ld64(g + M_BIG) - have)
-                    m = k
-                    size = have
-                    break
+    if align <= 128 {
+        if size <= BIG_CLASSED {
+            let c = big_class(size)
+            let top = 14 + c / 4
+            size = ((((c & 3) + 5) << (top - 2)) + 4095) & 0xfffffffffffff000
+            let b = tp + T_BIG + c * 8
+            m = Raw.ld64(b)
+            if m != 0 { Raw.st64(b, Raw.ld64(m + S_NEXT)); Raw.st64(tp + T_BIG_BYTES, Raw.ld64(tp + T_BIG_BYTES) - size) }
+        }
+        if m == 0 && Raw.ald64(g + M_BIG) != 0 {
+            // one that another thread freed, if it isn't much too big
+            lock(g + M_LOCK)
+            for i in 0..32 {
+                let e = g + M_KEPT + i * 8
+                let k = Raw.ld64(e)
+                if k != 0 {
+                    let have = Raw.ld64(k + S_MAP_SIZE)
+                    if have == size || (size > BIG_CLASSED && have > size && have - size <= size / 4) {
+                        Raw.st64(e, 0)
+                        Raw.st64(g + M_BIG, Raw.ld64(g + M_BIG) - have)
+                        m = k
+                        size = have
+                        break
+                    }
                 }
             }
+            unlock(g + M_LOCK)
         }
-        unlock(g + M_LOCK)
+        // kept blocks are known by their words
+        if m != 0 { m = m & (0 - SLAB) }
     }
     let flags: u32 = 0
-    if m == 0 { m = map(size); flags = 2 }
+    if m == 0 { m = map(size, if size > BIG_CLASSED { 1048576 } else { SLAB }); flags = 2 }
     if m == 0 { set_errno(ENOMEM); return 0 }
-    let p = (m + 128 + lead - 1) & (0 - lead)
-    // the head is where `head_of` looks for it: at the slab's start, or just before the block
-    let h = if (p & (SLAB - 1)) == 0 { p - 128 } else { p & (0 - SLAB) }
+    let p = words(m) + HEAD
+    if align > 128 { p = (m + SPREAD + HEAD + align - 1) & (0 - align) }
+    let h = head_of(p)
     Raw.st64(h + S_MAGIC, mark(h))
     Raw.st64(h + S_OWNER, 0)
     Raw.st32(h + S_SIZE, 0)
@@ -273,7 +296,11 @@ priv const BIG_MAX: u64 = 67108864
     Raw.st64(h + S_MAP_SIZE, size)
     p
 }
-@inline(always) @overflow(wrap) fn head_of(p: u64) -> u64 { if (p & (SLAB - 1)) == 0 { p - 128 } else { p & (0 - SLAB) } }
+
+/// The words of the slab or mapping that starts at `b`.
+@inline(always) @overflow(wrap) fn words(b: u64) -> u64 { b + ((b >> 9) & 0x780) }
+/// The words that belong to a block: a block at the very start of a slab's space has them just before it.
+@inline(always) @overflow(wrap) fn head_of(p: u64) -> u64 { if (p & (SLAB - 1)) == 0 { p - 128 } else { words(p & (0 - SLAB)) } }
 
 @inline(always) @overflow(wrap) fn take(n: u64) -> u64 needs { Raw } {
     if n > SMALL_MAX { return big(n, 16) }
@@ -343,23 +370,50 @@ priv const BIG_MAX: u64 = 67108864
     let m = Raw.ld64(h + S_MAP)
     let size = Raw.ld64(h + S_MAP_SIZE)
     Raw.st64(h + S_MAGIC, 0)
-    if h == m && size <= BIG_MAX / 8 {
-        lock(g + M_LOCK)
-        let kept = Raw.ld64(g + M_BIG)
-        if kept + size <= BIG_MAX {
-            for i in 0..32 {
-                let e = g + M_KEPT + i * 8
-                if Raw.ld64(e) == 0 {
-                    Raw.st64(e, m)
-                    Raw.st64(g + M_BIG, kept + size)
-                    unlock(g + M_LOCK)
-                    return
-                }
+    if h == words(m) && size <= BIG_MAX / 8 {
+        let tp = Raw.tp()
+        if size > SMALL_MAX && size <= BIG_CLASSED {
+            let mine = Raw.ld64(tp + T_BIG_BYTES) + size
+            // a mapping that grew or was cut may have a size between two classes
+            let c = big_class(size)
+            if mine <= BIG_MINE && size == ((((c & 3) + 5) << (12 + c / 4)) + 4095) & 0xfffffffffffff000 {
+                Raw.st64(h + S_NEXT, Raw.ld64(tp + T_BIG + c * 8))
+                Raw.st64(tp + T_BIG + c * 8, h)
+                Raw.st64(tp + T_BIG_BYTES, mine)
+                return
             }
         }
-        unlock(g + M_LOCK)
+        if big_share(h, size) { return }
     }
     let _ = Raw.sys2(11, m, size)
+}
+/// Puts a freed mapping where any thread can take it.
+@overflow(wrap) fn big_share(h: u64, size: u64) -> bool needs { Raw } {
+    let g = Raw.g()
+    let done = false
+    lock(g + M_LOCK)
+    let kept = Raw.ld64(g + M_BIG)
+    if kept + size <= BIG_MAX {
+        for i in 0..32 {
+            let e = g + M_KEPT + i * 8
+            if Raw.ld64(e) == 0 { Raw.st64(e, h); Raw.st64(g + M_BIG, kept + size); done = true; break }
+        }
+    }
+    unlock(g + M_LOCK)
+    done
+}
+/// Empties this thread's store of big blocks: to the others, or to the kernel.
+@overflow(wrap) fn big_leave(tp: u64, share: bool) needs { Raw } {
+    for c in 0..BIG_CLASSES {
+        loop {
+            let h = Raw.ld64(tp + T_BIG + c * 8)
+            if h == 0 { break }
+            Raw.st64(tp + T_BIG + c * 8, Raw.ld64(h + S_NEXT))
+            let size = Raw.ld64(h + S_MAP_SIZE)
+            if !share || !big_share(h, size) { let _ = Raw.sys2(11, h & (0 - SLAB), size) }
+        }
+    }
+    Raw.st64(tp + T_BIG_BYTES, 0)
 }
 
 @export("blc_malloc_usable_size") @overflow(wrap) pub fn c_malloc_usable_size(p: u64) -> u64 needs { Raw } {
@@ -368,7 +422,8 @@ priv const BIG_MAX: u64 = 67108864
     if Raw.ld64(s + S_MAGIC) != mark(s) { broken() }
     let size = Raw.ld32(s + S_SIZE).to_u64()
     if size == 0 { return Raw.ld64(s + S_MAP) + Raw.ld64(s + S_MAP_SIZE) - p }
-    size - (p - s - HEAD) % size
+    let off = p - s - HEAD
+    size - (off - ((off * Raw.ld32(s + S_INVERSE).to_u64()) >> 32) * size)
 }
 
 @export("blc_realloc") @overflow(wrap) pub fn c_realloc(p: u64, n: u64) -> u64 needs { Raw } {
@@ -377,17 +432,21 @@ priv const BIG_MAX: u64 = 67108864
     let have = c_malloc_usable_size(p)
     if n <= have && (have <= 128 || n > have / 2) { return p }
     let s = head_of(p)
-    if Raw.ld32(s + S_SIZE) == 0 && n > SMALL_MAX && s == Raw.ld64(s + S_MAP) {
+    if Raw.ld32(s + S_SIZE) == 0 && n > SMALL_MAX && s == words(Raw.ld64(s + S_MAP)) {
         // a mapping grows where it is, or moves without copying a byte
+        let m = Raw.ld64(s + S_MAP)
         let old = Raw.ld64(s + S_MAP_SIZE)
-        let lead = p - s
+        let lead = p - m
         let size = (n + lead + 4095) & 0xfffffffffffff000
-        if n < 0x7fffffffffff0000 {
-            let r = Raw.sys5(25, s, old, size, 0, 0)
+        // room to grow again, so that a block that grows step by step isn't moved at each of them
+        if n > have && size > BIG_CLASSED { size = (size + size / 8 + 4095) & 0xfffffffffffff000 }
+        if n < 0x7fffffffffff0000 && (size > BIG_CLASSED || old > BIG_CLASSED) {
+            let r = Raw.sys5(25, m, old, size, 0, 0)
             if r > 0 { Raw.st64(s + S_MAP_SIZE, size); Raw.st32(s + S_FLAGS, 0); return p }
-            let to = map(size)
+            // mappings over 1 MiB start at a multiple of that, so their words are always at the start
+            let to = if s == m { map(size, 1048576) } else { 0 }
             if to != 0 {
-                if Raw.sys5(25, s, old, size, 3, to) == to.to_i64() {
+                if Raw.sys5(25, m, old, size, 3, to) == to.to_i64() {
                     Raw.st64(to + S_MAGIC, mark(to))
                     Raw.st64(to + S_MAP, to)
                     Raw.st64(to + S_MAP_SIZE, size)
@@ -444,12 +503,13 @@ priv const BIG_MAX: u64 = 67108864
 /// Gives every empty slab and freed mapping back to the kernel.
 @export("blc_malloc_trim") @overflow(wrap) pub fn c_malloc_trim(pad: u64) -> i32 needs { Raw } {
     let g = Raw.g()
-    let did: i32 = 0
+    let did: i32 = if Raw.ld64(Raw.tp() + T_BIG_BYTES) != 0 { 1 } else { 0 }
+    big_leave(Raw.tp(), false)
     lock(g + M_LOCK)
     for i in 0..32 {
         let e = g + M_KEPT + i * 8
-        let m = Raw.ld64(e)
-        if m != 0 { Raw.st64(e, 0); let _ = Raw.sys2(11, m, Raw.ld64(m + S_MAP_SIZE)); did = 1 }
+        let h = Raw.ld64(e)
+        if h != 0 { Raw.st64(e, 0); let _ = Raw.sys2(11, h & (0 - SLAB), Raw.ld64(h + S_MAP_SIZE)); did = 1 }
     }
     Raw.st64(g + M_BIG, 0)
     let low = Raw.first_heap()
@@ -458,7 +518,7 @@ priv const BIG_MAX: u64 = 67108864
     let s = Raw.ld64(g + M_POOL)
     while s != 0 {
         let next = Raw.ld64(s + S_NEXT)
-        if s >= low && s < low + (FIRST_SLABS + 1) * SLAB { Raw.st64(s + S_NEXT, keep); keep = s; kept += 1 } else { let _ = Raw.sys2(11, s, SLAB); did = 1 }
+        if s >= low && s < low + (FIRST_SLABS + 1) * SLAB { Raw.st64(s + S_NEXT, keep); keep = s; kept += 1 } else { let _ = Raw.sys2(11, s & (0 - SLAB), SLAB); did = 1 }
         s = next
     }
     Raw.st64(g + M_POOL, keep)
@@ -471,6 +531,7 @@ priv const BIG_MAX: u64 = 67108864
 /// that needs their class.
 @overflow(wrap) pub fn heap_leave(tp: u64) needs { Raw } {
     let g = Raw.g()
+    big_leave(tp, true)
     for c in 0..CLASSES {
         let b = bin(tp, c)
         loop {

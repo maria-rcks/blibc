@@ -148,8 +148,72 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
         // ARG_MAX: a quarter of the stack limit, and never less than the old fixed value
         return if v < 0 { 0x7fffffffffffffff } else if v / 4 < 131072 { 131072 } else { v / 4 }
     }
-    match what {
-        2 => 100, 3 => 65536, 29 => 200809, 60 => 1024, 70 => 1024, 71 => 1024, 67 => 200809, 68 => 200809, 180 => 32, 72 => 1024,
-        75 => 16384, 7 => 1, 8 => 1, 73 => 4, 74 => 1024, 88 => 2048, 9 => 200809, 0x95 => 200809, 190 => 64, _ => { set_errno(EINVAL); -1 },
+    // how much stack a signal needs depends on the processor's registers
+    if what == 249 || what == 250 {
+        let e = errno()
+        let least = c_getauxval(51)
+        set_errno(e)
+        if least < 2048 { least = 2048 }
+        return if what == 249 { least.to_i64() } else if least * 4 > 8192 { (least * 4).to_i64() } else { 8192 }
     }
+    // caches: nobody asks the kernel in a way that a program could rely on
+    if what >= 185 && what < 200 { return 0 }
+    // the rest never changes, and is what glibc answers
+    match what {
+        2 => 100,
+        3 => 65536,
+        6 | 23 | 24 | 27 | 32 | 35 | 49 | 50 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 63 | 64 | 65 | 66 | 76 | 92 | 97 | 117 | 125 | 126 | 128 | 134 | 135 | 136 | 140 | 141 | 142 | 143 | 144 | 145 | 146 | 147 | 148 | 150 | 151 | 152 | 156 | 158 | 160 | 161 | 162 | 163 | 165 | 166 | 167 | 168 | 169 | 170 | 171 | 172 | 173 | 174 | 175 | 176 | 177 | 179 | 181 | 182 | 183 | 184 | 237 | 238 | 240 | 242 | 243 | 244 | 245 | 246 => -1,
+        9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 29 | 46 | 47 | 48 | 51 | 52 | 67 | 68 | 77 | 78 | 79 | 80 | 81 | 82 | 95 | 96 | 132 | 133 | 137 | 138 | 139 | 149 | 153 | 154 | 159 | 164 | 235 | 236 => 200809,
+        7 | 8 | 91 | 93 | 94 | 98 | 99 | 100 | 127 | 129 | 130 | 131 | 155 | 157 | 178 | 239 => 1,
+        26 | 33 | 87 | 104 | 121 | 122 | 123 | 124 => 2147483647,
+        31 | 42 | 72 | 107 => 32,
+        37 | 43 | 45 | 120 => 2048,
+        60 | 69 | 70 | 74 => 1024,
+        44 | 110 | 113 => 32767,
+        5 | 108 => 16,
+        25 | 109 => 20,
+        36 | 38 => 99,
+        40 | 115 => 255,
+        73 | 90 => 4,
+        102 | 111 => 127,
+        103 | 112 => -128,
+        106 | 180 => 64,
+        28 => 32768,
+        39 => 1000,
+        71 => 256,
+        75 => 16384,
+        88 => 8192,
+        89 => 700,
+        101 => 8,
+        105 => -2147483648,
+        114 => -32768,
+        116 => 4294967295,
+        118 => 65535,
+        119 => 4096,
+        _ => { set_errno(EINVAL); -1 },
+    }
+}
+@export("blc_pathconf") @overflow(wrap) pub fn c_pathconf(path: u64, what: i32) -> i64 needs { Raw } {
+    if path != 0 && Raw.ld8(path) == 0 { set_errno(ENOENT); return -1 }
+    match what {
+        0 => 127, 1 | 2 | 3 => 255, 4 | 5 | 16 | 17 | 18 => 4096, 6 | 7 | 20 => 1, 8 => 0, 13 => 64,
+        9 | 10 | 11 | 12 | 14 | 15 | 19 => -1,
+        _ => { set_errno(EINVAL); -1 },
+    }
+}
+@export("blc_fpathconf") pub fn c_fpathconf(fd: i32, what: i32) -> i64 needs { Raw } { if fd < 0 { set_errno(EBADF); return -1 }; c_pathconf(0, what) }
+@export("blc_confstr") @overflow(wrap) pub fn c_confstr(what: i32, p: u64, n: u64) -> u64 needs { Raw } {
+    let t = match what {
+        0 => Raw.at("/bin:/usr/bin\0"),
+        1 => Raw.at("POSIX_V6_LP64_OFF64\0"),
+        2 => Raw.at("glibc 2.39\0"),
+        3 => Raw.at("NPTL 2.39\0"),
+        4 => Raw.at("XBS5_LP64_OFF64\0"),
+        5 => Raw.at("POSIX_V7_LP64_OFF64\0"),
+        1108 | 1109 | 1124 | 1125 | 1140 | 1141 => Raw.at("-m64\0"),
+        1148 | 1149 => Raw.at("POSIXLY_CORRECT=1\0"),
+        _ => if what >= 1000 && what < 1150 { Raw.at("\0") } else { set_errno(EINVAL); return 0 },
+    }
+    if p != 0 && n != 0 { let _ = c_strlcpy(p, t, n) }
+    length(t) + 1
 }

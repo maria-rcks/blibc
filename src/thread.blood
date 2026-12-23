@@ -7,6 +7,7 @@ namespace libc;
 pub const TS_JOINABLE: u32 = 0
 pub const TS_DETACHED: u32 = 1
 pub const TS_ENDED: u32 = 2
+pub const TS_GONE: u32 = 3         // joined, and its stack waits for another thread
 
 /// This thread's number, asked for once.
 @inline(always) @overflow(wrap) pub fn tid() -> u32 needs { Raw } {
@@ -278,6 +279,7 @@ priv const STACK_MIN: u64 = 16384
     let m = Raw.ld64(t + T_MAP)
     let size = Raw.ld64(t + T_MAP_SIZE)
     if m == 0 { return }
+    Raw.st32(t + T_STATE, TS_GONE)
     if size <= 0x1000000 && Raw.ld64(t + T_GUARD_SIZE) == 4096 {
         for i in 0..8 {
             let e = Raw.g() + G_STACKS + i * 16
@@ -310,7 +312,8 @@ priv const STACK_MIN: u64 = 16384
     let low = given
     let top = given + size
     if given == 0 {
-        whole = (size + guard + room + 4095) & 0xfffffffffffff000
+        if size < room + 2048 { return EINVAL }
+        whole = (size + guard + 4095) & 0xfffffffffffff000
         m = if guard == 4096 && whole <= 0x1000000 { stack_again(whole) } else { 0 }
         if m > 1 { let _ = fill(m + whole - room, 0, room) } else {
             let r = Raw.sys6(9, 0, whole, 3, 0x20022, std.u64.MAX, 0)
@@ -392,6 +395,7 @@ priv const STACK_MIN: u64 = 16384
 
 @overflow(wrap) fn join_thread(t: u64, out: u64, id: i32, when: u64) -> i32 needs { Raw } {
     if t == Raw.tp() { return EDEADLK }
+    if Raw.ald32(t + T_STATE) == TS_GONE { return ESRCH }
     if Raw.ald32(t + T_STATE) == TS_DETACHED { return EINVAL }
     if bad_time(when) { return EINVAL }
     c_pthread_testcancel()
@@ -412,6 +416,7 @@ priv const STACK_MIN: u64 = 16384
 @export("blc_pthread_detach") @overflow(wrap) pub fn c_pthread_detach(t: u64) -> i32 needs { Raw } {
     let s = Raw.cas32(t + T_STATE, TS_JOINABLE, TS_DETACHED)
     if s == TS_DETACHED { return EINVAL }
+    if s == TS_GONE { return ESRCH }
     if s == TS_ENDED { wait_dead(t); stack_free(t) }
     0
 }
