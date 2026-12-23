@@ -24,7 +24,8 @@ done
 progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=(); for l in $libs; do set -- ${cmd//@/$l}; [ -x "$1" ] && { a+=("${cmd//@/$l}"); ls+=("$l"); } || echo "$name: no $l"; done
   "$B/spawn" "$runs" "${a[@]}" 2>>"$B/errors" | { i=0; while IFS=$'\t' read -r best mid faults mem; do [ "$best" = -1.00 ] && { echo "$name: ${ls[i]} fails"; i=$((i + 1)); continue; }; printf '%s\t%s\n%s\t%s\n%s\t%s\n' "$name" "$mid" "$name/faults" "$faults" "$name/memory-KB" "$mem" | add "$part" best "${ls[i]}"; i=$((i + 1)); done; }; }
 : >"$B/errors"; all="blibc glibc musl" heaps="blibc glibc musl mimalloc jemalloc tcmalloc"
-if has start; then for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
+if has start; then ONE_CPU=$cpu "$B/spawn" $((N * 200)) "$b/none" "$b/hello.glibc-dynamic" | head -1 | cut -f2 | sed 's/^/an empty program\t/' | add start best glibc
+  for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
   for l in $all glibc-dynamic musl-dynamic; do printf "$p/system-calls\t%s\n" "$(strace -o /dev/stdout "$b/$p.$l" 2>/dev/null | grep -c '^[a-z_0-9]*(')" | add start best $l; done; done; fi
 if has heapprograms; then H=$O/mimalloc-bench/bench; mkdir -p "$B/data"; e=$H/espresso/largest.espresso
   if [ "$S" = 1 ]; then progs heapprograms cfrac "$N" "$b/cfrac.@ 41757646344123832613190542166099121" "$heaps"; progs heapprograms espresso $((N / 2 + 1)) "$b/espresso.@ -s $e" "$heaps"; for t in 1 4 16; do progs heapprograms mstress/$t "$N" "$b/mstress.@ $t 50 8" "$heaps"; done

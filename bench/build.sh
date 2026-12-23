@@ -18,7 +18,10 @@ cc() { local n=$1 f=$2; shift 2; [ -f "$B/o/$n/.done" ] && return; rm -rf "$B/o/
 each() { local n=$1; shift; for l in "$@"; do d=o; [ "$l" = musl ] && d=om; link "$l" "$B/bin/$n.$l" "$B/$d/$n"/*.o & done; wait; }
 rm -f "$B"/o/{func,alloc,hello,print}/.done; LIBS="blibc glibc musl" HEAPS="blibc glibc musl mimalloc jemalloc tcmalloc"
 echo 'int write(int, const void *, unsigned long); int main(void) { write(1, "hello\n", 6); return 0; }' >"$B/hello.c"; echo '#include <stdio.h>
-int main(int c, char **v) { printf("%s, %d words\n", "hello", c); return 0; }' >"$B/print.c"
+#include <stdlib.h>
+#include <string.h>
+int main(int c, char **v) { char *volatile p = malloc(100); snprintf(p, 100, "%s, %d words, %.2f", "hello", c, c * 1.5); puts(p); free(p); return 0; }' >"$B/print.c"
+printf '.globl _start\n_start: mov $231, %%eax\nxor %%edi, %%edi\nsyscall\n' >"$B/none.s"; gcc -c "$B/none.s" -o "$B/none.o"; ld.lld -static -o "$B/bin/none" "$B/none.o"
 cc func "-O2 -fno-builtin" bench/func.c; cc alloc "-O2 -fno-builtin" bench/alloc.c; cc hello -O2 "$B/hello.c"; cc print -O2 "$B/print.c"; gcc -O2 -w bench/spawn.c -o "$B/spawn"
 gcc -O1 -w -c check/plain.c -o "$B/plain.o"; link blibc "$B/bin/func-plain.blibc" "$B/o/func/func.c.o" "$B/plain.o"
 each func $LIBS llvm; each alloc $HEAPS; each hello $LIBS; each print $LIBS llvm
