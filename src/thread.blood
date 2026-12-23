@@ -295,6 +295,8 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     Raw.st64(n + T_PREV, p)
     if Raw.ld64(g + G_THREADS) == tp { Raw.st64(g + G_THREADS, n) }
     give_lock(g + G_THREADS_LOCK)
+    let leaves = Raw.ld64(g + G_THREAD_LEAVES)
+    if leaves != 0 { let _ = Raw.call1(leaves, tp) }
     heap_leave(tp)
     let more = Raw.ld64(tp + T_MORE_KEYS)
     if more != 0 { let _ = Raw.sys2(11, more, MORE_KEYS_SIZE) }
