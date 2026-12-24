@@ -100,7 +100,7 @@ namespace libc;
     let why: i32 = 110
     for turn in 0..d.tries { for si in 0..d.n {
         let s = w + si * 32
-        if d.tcp || qn > 1232 { let k = dns_tcp(s, q, qn.to_u64(), ans, n.to_u64(), d.wait); if k >= 12 { return k.to_i32() }; continue }
+        if d.tcp || qn > 512 { let k = dns_tcp(s, q, qn.to_u64(), ans, n.to_u64(), d.wait); if k >= 12 { return k.to_i32() }; continue }
         let fd = Raw.sys3(41, Raw.ld16(s).to_u64(), 0x80802, 0)
         if fd < 0 { continue }
         let f = fd.to_u64()
@@ -421,7 +421,7 @@ namespace libc;
 @overflow(wrap) fn pidfd_of(r: i32, pid: u64, out: u64) -> i32 needs { Raw } {
     if r != 0 { return r }
     let f = Raw.sys2(434, Raw.ld32(pid).to_u64(), 0)
-    if f < 0 { let _ = Raw.sys2(62, Raw.ld32(pid).to_u64(), 9); let _ = Raw.sys4(61, Raw.ld32(pid).to_u64(), 0, 0, 0); return (0 - f).to_i32() }
+    if f < 0 { let _ = Raw.sys2(62, Raw.ld32(pid).to_u64(), 9); while Raw.sys4(61, Raw.ld32(pid).to_u64(), 0, 0, 0) == -4 {}; return (0 - f).to_i32() }
     Raw.st32(out, f.to_u32())
     0
 }
