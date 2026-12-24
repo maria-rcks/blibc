@@ -341,6 +341,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 /// | functions of start and end | the lists in a segment, single ones in code | start_module, c_loader_end |
 /// | words for late binding | where the loader may write, else there is no late binding | bind_table |
 /// | first values of thread-local variables | in a segment | c_place_images, late_variables |
+/// | what becomes read-only | its pages belong to a segment that is written | bind |
 ///
 /// The numbers in a relocation or symbol are checked when they are used, because relocations may change them: the symbol's number
 /// against M_SYMBOLS, the place by may_write, functions by segment_holds and is_code.
@@ -381,10 +382,24 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     if wrong != 0 { return wrong }
     if !has(m, MS_PROGRAM) && !has(m, MS_SELF) {
         for at in [Raw.ld64(m + M_PHDR), want(m, D_STR), t, want(m, D_HASH), want(m, D_VERDEF)] { if at != 0 && segment_holds(m, at, 1, 2, 0) { set_state(m, MS_OPEN) } }
+        if !may_fix(m) { return Raw.at("what becomes read-only is not in a segment that is written\0") }
         let got = want(m, D_GOT)
         if got != 0 && (!may_write(m, got + 8) || !may_write(m, got + 16)) { Raw.st64(m + M_WANT + D_GOT * 8, 0) }
     }
     0
+}
+/// Whether the pages that bind makes read-only belong to a segment that is written. Any others would lose the right to run.
+@inline(never) @overflow(wrap) fn may_fix(m: u64) -> bool needs { Raw } {
+    let from = Raw.ld64(m + M_FIXED) & 0xfffffffffffff000
+    let to = (Raw.ld64(m + M_FIXED) + Raw.ld64(m + M_FIXED_SIZE)) & 0xfffffffffffff000
+    if Raw.ld64(m + M_FIXED_SIZE) == 0 || to <= from { return true }
+    for i in 0..Raw.ld64(m + M_PHNUM) {
+        let ph = Raw.ld64(m + M_PHDR) + i * 56
+        if Raw.ld32(ph) != 1 || (Raw.ld32(ph + 4) & 2) == 0 { continue }
+        let low = Raw.ld64(m + M_ADDR) + Raw.ld64(ph + 16)
+        if from >= (low & 0xfffffffffffff000) && to <= ((low + Raw.ld64(ph + 40) + 4095) & 0xfffffffffffff000) { return true }
+    }
+    false
 }
 /// The text of each version that the module defines or needs, by number.
 @overflow(wrap) fn read_versions(m: u64) -> u64 needs { Raw } {
