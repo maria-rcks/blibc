@@ -31,28 +31,41 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
     lock(p + 20)
     let opts = Raw.ld32(p + 8)
     let fac = if (pri & 0x3f8) != 0 { 0 } else if Raw.ld32(p + 12) != 0 { Raw.ld32(p + 12) } else { 8 }
-    let b: [u8; 2048] = [0u8; 2048]
-    let s = Raw.addr(mut b)
-    Raw.st8(s, 0x3c)
-    add_decimal(s + 1, (pri | fac).to_u64())
-    let _ = c_strcat(s, Raw.at(">\0"))
+    // the kind and the date, at most 48 bytes; then the name, the number of the process, and the message, each as long as it is
+    let b: [u8; 128] = [0u8; 128]
+    let front = Raw.addr(mut b)
+    Raw.st8(front, 0x3c)
+    add_decimal(front + 1, (pri | fac).to_u64())
+    let _ = c_strcat(front, Raw.at(">\0"))
     let t: [u8; 72] = [0u8; 72]
     let tm = Raw.addr(mut t)
     let _ = c_time(tm + 56)
     let _ = c_gmtime_r(tm + 56, tm)
     let _ = c_localtime_r(tm + 56, tm)
-    let k = length(s)
-    k += c_strftime(s + k, 40, Raw.at("%h %e %T \0"), tm)
+    let k = length(front)
+    k += c_strftime(front + k, 40, Raw.at("%h %e %T \0"), tm)
     let head = k
     let name = if Raw.ld64(p + 24) != 0 { Raw.ld64(p + 24) } else { Raw.ld64(Raw.g_progname()) }
-    k += c_strlcpy(s + k, name, 256)
+    let named = length(name)
+    let again: [u64; 3] = [0; 3]
+    let va2 = Raw.at_u64(mut again)
+    let _ = copy(va2, va, 24)
+    set_errno(e)
+    let n = c_vsnprintf(0, 0, fmt, va)
+    let said = if n > 0 { n.to_u64() } else { 0 }
+    let s = c_malloc(head + named + said + 40)
+    if s == 0 { unlock(p + 20); set_errno(e); return }
+    let _ = copy(s, front, head)
+    let _ = copy(s + k, name, named)
+    k += named
     if (opts & 1) != 0 { Raw.st8(s + k, 0x5b); add_decimal(s + k + 1, Raw.sys0(39).to_u64()); k += length(s + k); Raw.st8(s + k, 0x5d); k += 1 }
     Raw.st8(s + k, 0x3a)
     Raw.st8(s + k + 1, 32)
     k += 2
     set_errno(e)
-    let n = c_vsnprintf(s + k, 2048 - k - 1, fmt, va)
-    if n > 0 { k += if n.to_u64() < 2048 - k - 1 { n.to_u64() } else { 2048 - k - 2 } }
+    // an argument may have changed since it was measured, so there is a limit all the same
+    n = c_vsnprintf(s + k, said + 1, fmt, va2)
+    if n > 0 { k += if n.to_u64() < said { n.to_u64() } else { said } }
     if k > 0 && Raw.ld8(s + k - 1) == 10 { k -= 1 }
     let sent = log_connect() && Raw.sys6(44, Raw.ld64(p) - 1, s, k, 0x4000, 0, 0) >= 0
     if !sent && Raw.ld64(p) != 0 {
@@ -65,6 +78,7 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
     if (opts & 0x20) != 0 { let _ = Raw.sys3(1, 2, s + head, k - head + 1) }
     if !sent && (opts & 2) != 0 { let fd = Raw.sys4(257, 0, Raw.at("/dev/console\0"), 0x80101, 0); if fd >= 0 { let _ = Raw.sys3(1, fd.to_u64(), s + head, k - head + 1); let _ = Raw.sys1(3, fd.to_u64()) } }
     unlock(p + 20)
+    c_free(s)
     set_errno(e)
 }
 @export("blc___vsyslog_chk") pub fn c_vsyslog_chk(pri: u32, how: i32, fmt: u64, va: u64) needs { Raw } { c_vsyslog(pri, fmt, va) }
@@ -88,14 +102,15 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
 @export("blc_verr_all") @overflow(wrap) pub fn c_verr_all(code: i32, kind: i32, e: i32, fmt: u64, va: u64) needs { Raw } {
     let f = Raw.ld64(Raw.v_stderr())
     let b: [u8; 1024] = [0u8; 1024]
-    let p = Raw.addr(mut b)
-    let _ = c_strlcpy(p, Raw.ld64(Raw.g_progname()), 200)
-    let _ = c_strcat(p, Raw.at(": \0"))
-    let n = length(p)
-    if fmt != 0 { let _ = c_vsnprintf(p + n, 1024 - n, fmt, va) }
-    let _ = c_fputs(p, f)
+    hold(f)
+    let lent = lend(f, Raw.addr(mut b), 1024)
+    let _ = c_fputs(Raw.ld64(Raw.g_progname()), f)
+    let _ = c_fputs(Raw.at(": \0"), f)
+    if fmt != 0 { let _ = c_vfprintf(f, fmt, va) }
     if kind == 1 { if fmt != 0 { let _ = c_fputs(Raw.at(": \0"), f) }; let _ = c_fputs(c_strerror(e), f) }
     let _ = c_fputc(10, f)
+    if lent { let _ = lend_end(f) }
+    release(f)
     if code >= 0 { c_exit(code) }
 }
 /// GNU's error(): flushes standard output, then "PROGRAM: text: reason", and may end the program.
