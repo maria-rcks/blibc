@@ -206,8 +206,6 @@ extern service Raw {
     fn m_log_tab2() -> u64 = "blp_m_log_tab2"
     fn m_pow_poly() -> u64 = "blp_m_pow_poly"
     fn m_pow_tab() -> u64 = "blp_m_pow_tab"
-    fn m_pi_digits() -> u64 = "blp_m_pi_digits"
-    fn m_pi_parts() -> u64 = "blp_m_pi_parts"
     fn notice_thread() -> u64 = "blp_notice_thread"
     fn queue_thread() -> u64 = "blp_queue_thread"
     fn timer_thread() -> u64 = "blp_timer_thread"

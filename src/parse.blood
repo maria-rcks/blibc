@@ -334,7 +334,13 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
             q += (many - 19).to_i64() + x
             if q < -342 || q > 308 { return (0, 0) }
             let b = nearest_double(w, q)
-            return if b != std.u64.MAX && b == nearest_double(w + 1, q) { (b | sign, end) } else { (0, 0) }
+            let above = nearest_double(w + 1, q)
+            if b == std.u64.MAX || above == std.u64.MAX { return (0, 0) }
+            if b == above { return (b | sign, end) }
+            if !on_a_tie(w, q) { return (0, 0) }
+            // those 19 lie exactly between two doubles: any other digit but zeros decides
+            while is_digit(Raw.ld8(z)) || (Raw.ld8(z) == 0x2e && z < p) { if Raw.ld8(z) != 0x30 && Raw.ld8(z) != 0x2e { return (above | sign, end) }; z += 1 }
+            return (b | sign, end)
         }
     }
     let (x, end) = read_exp(p, 0x65)
@@ -349,6 +355,18 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     }
     let b = nearest_double(w, q)
     if b == std.u64.MAX { (0, 0) } else { (b | sign, end) }
+}
+/// Whether w * 10^q lies exactly between two doubles. For other q than these it can't, because 5^q has too many bits.
+@overflow(wrap) fn on_a_tie(w0: u64, q: i64) -> bool needs { Raw } {
+    if q < -4 || q > 23 { return false }
+    let w = w0 << std.u64.leading_zeros(w0)
+    let t = Raw.n_powers() + (q + 342).to_u64() * 16
+    let lo = w * Raw.ld64(t)
+    let hi = std.u64.mul_hi(w, Raw.ld64(t))
+    // as in nearest_double: the power is cut off, and its second word brings an exact product over the edge
+    if (hi & 0x1ff) == 0x1ff { let more = std.u64.mul_hi(w, Raw.ld64(t + 8)); lo += more; if lo < more { hi += 1 } }
+    let up = (hi >> 63) + 9
+    lo <= 1 && ((hi >> up) & 1) == 1 && ((hi >> up) << up) == hi
 }
 /// The double nearest to w * 10^q, by the first 128 bits of 5^q (Lemire, 2021). Answers u64.MAX when
 /// that isn't enough, and outside the normal numbers.

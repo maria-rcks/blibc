@@ -28,16 +28,11 @@ out['log2_tab'], out['log2_tab2'] = floats(block(l2, '.tab =')), floats(block(l2
 out['pow_poly'] = floats(block(p, '.poly'))
 rows = re.findall(r'A\(([^,]+),([^,]+),([^)]+)\)', p[p.index('.tab'):])
 out['pow_tab'] = [num(x) for row in rows if 'a' not in row[0].split('x')[0] for x in row]
-two = re.search(r'ipio2\[\] = \{(.*?)#if', r, re.S)[1]
-out['pi_digits'] = [int(x, 16) for x in re.findall(r'0x[0-9A-F]+', two)]
-out['pi_parts'] = floats(block(r, 'PIo2[]'))
-want = dict(exp_poly=4, exp_tab=256, log_poly1=11, log_poly=5, log_tab=256, log_tab2=256, log2_poly1=10, log2_poly=6, log2_tab=128, log2_tab2=128, pow_poly=7, pow_tab=384, pi_digits=66, pi_parts=8)
+want = dict(exp_poly=4, exp_tab=256, log_poly1=11, log_poly=5, log_tab=256, log_tab2=256, log2_poly1=10, log2_poly=6, log2_tab=128, log2_tab2=128, pow_poly=7, pow_tab=384)
 for k, n in want.items():
     assert len(out[k]) == n, (k, len(out[k]), n)
 print('''; Written by build/mathdata.py from musl's tables. Don't edit. The tables of exp, log, log2 and pow are
-; Copyright (c) 2018, Arm Limited, MIT license. The digits of 2/pi are from FreeBSD's msun: Copyright (C)
-; 1993 by Sun Microsystems, Inc. All rights reserved. Permission to use, copy, modify, and distribute this
-; software is freely granted, provided that this notice is preserved. See THIRD-PARTY.md.
+; Copyright (c) 2018, Arm Limited, MIT license. See THIRD-PARTY.md.
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-unknown-linux-gnu"''')
 for k, v in out.items():

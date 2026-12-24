@@ -231,90 +231,62 @@ priv const INF: u64 = 0x7ff0000000000000
     if ix >= 0x7ff00000 { return (0, x - x, x - x) }
     reduce_far(x, ix)
 }
-/// A power of two times `x`, for exponents that stay in range.
-@inline(always) @overflow(wrap) fn times2(x: f64, n: i32) -> f64 { x * real((n + 1023).to_u64() << 52) }
-/// For numbers over a million: x times 2/pi, digit by digit, 24 bits each.
+/// For numbers over a million, in whole numbers. x is m times 2^s, and of m (2/pi) 2^s whole multiples of 4 don't count: 192 bits
+/// of 2/pi from place s - 2 on decide. No double comes closer to a multiple of pi/2 than 2^-61, so at least 66 good bits remain.
 @inline(never) @overflow(wrap) fn reduce_far(x: f64, ix: u32) -> (i32, f64, f64) needs { Raw } {
-    let tx: [f64; 3] = [0.0; 3]
-    let z = real((bits(x) & 0xfffffffffffff) | (0x416u64 << 52))
-    for i in 0..2 { tx[i] = z.to_i32().to_f64(); z = (z - tx[i]) * 16777216.0 }
-    tx[2] = z
-    let nx: u64 = 3
-    while tx[nx - 1] == 0.0 { nx -= 1 }
-    let e0 = (ix >> 20).to_i32() - 0x416
-    let digits = Raw.m_pi_digits()
-    let jk: u64 = 4
-    let jx = nx - 1
-    let jv = if e0 < 3 { 0 } else { (e0 - 3) / 24 }
-    let q0 = e0 - 24 * (jv + 1)
-    let f: [f64; 24] = [0.0; 24]
-    let q: [f64; 24] = [0.0; 24]
-    let fq: [f64; 24] = [0.0; 24]
-    let iq: [i32; 24] = [0; 24]
-    let v = jv.to_i64()
-    for i in 0..=jx + jk { let j = v - jx.to_i64() + i.to_i64(); f[i] = if j < 0 { 0.0 } else { Raw.ld64(digits + j.to_u64() * 8).to_f64() } }
-    for i in 0..=jk { let w: f64 = 0.0; for j in 0..=jx { w = w + tx[j] * f[jx + i - j] }; q[i] = w }
-    let jz = jk
-    let n: i32 = 0
-    let ih: i32 = 0
-    loop {
-        z = q[jz]
-        let j = jz
-        let i: u64 = 0
-        while j > 0 { let w = (5.9604644775390625e-08 * z).to_i32().to_f64(); iq[i] = (z - 16777216.0 * w).to_i32(); z = q[j - 1] + w; i += 1; j -= 1 }
-        z = times2(z, q0)
-        let e = z * 0.125
-        let fl = e.to_i64().to_f64()
-        if fl > e { fl = fl - 1.0 }
-        z = z - 8.0 * fl
-        n = z.to_i32()
-        z = z - n.to_f64()
-        ih = 0
-        if q0 > 0 {
-            let s = (24 - q0).to_u32()
-            let c = iq[jz - 1] >> s.to_i32()
-            n += c
-            iq[jz - 1] -= c << s.to_i32()
-            ih = iq[jz - 1] >> (23 - q0)
-        } else if q0 == 0 { ih = iq[jz - 1] >> 23 } else if z >= 0.5 { ih = 2 }
-        if ih > 0 {
-            n += 1
-            let carry = false
-            for k in 0..jz { let d = iq[k]; if !carry { if d != 0 { carry = true; iq[k] = 0x1000000 - d } } else { iq[k] = 0xffffff - d } }
-            if q0 == 1 { iq[jz - 1] = iq[jz - 1] & 0x7fffff } else if q0 == 2 { iq[jz - 1] = iq[jz - 1] & 0x3fffff }
-            if ih == 2 { z = 1.0 - z; if carry { z = z - times2(1.0, q0) } }
-        }
-        if z != 0.0 { break }
-        let any: i32 = 0
-        let k = jz
-        while k > jk { k -= 1; any = any | iq[k] }
-        if any != 0 { break }
-        // the digits so far cancel: take more
-        let more: u64 = 1
-        while iq[jk - more] == 0 { more += 1 }
-        for m in jz + 1..=jz + more { f[jx + m] = Raw.ld64(digits + (jv.to_u64() + m) * 8).to_f64(); let w: f64 = 0.0; for j2 in 0..=jx { w = w + tx[j2] * f[jx + m - j2] }; q[m] = w }
-        jz += more
+    let m = (bits(x) & 0xfffffffffffff) | 0x10000000000000
+    let first = (ix >> 20).to_i64() - 1077
+    let t = Raw.m_wide_turn()
+    // the words of 2/pi, whose first bit is place 0. Only the first word can begin before that
+    let from = (first + 64).to_u64()
+    let bit = from & 63
+    let at = t + (from >> 6) * 8 - 8
+    let w3 = Raw.ld64(at + 24)
+    let w2 = Raw.ld64(at + 16)
+    let w1 = Raw.ld64(at + 8)
+    let w0 = if from < 64 { 0 } else { Raw.ld64(at) }
+    // a shift by 64 in two steps, for the case of no shift
+    let a2 = (w0 << bit) | ((w1 >> 1) >> (63 - bit))
+    let a1 = (w1 << bit) | ((w2 >> 1) >> (63 - bit))
+    let a0 = (w2 << bit) | ((w3 >> 1) >> (63 - bit))
+    let r0 = m * a0
+    let c0 = std.u64.mul_hi(m, a0)
+    let l1 = m * a1
+    let r1 = l1 + c0
+    let r2 = m * a2 + std.u64.mul_hi(m, a1) + (if r1 < l1 { 1 } else { 0 })
+    // two bits of whole quarter turns, and what is left, between -1/2 and 1/2
+    let h = (r2 << 2) | (r1 >> 62)
+    let k = (r1 << 2) | (r0 >> 62)
+    let l = r0 << 2
+    let n = (r2 >> 62).to_i32()
+    let minus = (h >> 63) != 0
+    if minus {
+        n += 1
+        h = ~h
+        k = ~k
+        l = 0 - l
+        if l == 0 { k += 1; if k == 0 { h += 1 } }
     }
-    let e = q0
-    if z == 0.0 { jz -= 1; e -= 24; while iq[jz] == 0 { jz -= 1; e -= 24 } } else {
-        z = times2(z, 0 - e)
-        if z >= 16777216.0 { let w = (5.9604644775390625e-08 * z).to_i32().to_f64(); iq[jz] = (z - 16777216.0 * w).to_i32(); jz += 1; e += 24; iq[jz] = w.to_i32() } else { iq[jz] = z.to_i32() }
-    }
-    let w = times2(1.0, e)
-    let i = jz + 1
-    while i > 0 { i -= 1; q[i] = w * iq[i].to_f64(); w = w * 5.9604644775390625e-08 }
-    let parts = Raw.m_pi_parts()
-    i = jz + 1
-    while i > 0 { i -= 1; let s: f64 = 0.0; let k: u64 = 0; while k <= jk && k <= jz - i { s = s + row(parts, k) * q[i + k]; k += 1 }; fq[jz - i] = s }
-    let sum: f64 = 0.0
-    i = jz + 1
-    while i > 0 { i -= 1; sum = sum + fq[i] }
-    let y0 = if ih == 0 { sum } else { 0.0 - sum }
-    let rest = fq[0] - sum
-    for k in 1..=jz { rest = rest + fq[k] }
-    let y1 = if ih == 0 { rest } else { 0.0 - rest }
-    n = n & 7
-    if (bits(x) >> 63) != 0 { (0 - n, 0.0 - y0, 0.0 - y1) } else { (n, y0, y1) }
+    // the first bit to the top, then times pi/2
+    let z = std.u64.leading_zeros(h) & 63
+    h = (h << z) | ((k >> 1) >> (63 - z))
+    k = (k << z) | ((l >> 1) >> (63 - z))
+    let low = h * 0xc90fdaa22168c234
+    let u = std.u64.mul_hi(h, 0xc4c6628b80dc1cd1)
+    let v = std.u64.mul_hi(k, 0xc90fdaa22168c234)
+    let top = std.u64.mul_hi(h, 0xc90fdaa22168c234)
+    low += u
+    if low < u { top += 1 }
+    low += v
+    if low < v { top += 1 }
+    let scale = real((960 - z) << 52)
+    // 53 bits and the rest, both exact, and then so that the first is the nearest to the sum
+    let a = (top >> 11).to_i64().to_f64() * 2048.0
+    let b = (top & 0x7ff).to_i64().to_f64() + (low >> 11).to_i64().to_f64() * 1.1102230246251565e-16
+    let y0 = a + b
+    let y1 = b - (y0 - a)
+    let sign = if minus { 0.0 - scale } else { scale }
+    if (bits(x) >> 63) != 0 { (0 - n, 0.0 - y0 * sign, 0.0 - y1 * sign) } else { (n, y0 * sign, y1 * sign) }
 }
 @overflow(wrap) fn turn_of(x: f64, quarter: i32) -> f64 needs { Raw } {
     let ix = (bits(x) >> 32).to_u32() & 0x7fffffff
