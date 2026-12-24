@@ -14,6 +14,8 @@ pub const F_BUF_END: u64 = 64
 pub const F_PREV: u64 = 96
 pub const F_CHAIN: u64 = 104
 pub const F_FD: u64 = 112
+pub const F_HELD: u64 = 136        // the next of the streams that the library holds for the same thread
+pub const F_INNER: u64 = 144       // u32: how often it does. F_DEPTH also counts the program's own `flockfile`
 pub const F_WIDE: u64 = 192        // u32: 1 wide characters, -1 bytes, 0 not yet known
 pub const F_LOCK: u64 = 216        // u32, then the owner's thread block and how often it holds it
 pub const F_DEPTH: u64 = 220
@@ -34,6 +36,8 @@ pub const FM_WRITING: u32 = 256
 pub const FM_MEM: u32 = 512
 pub const FM_COOKIE: u32 = 1024
 pub const FM_APPEND: u32 = 2048
+pub const FM_QUIET: u32 = 4096     // opened with "c": no thread is cancelled in here
+pub const FM_LENT: u32 = 8192      // the buffer is somebody's stack, for one message
 priv const BUF: u64 = 16384
 
 /// The three standard streams exist from the first use of any of them.
@@ -60,8 +64,75 @@ priv const BUF: u64 = 16384
 @inline(always) @overflow(wrap) fn mode_set(f: u64, on: u32, off: u32) needs { Raw } { Raw.st32(f + F_MODE, (mode_of(f) & (off ^ 0xffffffff)) | on) }
 @inline(always) @overflow(wrap) fn flag(f: u64, bit: u32) needs { Raw } { Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) | bit) }
 
-@inline(always) pub fn hold(f: u64) needs { Raw } { ready(); if Raw.ld32(Raw.g() + G_THREADED) != 0 { c_flockfile(f) } }
-@inline(always) pub fn release(f: u64) needs { Raw } { if Raw.ld32(Raw.g() + G_THREADED) != 0 { c_funlockfile(f) } }
+// Streams that the library holds are in a list, because a thread can end in the middle: it is cancelled while it waits for a
+// pipe, or a program's own function for a stream calls pthread_exit. What the program holds itself stays its own business
+@inline(always) pub fn hold(f: u64) needs { Raw } { ready(); if Raw.ld32(Raw.g() + G_THREADED) != 0 { hold_inner(f) } }
+@inline(always) pub fn release(f: u64) needs { Raw } { if Raw.ld32(Raw.g() + G_THREADED) != 0 { release_inner(f) } }
+@inline(never) @overflow(wrap) fn hold_inner(f: u64) needs { Raw } {
+    c_flockfile(f)
+    let n = Raw.ld32(f + F_INNER)
+    if n == 0 { let list = Raw.tp() + T_HELD; Raw.st64(f + F_HELD, Raw.ld64(list)); Raw.st64(list, f) }
+    Raw.st32(f + F_INNER, n + 1)
+}
+@inline(never) @overflow(wrap) fn release_inner(f: u64) needs { Raw } {
+    // it may have been taken before there was a second thread
+    if Raw.ald64(f + F_OWNER) != Raw.tp() || Raw.ld32(f + F_INNER) == 0 { return }
+    let n = Raw.ld32(f + F_INNER) - 1
+    Raw.st32(f + F_INNER, n)
+    if n == 0 {
+        let at = Raw.tp() + T_HELD
+        while Raw.ld64(at) != 0 && Raw.ld64(at) != f { at = Raw.ld64(at) + F_HELD }
+        if Raw.ld64(at) == f { Raw.st64(at, Raw.ld64(f + F_HELD)) }
+    }
+    c_funlockfile(f)
+}
+/// Lets go of every stream that the library still holds for a thread that ends, and of the list of them.
+@overflow(wrap) pub fn streams_leave(tp: u64) needs { Raw } {
+    loop {
+        let f = Raw.ld64(tp + T_HELD)
+        if f == 0 { break }
+        Raw.st64(tp + T_HELD, Raw.ld64(f + F_HELD))
+        let d = Raw.ld32(f + F_DEPTH) - Raw.ld32(f + F_INNER)
+        Raw.st32(f + F_INNER, 0)
+        Raw.st32(f + F_DEPTH, d)
+        if (mode_of(f) & FM_LENT) != 0 { lent_back(f) }
+        if d == 0 { Raw.ast64(f + F_OWNER, 0); give_lock(f + F_LOCK) }
+    }
+    if Raw.ld32(tp + T_LIST_HELD) != 0 { Raw.st32(tp + T_LIST_HELD, 0); give_lock(Raw.g() + G_FILES_LOCK) }
+}
+/// The list of streams, for one thread at a time, but for that one as often as it asks: `fflush(0)` calls functions of the program.
+/// Whoever wants the list and a stream takes the list first.
+@overflow(wrap) fn list_hold() needs { Raw } {
+    let g = Raw.g()
+    if Raw.ld32(g + G_THREADED) == 0 { return }
+    let n = Raw.tp() + T_LIST_HELD
+    if Raw.ld32(n) == 0 { take_lock(g + G_FILES_LOCK) }
+    Raw.st32(n, Raw.ld32(n) + 1)
+}
+@overflow(wrap) fn list_release() needs { Raw } {
+    let n = Raw.tp() + T_LIST_HELD
+    if Raw.ld32(n) == 0 { return }
+    Raw.st32(n, Raw.ld32(n) - 1)
+    if Raw.ld32(n) == 0 { give_lock(Raw.g() + G_FILES_LOCK) }
+}
+/// A stream without a buffer borrows one of `n` bytes, so that a message is one write. The stream is held.
+@overflow(wrap) pub fn lend(f: u64, p: u64, n: u64) -> bool needs { Raw } {
+    if (mode_of(f) & (FM_NONE | FM_COOKIE)) != FM_NONE || (mode_of(f) & FM_WRITE) == 0 { return false }
+    let _ = flush(f)
+    mode_set(f, FM_WRITING | FM_LENT, FM_NONE)
+    Raw.st64(f + F_BUF, p)
+    Raw.st64(f + F_BUF_END, p + n)
+    Raw.st64(f + F_WBASE, p)
+    Raw.st64(f + F_WPTR, p)
+    Raw.st64(f + F_WEND, p)
+    true
+}
+@overflow(wrap) fn lent_back(f: u64) needs { Raw } {
+    mode_set(f, FM_NONE, FM_WRITING | FM_LENT)
+    for w in [F_BUF, F_BUF_END, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + w, 0) }
+}
+/// Writes what is in the borrowed buffer, and gives it back.
+pub fn lend_end(f: u64) -> i32 needs { Raw } { let r = flush(f); lent_back(f); r }
 @export("blc_flockfile") @overflow(wrap) pub fn c_flockfile(f: u64) needs { Raw } {
     let me = Raw.tp()
     if Raw.ald64(f + F_OWNER) != me { take_lock(f + F_LOCK); Raw.ast64(f + F_OWNER, me) }
@@ -116,7 +187,12 @@ priv const BUF: u64 = 16384
         let r = Raw.call3(Raw.ld64(t + 16), Raw.ld64(t), p, n).to_i64()
         return if r <= 0 { -1 } else { r }
     }
-    ret(Raw.sys3(1, Raw.ld32(f + F_FD).to_u64(), p, n))
+    ret(stream_call(f, 1, p, n))
+}
+/// Reading and writing are where a thread can be cancelled. Then `streams_leave` lets go of the stream.
+@overflow(wrap) fn stream_call(f: u64, what: i64, p: u64, n: u64) -> i64 needs { Raw } {
+    let fd = Raw.ld32(f + F_FD).to_u64()
+    if (mode_of(f) & FM_QUIET) != 0 { Raw.sys3(what, fd, p, n) } else { cancellable(what, fd, p, n, 0, 0, 0) }
 }
 @overflow(wrap) fn low_read(f: u64, p: u64, n: u64) -> i64 needs { Raw } {
     if (mode_of(f) & FM_COOKIE) != 0 {
@@ -125,7 +201,7 @@ priv const BUF: u64 = 16384
         return Raw.call3(Raw.ld64(t + 8), Raw.ld64(t), p, n).to_i64()
     }
     if (mode_of(f) & FM_MEM) != 0 { return 0 }
-    ret(Raw.sys3(0, Raw.ld32(f + F_FD).to_u64(), p, n))
+    ret(stream_call(f, 0, p, n))
 }
 @overflow(wrap) fn low_seek(f: u64, off: i64, whence: u64) -> i64 needs { Raw } {
     if (mode_of(f) & FM_COOKIE) != 0 {
@@ -227,6 +303,7 @@ priv const BUF: u64 = 16384
 @export("blc_fwrite") @overflow(wrap) pub fn c_fwrite(p: u64, size: u64, count: u64, f: u64) -> u64 needs { Raw } {
     let n = size * count
     if n == 0 { return 0 }
+    if std.u64.mul_hi(size, count) != 0 { flag(f, 0x20); set_errno(EOVERFLOW); return 0 }
     hold(f)
     let r = put(f, p, n)
     release(f)
@@ -323,6 +400,7 @@ priv const BUF: u64 = 16384
 @export("blc_fread") @overflow(wrap) pub fn c_fread(p: u64, size: u64, count: u64, f: u64) -> u64 needs { Raw } {
     let n = size * count
     if n == 0 { return 0 }
+    if std.u64.mul_hi(size, count) != 0 { flag(f, 0x20); set_errno(EOVERFLOW); return 0 }
     hold(f)
     let i: u64 = 0
     while i < n {
@@ -420,6 +498,8 @@ priv const BUF: u64 = 16384
         p += 1
     }
 }
+/// GNU's "c" in the mode: neither opening nor reading and writing ends a cancelled thread. The library opens its own files so.
+@overflow(wrap) fn is_quiet(s: u64) -> bool needs { Raw } { let p = s; loop { let x = Raw.ld8(p); if x == 0 || x == 0x2c { return false }; if x == 0x63 { return true }; p += 1 } }
 @overflow(wrap) fn file_new(fd: i32, flags: i32) -> u64 needs { Raw } {
     ready()
     let f = Raw.pub_calloc(1, 256)
@@ -427,21 +507,23 @@ priv const BUF: u64 = 16384
     let way = flags & 3
     file_init(f, fd.to_u32(), (if way == 0 { FM_READ } else if way == 1 { FM_WRITE } else { FM_READ | FM_WRITE }) | (if (flags & 0x400) != 0 { FM_APPEND } else { 0 }))
     let g = Raw.g()
-    lock(g + G_FILES_LOCK)
+    list_hold()
     let first = Raw.ld64(g + G_FILES)
     Raw.st64(f + F_CHAIN, first)
     if first != 0 { Raw.st64(first + F_PREV, f) }
     Raw.st64(g + G_FILES, f)
-    unlock(g + G_FILES_LOCK)
+    list_release()
     f
 }
 @export("blc_fopen") @overflow(wrap) pub fn c_fopen(path: u64, how: u64) -> u64 needs { Raw } {
     let flags = open_flags(how)
     if flags == -1 { return 0 }
-    let fd = c_open3(path, flags.to_i64().to_u64(), 438)
+    let quiet = is_quiet(how)
+    let fd = if quiet { ret32(Raw.sys4(257, 0xffffffffffffff9c, path, flags.to_i64().to_u64(), 438)) } else { c_open3(path, flags.to_i64().to_u64(), 438) }
     if fd < 0 { return 0 }
     let f = file_new(fd, flags)
-    if f == 0 { let _ = c_close(fd.to_u64()); return 0 }
+    if f == 0 { let _ = Raw.sys1(3, fd.to_u64()); return 0 }
+    if quiet { mode_set(f, FM_QUIET, 0) }
     // `ftell` on a stream that only appends starts at the end
     if (flags & 0x403) == 0x401 { let _ = Raw.sys3(8, fd.to_u64(), 0, 2) }
     f
@@ -478,13 +560,17 @@ priv const BUF: u64 = 16384
 }
 @export("blc_fclose") @overflow(wrap) pub fn c_fclose(f: u64) -> i32 needs { Raw } {
     let g = Raw.g()
-    hold(f)
-    lock(g + G_FILES_LOCK)
+    // first out of the list, then the stream itself: `flush_every` holds the list while it waits for a stream
+    ready()
+    list_hold()
     let next = Raw.ld64(f + F_CHAIN)
     let prev = Raw.ld64(f + F_PREV)
     if next != 0 { Raw.st64(next + F_PREV, prev) }
     if prev != 0 { Raw.st64(prev + F_CHAIN, next) } else if Raw.ld64(g + G_FILES) == f { Raw.st64(g + G_FILES, next) }
-    unlock(g + G_FILES_LOCK)
+    Raw.st64(f + F_CHAIN, 0)
+    Raw.st64(f + F_PREV, 0)
+    list_release()
+    hold(f)
     let r = file_end(f)
     let fixed = (mode_of(f) & FM_STATIC) != 0
     if fixed { Raw.st32(f + F_MODE, FM_STATIC); Raw.st32(f + F_FD, 0xffffffff); Raw.st64(f + F_RPTR, 0); Raw.st64(f + F_REND, 0); Raw.st64(f + F_WPTR, 0); Raw.st64(f + F_WEND, 0); Raw.st64(f + F_BUF, 0) }
@@ -531,13 +617,13 @@ priv const BUF: u64 = 16384
     let g = Raw.g()
     if Raw.ld32(g + G_STDIO_READY) == 0 { return 0 }
     let r: i32 = 0
-    lock(g + G_FILES_LOCK)
+    list_hold()
     let f = Raw.ld64(g + G_FILES)
     while f != 0 {
         if (mode_of(f) & FM_WRITING) != 0 { hold(f); if flush(f) < 0 { r = -1 }; release(f) }
         f = Raw.ld64(f + F_CHAIN)
     }
-    unlock(g + G_FILES_LOCK)
+    list_release()
     r
 }
 /// Moves to another place in a stream that writes to memory; a gap is filled with zeros.
@@ -547,6 +633,7 @@ priv const BUF: u64 = 16384
     let b = Raw.ld64(f + F_BUF)
     let to = (if whence == 0 { 0 } else if whence == 1 { (Raw.ld64(f + F_WPTR) - b).to_i64() } else { len.to_i64() }) + off
     if to < 0 { set_errno(EINVAL); return -1 }
+    if to > 0x3fffffffffffffff { set_errno(ENOMEM); return -1 }
     let p = to.to_u64()
     if b + p > Raw.ld64(f + F_BUF_END) && !mem_grow(f, p) { return -1 }
     b = Raw.ld64(f + F_BUF)
@@ -557,6 +644,8 @@ priv const BUF: u64 = 16384
 /// At exit: what waits is written, and input that was read ahead is given back.
 @overflow(wrap) pub fn flush_all() needs { Raw } {
     if Raw.ld32(Raw.g() + G_STDIO_READY) == 0 { return }
+    // the process ends, and not only this thread, whatever another one asks
+    Raw.st32(Raw.tp() + T_CANCEL_OFF, 1)
     let _ = flush_every()
     let i = Raw.g_stdin()
     let ahead = Raw.ld64(i + F_REND) - Raw.ld64(i + F_RPTR)
@@ -618,7 +707,10 @@ priv const BUF: u64 = 16384
 }
 @export("blc_setbuf") pub fn c_setbuf(f: u64, buf: u64) needs { Raw } { let _ = c_setvbuf(f, buf, if buf == 0 { 2 } else { 0 }, 8192) }
 @export("blc_setlinebuf") pub fn c_setlinebuf(f: u64) needs { Raw } { let _ = c_setvbuf(f, 0, 1, 0) }
-@export("blc_fopencookie") @overflow(wrap) pub fn c_fopencookie(cookie: u64, how: u64, r: u64, w: u64, s: u64, c: u64) -> u64 needs { Raw } {
+/// C hands over the four functions as a structure, by value. The psABI puts one of 32 bytes on the stack, where a seventh argument would
+/// be. The four before it stand for the registers that such a call leaves empty.
+@export("blc_fopencookie") pub fn c_fopencookie_by_value(cookie: u64, how: u64, a: u64, b: u64, d: u64, e: u64, r: u64, w: u64, s: u64, c: u64) -> u64 needs { Raw } { c_fopencookie(cookie, how, r, w, s, c) }
+@overflow(wrap) fn c_fopencookie(cookie: u64, how: u64, r: u64, w: u64, s: u64, c: u64) -> u64 needs { Raw } {
     let flags = open_flags(how)
     if flags == -1 { return 0 }
     let t = Raw.pub_malloc(40)
@@ -666,6 +758,7 @@ priv const BUF: u64 = 16384
 @overflow(wrap) fn mem_grow(f: u64, n: u64) -> bool needs { Raw } {
     let b = Raw.ld64(f + F_BUF)
     let used = Raw.ld64(f + F_WPTR) - b
+    if n > 0x3fffffffffffffff || used > 0x3fffffffffffffff - n - 64 { set_errno(ENOMEM); flag(f, 0x20); return false }
     let cap = (used + n) * 2 + 128
     let p = Raw.pub_realloc(b, cap)
     if p == 0 { flag(f, 0x20); return false }

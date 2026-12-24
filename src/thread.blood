@@ -4,6 +4,9 @@
 /// `pthread_t` is the block's address, which is also what %fs points at.
 namespace libc;
 
+/// Every signal but 33. Whoever waits for G_THREADS_LOCK must answer that one: the thread that has the lock may be in `setuid`, which
+/// waits until every other has changed its user too.
+pub const NOT_IDS: u64 = 0xfffffffeffffffff
 pub const TS_JOINABLE: u32 = 0
 pub const TS_DETACHED: u32 = 1
 pub const TS_ENDED: u32 = 2
@@ -226,6 +229,7 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
 /// Goes on with the chain; when it is empty, the thread is over.
 @overflow(wrap) fn run_cleanup() needs { Raw } {
     let tp = Raw.tp()
+    streams_leave(tp)
     loop {
         let b = Raw.ld64(tp + T_CLEANUP)
         if b == 0 { break }
@@ -279,8 +283,8 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     run_key_dtors()
     // the last one to leave ends the process, as if `main` had returned 0
     if Raw.ld32(g + G_THREADED) == 0 { c_exit(0) }
-    let all: [u8; 8] = [255u8; 8]
-    let _ = Raw.sys4(14, 0, Raw.addr(mut all), 0, 8)
+    let all: [u64; 1] = [NOT_IDS]
+    let _ = Raw.sys4(14, 0, Raw.at_u64(mut all), 0, 8)
     take_lock(g + G_THREADS_LOCK)
     if Raw.ld32(g + G_THREAD_COUNT) == 1 {
         give_lock(g + G_THREADS_LOCK)
@@ -395,6 +399,8 @@ priv const STACK_MIN: u64 = 16384
     let guard = if attr != 0 { (Raw.ld64(attr + A_GUARD) + 4095) & 0xfffffffffffff000 } else { 4096 }
     let given = if attr != 0 { Raw.ld64(attr + A_STACK) } else { 0 }
     if size < STACK_MIN { return EINVAL }
+    // nobody has as much, and the sums below must not wrap
+    if size > 0x800000000000 || guard > 0x800000000000 || (attr != 0 && Raw.ld64(attr + A_GUARD) > 0x800000000000) { return EAGAIN }
     // the thread's block has room of its own: above our stack, or beside one the program gave
     let room = tls_room()
     let whole = ((room + 4095) & 0xfffffffffffff000) + (if given == 0 { ((size + 4095) & 0xfffffffffffff000) + ((guard + 4095) & 0xfffffffffffff000) } else { 0 })
@@ -427,8 +433,8 @@ priv const STACK_MIN: u64 = 16384
     let strict = attr != 0 && (Raw.ld32(attr + A_EXPLICIT) != 0 || Raw.ld64(attr + A_CPUS) != 0)
     Raw.st32(tp + T_GATE, if strict { 1 } else { 0 })
     // its first steps are not for signals, nor are ours while the ring is open
-    let all: [u8; 8] = [255u8; 8]
-    let _ = Raw.sys4(14, 0, Raw.addr(mut all), tp + T_MASK, 8)
+    let all: [u64; 1] = [NOT_IDS]
+    let _ = Raw.sys4(14, 0, Raw.at_u64(mut all), tp + T_MASK, 8)
     let mask = Raw.ld64(tp + T_MASK)
     take_lock(g + G_THREADS_LOCK)
     // VM FS FILES SIGHAND THREAD SYSVSEM SETTLS PARENT_SETTID CHILD_CLEARTID
@@ -639,8 +645,8 @@ priv const IDS: u64 = 3960         // in the library's block: the call, three ar
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) == 0 { return ret32(Raw.sys3(n, a, b, c)) }
     set_handlers()
-    let m: [u8; 16] = [255u8; 16]
-    let mask = Raw.addr(mut m)
+    let m: [u64; 2] = [NOT_IDS, 0]
+    let mask = Raw.at_u64(mut m)
     let _ = Raw.sys4(14, 0, mask, mask + 8, 8)
     take_lock(g + G_THREADS_LOCK)
     let r = Raw.sys3(n, a, b, c)
@@ -701,6 +707,9 @@ priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of t
         if f != 0 { let _ = Raw.call0(f) }
     }
 }
+pub const POPEN_LOCK: u64 = 5360   // in the library's block, after the loader's words: src/spawn.blood
+priv const LOG_LOCK: u64 = 404      // in Raw.records(): src/misc.blood and src/search.blood
+priv const RANDOM_LOCK: u64 = 712
 /// The child has one thread. Every lock of the library is ours while the process is copied, so that
 /// none is left with a thread that no longer exists.
 @overflow(wrap) pub fn fork_locks(when: u64) needs { Raw } {
@@ -712,11 +721,17 @@ priv const HOOKS: u64 = 3072       // in the library's block: up to 32 sets of t
         let tp = Raw.tp()
         Raw.st32(tp + T_TID, 0)
         Raw.st32(tp + T_ROBUST_ON, 0)
-        for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_JAIL_LOCK, M_LOCK] { Raw.st32(g + l, 0) }
+        Raw.st32(tp + T_LIST_HELD, 0)
+        for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_JAIL_LOCK, M_LOCK, POPEN_LOCK, Q_LOCK] { Raw.st32(g + l, 0) }
+        Raw.st64(g + Q_WORK, 0)
+        if Raw.ld64(g + G_LOADER_OWNER) != tp { Raw.st64(g + G_LOADER_LOCK, 0); Raw.st64(g + G_LOADER_OWNER, 0) }
+        // held by a thread that isn't here: what they guard is whole at every moment, or is made anew
+        Raw.st32(Raw.records() + LOG_LOCK, 0)
+        Raw.st32(Raw.records() + RANDOM_LOCK, 0)
         if many {
             let f = Raw.ld64(g + G_FILES)
             while f != 0 {
-                if Raw.ld64(f + F_OWNER) != tp { Raw.st32(f + F_LOCK, 0); Raw.st32(f + F_DEPTH, 0); Raw.st64(f + F_OWNER, 0) }
+                if Raw.ld64(f + F_OWNER) != tp { if (Raw.ld32(f + F_MODE) & FM_LENT) != 0 { lent_back(f) }; Raw.st32(f + F_LOCK, 0); Raw.st32(f + F_DEPTH, 0); Raw.st32(f + F_INNER, 0); Raw.st64(f + F_OWNER, 0) }
                 f = Raw.ld64(f + F_CHAIN)
             }
         }

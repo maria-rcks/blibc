@@ -134,7 +134,7 @@ namespace libc;
     let _ = Raw.sys2(11, m.to_u64(), size)
     if r < 0 { return (0 - r).to_i32() }
     let e = Raw.ld64(w + 56)
-    if e != 0 { let _ = Raw.sys4(61, r.to_u64(), 0, 0, 0); return e.to_i32() }
+    if e != 0 { while Raw.sys4(61, r.to_u64(), 0, 0, 0) == -4 {}; return e.to_i32() }
     if pid != 0 { Raw.st32(pid, r.to_u32()) }
     0
 }
@@ -182,6 +182,15 @@ namespace libc;
     let _ = Raw.sys4(14, 2, mask + 8, 0, 8)
     status
 }
+/// Closes in the child what earlier calls of popen left open here. POSIX asks for it.
+@overflow(wrap) fn close_others(acts: u64) -> i32 needs { Raw } {
+    let e: i32 = 0
+    list_hold()
+    let f = Raw.ld64(Raw.g() + G_FILES)
+    while f != 0 && e == 0 { if Raw.ld32(f + F_PID) != 0 { e = c_actions_addclose(acts, Raw.ld32(f + F_FD)) }; f = Raw.ld64(f + F_CHAIN) }
+    list_release()
+    e
+}
 @export("blc_popen") @overflow(wrap) pub fn c_popen(cmd: u64, how: u64) -> u64 needs { Raw } {
     let reads = Raw.ld8(how) == 0x72
     if !reads && Raw.ld8(how) != 0x77 { set_errno(EINVAL); return 0 }
@@ -191,13 +200,22 @@ namespace libc;
     let mine = Raw.ld32(p + (if reads { 0 } else { 4 }))
     let theirs = Raw.ld32(p + (if reads { 4 } else { 0 }))
     let f = c_fdopen(mine.to_i32(), how)
-    let e: i32 = if f == 0 { ENOMEM } else { c_actions_adddup2(p + 16, theirs, if reads { 1 } else { 0 }) }
+    let e: i32 = if f == 0 { ENOMEM } else { 0 }
+    // the pipes of earlier calls aren't for this child. One at a time, so that no other child starts between the end of a pipe
+    // being open to all and its stream being known as one from here
+    let one = Raw.g() + POPEN_LOCK
+    lock(one)
+    if e == 0 { e = close_others(p + 16) }
+    if e == 0 { e = c_actions_adddup2(p + 16, theirs, if reads { 1 } else { 0 }) }
     if e == 0 { e = shell(cmd, p + 8, p + 16, 0) }
+    if e == 0 {
+        Raw.st32(f + F_PID, Raw.ld32(p + 8))
+        if Raw.ld8(find_or_end(how, 0x65)) == 0 { let _ = Raw.sys3(72, mine.to_u64(), 2, 0) }
+    }
+    unlock(one)
     let _ = c_actions_destroy(p + 16)
     let _ = Raw.sys1(3, theirs.to_u64())
     if e != 0 { if f != 0 { let _ = c_fclose(f) } else { let _ = Raw.sys1(3, mine.to_u64()) }; set_errno(e); return 0 }
-    if Raw.ld8(find_or_end(how, 0x65)) == 0 { let _ = Raw.sys3(72, mine.to_u64(), 2, 0) }
-    Raw.st32(f + F_PID, Raw.ld32(p + 8))
     f
 }
 @export("blc_pclose") @overflow(wrap) pub fn c_pclose(f: u64) -> i32 needs { Raw } {

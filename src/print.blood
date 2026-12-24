@@ -551,22 +551,12 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
 @export("blc_vfprintf") @overflow(wrap) pub fn c_vfprintf(f: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
     hold(f)
     let r: i32 = 0
-    if (Raw.ld32(f + F_MODE) & (FM_NONE | FM_COOKIE)) == FM_NONE && (Raw.ld32(f + F_MODE) & FM_WRITE) != 0 {
-        // a stream without a buffer borrows one, so that a message is one write
+    if (Raw.ld32(f + F_MODE) & FM_NONE) != 0 {
         let b: [u8; 1024] = [0u8; 1024]
-        let p = Raw.addr(mut b)
-        let _ = flush(f)
-        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_NONE ^ 0xffffffff)) | FM_WRITING)
-        Raw.st64(f + F_BUF, p)
-        Raw.st64(f + F_BUF_END, p + 1024)
-        Raw.st64(f + F_WBASE, p)
-        Raw.st64(f + F_WPTR, p)
-        Raw.st64(f + F_WEND, p)
+        let lent = lend(f, Raw.addr(mut b), 1024)
         let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
         r = format(mut o, fmt, va)
-        if flush(f) < 0 { r = -1 }
-        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_WRITING ^ 0xffffffff)) | FM_NONE)
-        for w in [F_BUF, F_BUF_END, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + w, 0) }
+        if lent && lend_end(f) < 0 { r = -1 }
     } else {
         let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
         r = format(mut o, fmt, va)
@@ -622,11 +612,14 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
 
 @export("blc_perror") @overflow(wrap) pub fn c_perror(s: u64) needs { Raw } {
     let t = c_strerror(errno())
+    let f = Raw.ld64(Raw.v_stderr())
     let b: [u8; 512] = [0u8; 512]
-    let p = Raw.addr(mut b)
-    let o = Out { f: 0, p: p, end: p + 511, total: 0, bad: false }
+    hold(f)
+    let lent = lend(f, Raw.addr(mut b), 512)
+    let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
     if s != 0 && Raw.ld8(s) != 0 { say(mut o, s, length(s)); pad(mut o, 0x3a, 1); pad(mut o, 0x20, 1) }
     say(mut o, t, length(t))
     pad(mut o, 10, 1)
-    let _ = c_fwrite(p, 1, o.p - p, Raw.ld64(Raw.v_stderr()))
+    if lent { let _ = lend_end(f) }
+    release(f)
 }

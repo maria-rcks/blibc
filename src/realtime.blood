@@ -27,8 +27,8 @@ namespace libc;
     let _ = c_attr_init(p)
     if attr != 0 { let _ = copy(p, attr, 56) }
     let _ = c_attr_setdetachstate(p, 1)
-    let m: [u8; 16] = [255u8; 16]
-    let mp = Raw.addr(mut m)
+    let m: [u64; 2] = [NOT_IDS, 0]
+    let mp = Raw.at_u64(mut m)
     let _ = Raw.sys4(14, 2, mp, mp + 8, 8)
     let r = c_pthread_create(0, p, f, arg)
     let _ = Raw.sys4(14, 2, mp + 8, 0, 8)
@@ -139,9 +139,9 @@ priv const BLOCK: u64 = 0x8000000000000000
 //
 // One worker for each descriptor that has something to do takes its requests in order.
 
-priv const Q_LOCK: u64 = 5120 - 64     // in the library's block: the lock, a count of finished requests, workers
+pub const Q_LOCK: u64 = 5120 - 64     // in the library's block: the lock, a count of finished requests, workers
 priv const Q_DONE: u64 = 5120 - 60
-priv const Q_WORK: u64 = 5120 - 56
+pub const Q_WORK: u64 = 5120 - 56
 // a worker's block: next worker, descriptor, first request, last request
 @overflow(wrap) fn aio_finish(c: u64, r: i64) needs { Raw } {
     let g = Raw.g()
