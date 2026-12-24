@@ -262,19 +262,31 @@ pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = clas
 @export("blc_wmemchr") @overflow(wrap) pub fn c_wmemchr(s: u64, c: u32, n: u64) -> u64 needs { Raw } { for i in 0..n { if Raw.ld32(s + i * 4) == c { return s + i * 4 } }; 0 }
 @export("blc_wmemcmp") @overflow(wrap) pub fn c_wmemcmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } { for i in 0..n { let x = Raw.ld32(a + i * 4).to_i32(); let y = Raw.ld32(b + i * 4).to_i32(); if x != y { return if x < y { -1 } else { 1 } } }; 0 }
 
-/// The start of a wide number as plain text: what isn't ASCII ends it.
-@overflow(wrap) fn narrow(s: u64, b: u64, room: u64) needs { Raw } {
-    let i: u64 = 0
-    while i + 1 < room { let c = Raw.ld32(s + i * 4); if c == 0 || c > 127 { break }; Raw.st8(b + i, c.to_u8()); i += 1 }
-    Raw.st8(b + i, 0)
+/// How many characters at `s` can belong to a number: blanks, then letters, digits and + - . ( ) _
+@overflow(wrap) fn number_length(s: u64) -> u64 needs { Raw } {
+    let n: u64 = 0
+    while Raw.ld32(s + n * 4) < 128 && is_space(Raw.ld32(s + n * 4).to_u8()) { n += 1 }
+    loop {
+        let c = Raw.ld32(s + n * 4)
+        if c > 127 { return n }
+        let d = c.to_u8()
+        if !(is_digit(d) || (d | 32).wrapping_sub(0x61) < 26 || d == 0x2b || d == 0x2d || d == 0x2e || d == 0x28 || d == 0x29 || d == 0x5f) { return n }
+        n += 1
+    }
 }
+/// Reads a wide number by way of its plain text, which may be as long as it likes.
 @overflow(wrap) fn wide_number(s: u64, end: u64, base: i32, kind: i32) -> u64 needs { Raw } {
-    let t: [u8; 1032] = [0u8; 1032]
-    let b = Raw.addr(mut t)
-    narrow(s, b, 1024)
-    let e = b + 1024
+    let t: [u8; 512] = [0u8; 512]
+    let n = number_length(s)
+    let b = if n < 512 { Raw.addr(mut t) } else { c_malloc(n + 1) }
+    if b == 0 { if end != 0 { Raw.st64(end, s) }; return 0 }
+    for i in 0..n { Raw.st8(b + i, Raw.ld32(s + i * 4).to_u8()) }
+    Raw.st8(b + n, 0)
+    let stop: [u64; 1] = [0]
+    let e = Raw.at_u64(mut stop)
     let v: u64 = if kind == 0 { to_signed(b, e, base, false).to_u64() } else if kind == 1 { to_unsigned(b, e, base, false) } else if kind == 2 { c_strtod(b, e).to_bits() } else { c_strtof(b, e).to_bits().to_u64() }
     if end != 0 { Raw.st64(end, s + (Raw.ld64(e) - b) * 4) }
+    if n >= 512 { let why = errno(); c_free(b); set_errno(why) }
     v
 }
 @export("blc_wcstol") pub fn c_wcstol(s: u64, e: u64, b: i32) -> i64 needs { Raw } { wide_number(s, e, b, 0).to_i64() }
@@ -327,9 +339,13 @@ pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = clas
 @export("blc_fgetws") @overflow(wrap) pub fn c_fgetws(p: u64, n: i32, f: u64) -> u64 needs { Raw } {
     if n <= 0 { return 0 }
     hold(f)
+    // only an error of this call counts
+    let before = Raw.ld32(f + F_FLAGS) & 0x20
+    Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) & 0xffffffdf)
     let i: u64 = 0
     while i + 1 < n.to_u64() { let c = get_wide(f); if c == 0xffffffff { break }; Raw.st32(p + i * 4, c); i += 1; if c == 10 { break } }
     let bad = (Raw.ld32(f + F_FLAGS) & 0x20) != 0
+    Raw.st32(f + F_FLAGS, Raw.ld32(f + F_FLAGS) | before)
     release(f)
     if (i == 0 && n > 1) || bad { return 0 }
     Raw.st32(p + i * 4, 0)
