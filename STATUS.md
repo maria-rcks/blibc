@@ -87,6 +87,8 @@ An independent check of c74ce42 found 17 faults, and three more rounds found oth
 ### Known faults
 
 - Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
+- **A Debian whose C library is blibc doesn't boot.** systemd crashes as the first process: it reads entries of its own dynamic section as addresses in memory, which glibc's loader makes them, and blibc's leaves them as they are in the file.
+- **Servers with a list of allowed system calls,** such as Debian's chrony, can be stopped by it. blibc makes some calls in another form than glibc, `open` for `openat` and `fork` for `clone`, and asks for the stack limit after the start.
 - In a program linked at a fixed place (`-no-pie`), `dlsym` and opened libraries see another address for a library function than the program itself, so comparing two pointers to that function fails.
 - `strtod` and its family mostly ignore the rounding mode set with `fesetround`, and `printf` always does.
 - After `setvbuf` with a buffer of the program's own, only the first one or two `ungetc` in a row succeed. glibc takes any number.
