@@ -203,8 +203,8 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
             // how far a program that can move was moved
             if pass == 0 { let b = moved_by(phdr, ph); if b != 0 { bias = b } }
             if pass == 1 && kind == PT_DYNAMIC { table = Raw.ld64(ph + 16) + bias }
-            // an empty one is only the linker's padding
-            if pass == 1 && kind == PT_RELRO && Raw.ld64(ph + 32) != 0 { fixed = Raw.ld64(ph + 16) + bias; fixed_end = fixed + Raw.ld64(ph + 40) }
+            // one without a byte in the file is only the linker's padding, unless there are functions to choose: their table is in it
+            if pass == 1 && kind == PT_RELRO && (Raw.ld64(ph + 32) != 0 || Raw.array(6) < Raw.array(7)) { fixed = Raw.ld64(ph + 16) + bias; fixed_end = fixed + Raw.ld64(ph + 40) }
             if pass == 1 && kind == PT_TLS {
                 Raw.st64(g + G_TLS_IMAGE, Raw.ld64(ph + 16) + bias)
                 Raw.st64(g + G_TLS_FILESZ, Raw.ld64(ph + 32))

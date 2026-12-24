@@ -709,33 +709,7 @@ define i32 @blp_anyz128_v3(i64 %p, i8 %c) #2 {
 
 ; AVX-512, 64 bytes at a time. In machine code because it must stay in registers 16 to 31: only those
 ; need no clearing before code that uses the older ones, and nothing in LLVM's IR can ask for them.
-; Equal to %c; equal to it or zero; different; different or zero in %p. One bit for each byte.
-define i64 @blp_eq64_v4(i64 %p, i32 %c) #0 {
-  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm16; vpcmpeqb ($1), %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i32 %c)
-  ret i64 %r
-}
-define i64 @blp_eqz64_v4(i64 %p, i32 %c) #0 {
-  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm16; vmovdqu64 ($1), %zmm17; vpxorq %zmm17, %zmm16, %zmm16; vpminub %zmm17, %zmm16, %zmm16; vptestnmb %zmm16, %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{k1},~{memory},~{flags}"(i64 %p, i32 %c)
-  ret i64 %r
-}
-define i64 @blp_ne64_v4(i64 %p, i64 %q) #0 {
-  %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vpcmpneqb ($2), %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i64 %q)
-  ret i64 %r
-}
-; up to 64 bytes in one step, without a branch on how many. Bytes outside aren't touched
-define void @blp_setm64_v4(i64 %d, i32 %c, i64 %n) #0 {
-  call void asm sideeffect "vpbroadcastb $1, %zmm16; bzhiq $2, $3, %rax; kmovq %rax, %k1; vmovdqu8 %zmm16, ($0) {%k1}", "r,r,r,r,~{rax},~{xmm16},~{k1},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n, i64 -1)
-  ret void
-}
-define i64 @blp_nem64_v4(i64 %p, i64 %q, i64 %n) #0 {
-  %r = call i64 asm sideeffect "bzhiq $3, $4, $0; kmovq $0, %k1; vmovdqu8 ($1), %zmm16 {%k1} {z}; vpcmpneqb ($2), %zmm16, %k2 {%k1}; kmovq %k2, $0", "=&r,r,r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q, i64 %n, i64 -1)
-  ret i64 %r
-}
-; copies 64 bytes, or up to the first zero, and answers where zeros are
-define i64 @blp_cpz64_v4(i64 %d, i64 %s) #0 {
-  %r = call i64 asm sideeffect "vmovdqu64 ($2), %zmm16; vptestnmb %zmm16, %zmm16, %k1; kmovq %k1, $0; blsmskq $0, %rax; kmovq %rax, %k2; vmovdqu8 %zmm16, ($1) {%k2}", "=&r,r,r,~{rax},~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %d, i64 %s)
-  ret i64 %r
-}
+; Different or zero in %p, one bit for each byte.
 ; the first look of a comparison takes 32 bytes: with 64, one of the two would nearly always be across two cache lines
 define i64 @blp_nez32_v4(i64 %p, i64 %q) #0 {
   %r = call i64 asm sideeffect "vmovdqu64 ($1), %ymm16; vptestmb %ymm16, %ymm16, %k1; vpcmpeqb ($2), %ymm16, %k2 {%k1}; kmovd %k2, ${0:k}; incl ${0:k}", "=r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
@@ -765,52 +739,14 @@ define i32 @blp_nez32_if_v3(i64 %p, i64 %q) #0 {
   %r = call i32 asm sideeffect "vmovdqu ($1), %ymm0; vpcmpeqb ($2), %ymm0, %ymm1; vpminub %ymm1, %ymm0, %ymm0; vpxor %xmm1, %xmm1, %xmm1; vpcmpeqb %ymm1, %ymm0, %ymm0; vpmovmskb %ymm0, $0; vzeroupper", "=r,r,r,~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{flags}"(i64 %p, i64 %q)
   ret i32 %r
 }
-define i64 @blp_nem32_v4(i64 %p, i64 %q, i64 %n) #0 {
-  %r = call i64 asm sideeffect "bzhil ${3:k}, $4, ${0:k}; kmovd ${0:k}, %k1; vmovdqu8 ($1), %ymm16 {%k1} {z}; vpcmpneqb ($2), %ymm16, %k2 {%k1}; kmovd %k2, ${0:k}", "=&r,r,r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q, i64 %n, i32 -1)
-  ret i64 %r
-}
-define i64 @blp_ne32_v4(i64 %p, i64 %q) #0 {
-  %r = call i64 asm sideeffect "vmovdqu64 ($1), %ymm16; vpcmpneqb ($2), %ymm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i64 %q)
-  ret i64 %r
-}
 define i64 @blp_nez64_v4(i64 %p, i64 %q) #0 {
   %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vpxorq ($2), %zmm16, %zmm17; vptestmb %zmm16, %zmm16, %k1; vptestnmb %zmm17, %zmm17, %k2 {%k1}; knotq %k2, %k2; kmovq %k2, $0", "=r,r,r,~{xmm16},~{xmm17},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
   ret i64 %r
 }
-; the first %n bytes only, up to 64: nothing past them is read
-; 256 bytes at once: whether there is any
-define i64 @blp_any256_v4(i64 %p, i32 %c) #0 {
-  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm20; vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq %zmm20, %zmm16, %zmm21; vpxorq %zmm20, %zmm17, %zmm22; vpxorq %zmm20, %zmm18, %zmm23; vpxorq %zmm20, %zmm19, %zmm24; vpminub %zmm22, %zmm21, %zmm21; vpminub %zmm23, %zmm21, %zmm21; vpminub %zmm24, %zmm21, %zmm21; vptestnmb %zmm21, %zmm21, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i32 %c)
-  ret i64 %r
-}
-define i64 @blp_anyz256_v4(i64 %p, i32 %c) #0 {
-  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm20; vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq %zmm20, %zmm16, %zmm21; vpxorq %zmm20, %zmm17, %zmm22; vpxorq %zmm20, %zmm18, %zmm23; vpxorq %zmm20, %zmm19, %zmm24; vpminub %zmm22, %zmm21, %zmm21; vpminub %zmm23, %zmm21, %zmm21; vpminub %zmm24, %zmm21, %zmm21; vpminub %zmm16, %zmm21, %zmm21; vpminub %zmm17, %zmm21, %zmm21; vpminub %zmm18, %zmm21, %zmm21; vpminub %zmm19, %zmm21, %zmm21; vptestnmb %zmm21, %zmm21, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i32 %c)
-  ret i64 %r
-}
-define i64 @blp_diff256_v4(i64 %p, i64 %q) #0 {
-  %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq ($2), %zmm16, %zmm21; vpxorq 64($2), %zmm17, %zmm22; vpxorq 128($2), %zmm18, %zmm23; vpxorq 192($2), %zmm19, %zmm24; vporq %zmm22, %zmm21, %zmm21; vporq %zmm23, %zmm21, %zmm21; vporq %zmm24, %zmm21, %zmm21; vptestmb %zmm21, %zmm21, %k2; kmovq %k2, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
-  ret i64 %r
-}
+; 256 bytes at once: whether any differ or are zero in %p
 define i64 @blp_diffz256_v4(i64 %p, i64 %q) #0 {
   %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq ($2), %zmm16, %zmm21; vpxorq 64($2), %zmm17, %zmm22; vpxorq 128($2), %zmm18, %zmm23; vpxorq 192($2), %zmm19, %zmm24; vpminub %zmm17, %zmm16, %zmm16; vpminub %zmm18, %zmm16, %zmm16; vpminub %zmm19, %zmm16, %zmm16; vptestnmb %zmm16, %zmm16, %k1; vporq %zmm22, %zmm21, %zmm21; vporq %zmm23, %zmm21, %zmm21; vporq %zmm24, %zmm21, %zmm21; vptestmb %zmm21, %zmm21, %k2; korq %k1, %k2, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
   ret i64 %r
-}
-; copies: 64 to 128 bytes, then 128 to 256; all is read before anything is written. Fills of the same sizes
-define void @blp_cpe64_v4(i64 %d, i64 %s, i64 %n) #0 {
-  call void asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 -64($1,$2), %zmm17; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm17, -64($0,$2)", "r,r,r,~{xmm16},~{xmm17},~{memory},~{flags}"(i64 %d, i64 %s, i64 %n)
-  ret void
-}
-define void @blp_cpe128_v4(i64 %d, i64 %s, i64 %n) #0 {
-  call void asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 -128($1,$2), %zmm18; vmovdqu64 -64($1,$2), %zmm19; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm17, 64($0); vmovdqu64 %zmm18, -128($0,$2); vmovdqu64 %zmm19, -64($0,$2)", "r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{memory},~{flags}"(i64 %d, i64 %s, i64 %n)
-  ret void
-}
-define void @blp_sete64_v4(i64 %d, i32 %c, i64 %n) #0 {
-  call void asm sideeffect "vpbroadcastb $1, %zmm16; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm16, -64($0,$2)", "r,r,r,~{xmm16},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n)
-  ret void
-}
-define void @blp_sete128_v4(i64 %d, i32 %c, i64 %n) #0 {
-  call void asm sideeffect "vpbroadcastb $1, %zmm16; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm16, 64($0); vmovdqu64 %zmm16, -128($0,$2); vmovdqu64 %zmm16, -64($0,$2)", "r,r,r,~{xmm16},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n)
-  ret void
 }
 
 attributes #0 = { alwaysinline nounwind }

@@ -8,7 +8,7 @@ set -euo pipefail; cd "$(dirname "$0")/.."
 n=$1 r=$2 k=${3:-$(($(nproc) > 16 ? $(nproc) : 16))} b=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1) t=out/check/$1; rm -rf "$t"; mkdir -p "$t"/{a,b}
 "$b/clang" -O1 -w -fno-builtin -c "check/$n.c" -o "$t/$n.o"
 "$b/clang" "$t/$n.o" -lm -lresolv -o "$t/glibc"
-extra=(); [ -n "${PLAIN:-}" ] && { "$b/clang" -O1 -w -c check/plain.c -o "$t/plain.o"; extra=("$t/plain.o"); }
+extra=(); [ -n "${PLAIN:-}" ] && { "$b/clang" -O1 -w -c check/plain.c -o "$t/plain.o"; extra=("$t/plain.o"); while read -r x; do extra+=("-Wl,--defsym=$x=blc_$(case $x in memmove) echo memcpy;; bcmp) echo memcmp;; index) echo strchr;; __stpcpy) echo stpcpy;; __strchrnul) echo strchrnul;; *) echo "$x";; esac)_v1"); done <out/w/bare/chosen; }
 "$b/clang" -static -nostdlib -fuse-ld=lld out/lib/crt1.o "$t/$n.o" ${extra[@]+"${extra[@]}"} out/lib/libc.a -o "$t/blibc"
 known=$PWD/check/known/$n; [ -f "$known" ] || known=/dev/null
 export t r LIMIT known; seq "$k" | xargs -P"$(nproc)" -I{} sh -c 'mkdir -p $t/a/d{} $t/b/d{}; timeout ${LIMIT:-60} $t/glibc {} $r $t/a/d{} >$t/a/{} 2>$t/a/e{}; echo "exit $?" >>$t/a/{}; timeout ${LIMIT:-60} $t/blibc {} $r $t/b/d{} >$t/b/{} 2>$t/b/e{}; echo "exit $?" >>$t/b/{}; for x in a b; do grep -avE "^timeout: |dumped core|core dumped" $t/$x/e{} >>$t/$x/{}; done

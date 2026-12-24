@@ -30,8 +30,12 @@ static void run(int k) {
   }
 }
 static const char *what[] = {"stack overwritten", "freed twice", "freed in the middle", "freed from the stack", "free list overwritten", "copy too long", "text too long", "big block freed twice", "freed twice, later", "constant overwritten", "a block that nobody has had", "freed in the middle of a big block"};
+/* the table of the functions that the start chose for this processor: nothing may write there any more */
+extern const struct { uintptr_t at, info, from; } __rela_iplt_start[] __attribute__((weak, visibility("hidden"))), __rela_iplt_end[] __attribute__((weak, visibility("hidden")));
+static int chosen_fixed(void) { int n = 0, open_ = 0; for (long i = 0; __rela_iplt_start + i < __rela_iplt_end; i++) { FILE *f = fopen("/proc/self/maps", "r"); char l[600]; unsigned long a, b; char r[8]; n++; while (fgets(l, 600, f)) if (sscanf(l, "%lx-%lx %7s", &a, &b, r) == 3 && __rela_iplt_start[i].at >= a && __rela_iplt_start[i].at < b) open_ += r[1] == 'w'; fclose(f); }
+  if (n) printf("chosen functions: %s\n", open_ ? "CAN BE CHANGED" : "read-only"); return open_ != 0; }
 int main(int c, char **v) {
-  int bad = 0; uintptr_t canary, guard; __asm__("mov %%fs:0x28,%0" : "=r"(canary)); __asm__("mov %%fs:0x30,%0" : "=r"(guard));
+  int bad = c > 1 ? 0 : chosen_fixed(); uintptr_t canary, guard; __asm__("mov %%fs:0x28,%0" : "=r"(canary)); __asm__("mov %%fs:0x30,%0" : "=r"(guard));
   if (c > 1 && !strcmp(v[1], "words")) { printf("%lx %lx\n", canary, guard); return 0; }
   if (c > 2 && !strcmp(v[1], "late")) { /* under BLIBC_CHECK_HEAP=1: a write after free, found when the program ends, or soon after */
     size_t z = atol(v[2]); char *volatile p = malloc(z), *volatile q = malloc(z); memset(p, 1, z); free(p); if (c > 3) p[z / 2] = 7; for (int i = 0; c > 4 && i < 20000; i++) free(malloc(z)); free(q); return 0; }

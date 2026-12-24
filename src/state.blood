@@ -129,12 +129,6 @@ pub const T_HELD: u64 = 0x38f8     // the streams that the library holds for thi
 pub const T_LIST_HELD: u64 = 0x3900 // u32: how often it holds the list of streams
 pub const T_SIZE: u64 = 0x3940
 
-/// Whether the processor is known to have AVX-512 in a form that is fast for bytes.
-@inline(always) pub fn v4() -> bool needs { Raw } {
-    let yes = (Raw.ld64(Raw.g()) & CPU_V4) != 0
-    if !yes { Raw.rarely() }
-    yes
-}
 /// Whether nobody has asked the processor yet, and the answer is that it has AVX2 and its companions.
 @inline(always) pub fn v3_after_all() -> bool needs { Raw } { Raw.ld64(Raw.g()) == 0 && cpu_ask() }
 /// Called by the plain forms of the short functions. Asking the processor costs 5 to 9 µs under a hypervisor, and a plain

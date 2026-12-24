@@ -1,0 +1,31 @@
+/// The functions for texts and memory that programs call by name have three forms: for every processor (_v1), with AVX2 (_v3)
+/// and with AVX-512 (_v4). They are in crt/text.s. The linker or the loader asks `c_level` once and binds the name to one form, as glibc does it
+/// (build/bare.py, `CHOSEN`). So a call begins with the work, and not with a question. The library's own calls go to the
+/// functions of src/string.blood, which ask each time: they run before anything is bound, and in programs too small to ask at all.
+namespace libc;
+
+/// 0, 1 or 2 for the three forms.
+@export("blc_level") pub fn c_level() -> i32 needs { Raw } {
+    if Raw.ld64(Raw.g()) == 0 { let _ = cpu_ask() }
+    if (Raw.ld64(Raw.g()) & CPU_V4) != 0 { 2 } else if v3() { 1 } else { 0 }
+}
+
+/// Long copies and fills, by the processor's string instructions where it has fast ones.
+@export("blc_memcpy_far") pub fn memcpy_far(d: u64, s: u64, n: u64) -> u64 needs { Raw } { if v3() { copy_long_v3(d, s, n) } else { copy_plain(d, s, n) } }
+@export("blc_memset_far") pub fn memset_far(d: u64, v: i32, n: u64) -> u64 needs { Raw } { if v3() { fill_v3(d, v.to_u8(), n) } else { fill_plain(d, v.to_u8(), n) } }
+
+// The others are in crt/text.s.
+@export("blc_strncmp_v1") pub fn strncmp_plain_v1(a: u64, b: u64, n: u64) -> i32 needs { Raw } { text_v1(a, b, n) }
+@export("blc_strncmp_v3") @overflow(wrap) pub fn strncmp_whole_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
+    if n == 0 { return 0 }
+    if ((a | b) & 4095) <= 4032 {
+        let m = Raw.nez32_v3(a, b)
+        if m != 0 { let k = first32(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+        if n <= 32 { return 0 }
+        m = Raw.nez32_v3(a + 32, b + 32)
+        if m != 0 { let k = 32 + first32(m); return if k < n { byte_diff(a + k, b + k) } else { 0 } }
+        if n <= 64 { return 0 }
+    }
+    strncmp_v3(a, b, n)
+}
+@export("blc_strncmp_v4") pub fn strncmp_whole_v4(a: u64, b: u64, n: u64) -> i32 needs { Raw } { if n == 0 { 0 } else { text_v4(a, b, n) } }

@@ -19,7 +19,7 @@ for l in run('-sW').split('\n'):
         s = sections[p[6]]
         if names.count(s) != 1:
             sys.exit(f'older.py: {obj} has more than one section {s}, so {p[7]} has no place')
-        kind = {'FUNC': 'function', 'OBJECT': 'object'}.get(p[3], 'function')
+        kind = {'FUNC': 'function', 'OBJECT': 'object', 'IFUNC': 'indirect-function'}.get(p[3], 'function')
         args += [a for v in older[p[7]] for a in ('--add-symbol', f'{p[7]}@{v}={s}:0x{p[1]},{kind},global')]
 subprocess.run([objcopy, *args, obj, out], check=True)
 print(f'{len(args) // 2} names of {obj.split("/")[-1]} have an older version too', file=sys.stderr)

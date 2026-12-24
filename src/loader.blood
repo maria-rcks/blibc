@@ -196,7 +196,7 @@ priv const D_VERNEEDNUM: u64 = 46
             let kind = info & 0xffffffff
             if kind == 1 || kind == 6 || kind == 7 {
                 let s = sym + (info >> 32) * 24
-                Raw.st64(base + Raw.ld64(r), if Raw.ld16(s + 6) == 0 { 0 } else { base + Raw.ld64(s + 8) + Raw.ld64(r + 16) })
+                Raw.st64(base + Raw.ld64(r), if Raw.ld16(s + 6) == 0 { 0 } else if (Raw.ld8(s + 4) & 15) == 10 { Raw.call0(base + Raw.ld64(s + 8)) } else { base + Raw.ld64(s + 8) + Raw.ld64(r + 16) })
             }
             r += 24
         }

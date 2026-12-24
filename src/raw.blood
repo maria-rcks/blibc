@@ -100,26 +100,10 @@ extern service Raw {
     fn ne32_if_v3(p: u64, q: u64, n: u64) -> u32 = "blp_ne32_if_v3"
     fn nez32_if_v3(p: u64, q: u64) -> u32 = "blp_nez32_if_v3"
     // AVX-512: registers 16 to 31 only
-    fn eq64_v4(p: u64, c: u32) -> u64 = "blp_eq64_v4"
-    fn eqz64_v4(p: u64, c: u32) -> u64 = "blp_eqz64_v4"
-    /// Up to 32 bytes: the mask keeps the processor from the others, even across the end of a page.
-    fn nem32_v4(p: u64, q: u64, n: u64) -> u64 = "blp_nem32_v4"
     /// 0 when all 32 are equal and not zero; the lowest bit set is the first place where they aren't.
     fn nez32_v4(p: u64, q: u64) -> u64 = "blp_nez32_v4"
-    fn ne32_v4(p: u64, q: u64) -> u64 = "blp_ne32_v4"
-    fn ne64_v4(p: u64, q: u64) -> u64 = "blp_ne64_v4"
     fn nez64_v4(p: u64, q: u64) -> u64 = "blp_nez64_v4"
-    fn any256_v4(p: u64, c: u32) -> u64 = "blp_any256_v4"
-    fn anyz256_v4(p: u64, c: u32) -> u64 = "blp_anyz256_v4"
-    fn diff256_v4(p: u64, q: u64) -> u64 = "blp_diff256_v4"
     fn diffz256_v4(p: u64, q: u64) -> u64 = "blp_diffz256_v4"
-    fn setm64_v4(d: u64, c: u32, n: u64) = "blp_setm64_v4"
-    fn nem64_v4(p: u64, q: u64, n: u64) -> u64 = "blp_nem64_v4"
-    fn cpz64_v4(d: u64, s: u64) -> u64 = "blp_cpz64_v4"
-    fn cpe64_v4(d: u64, s: u64, n: u64) = "blp_cpe64_v4"
-    fn cpe128_v4(d: u64, s: u64, n: u64) = "blp_cpe128_v4"
-    fn sete64_v4(d: u64, c: u32, n: u64) = "blp_sete64_v4"
-    fn sete128_v4(d: u64, c: u32, n: u64) = "blp_sete128_v4"
 
     // where the library's own variables are (prim/state.ll)
     fn g() -> u64 = "blp_g"

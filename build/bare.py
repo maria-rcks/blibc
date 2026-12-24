@@ -10,6 +10,9 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
   program's own `x` wins and the library's inside calls still reach ours.
 - Functions named wide_* have long doubles where Blood has a `Wide`, and those named quad_* a _Float128 for a `Quad`.
 - Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
+- The names in CHOSEN lead to one of three forms, which src/levels.blood has: the program's start or its loader asks for the
+  processor once, by a resolver (STT_GNU_IFUNC). In this object they are called chosen_x, and `x` is what the library itself and
+  the code LLVM makes call: build/build.sh gives both their names when nothing refers to them any more.
 - Functions named *_v3 may use AVX2, and *_v4 AVX-512 too. Everything else runs on any x86-64.
 - No function may be turned into a call to the C library, since this is it.
 - Every `blp_` function must have the types Blood calls it with: the linker would not say a word.
@@ -27,7 +30,12 @@ names = {}
 # for build/twice.py and the loader, not for programs
 INSIDE = {'fused_now', 'start_loaded', 'place_images', 'open_job', 'thread_leaves', 'backtrace_step'}
 # called so often that the jump from the C function to Blood's own counts
-HOT = set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr strchrnul strcmp strncmp strcpy stpcpy'.split())
+CHOSEN = 'strlen memchr strchr strchrnul memcpy memset memcmp strcmp strncmp strcpy stpcpy'.split()
+FORMS = {f'{n}_v{k}' for n in CHOSEN for k in (1, 3, 4)}
+# called from crt/text.s, or by it
+MACHINE = FORMS | {'memcpy_far', 'memset_far'}
+INSIDE |= MACHINE | {'level'}
+HOT = FORMS | set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr strchrnul strcmp strncmp strcpy stpcpy'.split())
 
 
 def structs(name, ret, params, call, by_ref, names, file):
@@ -125,7 +133,7 @@ for f in sorted(os.listdir(src)):
         if len(calls) != 1:
             sys.exit(f'bare.py: the wrapper of {name} has a shape this script does not know')
         inner, target, args = calls[0].groups()
-        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {"align 64 " if name in HOT else ""}{{')
+        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {V3 + " " if name.endswith("_v3") else ""}{"align 64 " if name in HOT else ""}{{')
         new.append(f'  %r = call fastcc {inner} @{target}({args})' + (' alwaysinline' if name in HOT else ''))
         new.append('  ret void' if ret == 'void' else f'  ret {ret} %r')
         new.append('}')
@@ -147,6 +155,17 @@ for f in sorted(os.listdir(src)):
         new += ['define weak void @__stack_chk_fail() noreturn {', '  call void @blc___stack_chk_fail()', '  unreachable', '}']
     new += [f'@{n} = weak alias {names[old][0]} ({names[old][1]}), ptr @blc_{old}' for n, old in pairs]
     open(f'{out}/{f}', 'w').write('\n'.join(new) + '\n')
+chosen = ['target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"', 'target triple = "x86_64-unknown-linux-gnu"', 'declare hidden i32 @blc_level()']
+chosen_names = []
+for old in CHOSEN:
+    kind = f'{names[old][0]} ({names[old][1]})'
+    chosen += [f'declare hidden {names[old][0]} @blc_{old}_v{k}({names[old][1]})' for k in (1, 3, 4)]
+    chosen += [f'define internal ptr @blc_pick_{old}() {{', '  %l = call i32 @blc_level()', '  %w = icmp eq i32 %l, 2', '  %m = icmp eq i32 %l, 0', f'  %a = select i1 %m, ptr @blc_{old}_v1, ptr @blc_{old}_v3', f'  %r = select i1 %w, ptr @blc_{old}_v4, ptr %a', '  ret ptr %r', '}']
+    for n in [old] + [a[0] for a in renames if a[1] == old]:
+        chosen_names.append(n)
+        chosen.append(f'@chosen_{n} = weak ifunc {kind}, ptr @blc_pick_{old}')
+open(f'{out}/chosen.ll', 'w').write('\n'.join(chosen) + '\n')
+open(f'{out}/chosen', 'w').write('\n'.join(chosen_names) + '\n')
 missing = [old for _, old in renames if old not in names]
 def plain(sig):
     """`i64 (ptr, i32)`, without names and attributes."""
@@ -168,5 +187,5 @@ for f in sorted(os.listdir(out)):
                     sys.exit(f'bare.py: Blood calls {n} as {plain(l[:l.rindex(")") + 1])}, and it is {have[n]}')
 if missing:
     sys.exit('bare.py: aliases of functions that are not there: ' + ' '.join(missing))
-open(f'{out}/public', 'w').write('\n'.join(sorted({*names, *extra} - INSIDE)) + '\n')
+open(f'{out}/public', 'w').write('\n'.join(sorted({*names, *extra, *(f'chosen_{n}' for n in chosen_names), *(f'blc_{n}' for n in MACHINE if n in names)} - INSIDE)) + '\n')
 print(f'{len(names)} functions, {len({*extra} - {*names})} other names')

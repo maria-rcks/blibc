@@ -31,6 +31,7 @@ What the compiler can't do, and what stands in for it:
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
 | Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py`, `*_v4` AVX-512 |
 | Jumps out of a call, new threads, signal return, the first instructions of a program | `crt/`, 281 lines of assembly |
+| The first instructions of `strlen`, `memcpy` and nine others, which decide what a call costs | `crt/text.s`, three forms of each |
 
 `Vec`, `Map`, a growing `str` and text with `$name` need Blood's heap, so the library doesn't use them. `Option`, tuples, `match` and generics work.
 
@@ -41,7 +42,7 @@ Blood's checks stay on, except where C needs wrapping arithmetic. A failed check
 `_start` calls `__libc_start_main`, as in glibc, so glibc's own `crt1.o` works too. The start does as little as it can:
 
 - the first thread's block is part of the program. The heap isn't: the kernel chooses its place at the first `malloc`;
-- nobody asks the processor what it can do before a few hundred bytes of work or a logarithm repay it, because the question takes microseconds under a hypervisor;
+- a program that calls none of the text functions by name doesn't ask the processor what it can do before a few hundred bytes of work or a logarithm repay it, because the question takes microseconds under a hypervisor;
 - `%fs` is set with one instruction where the kernel allows it, not with a system call;
 - standard streams, time zone and the kernel's clock are looked up at first use.
 
@@ -49,7 +50,11 @@ The small C program of `print` in `bench/build.sh` makes 6 system calls in its l
 
 ## Choosing code by processor
 
-Each hot function has a form for any x86-64 and one for AVX2, and most string functions one for AVX-512. It chooses with one branch on a word that is filled in once. glibc uses IFUNC, where the loader patches a table at each start. A branch the processor predicts costs less than that table, and needs no relocation. Programs that bring IFUNCs of their own are served.
+Each hot function has a form for any x86-64 and one for AVX2, and most string functions one for AVX-512. Mathematics chooses with one branch on a word that is filled in once.
+
+The eleven functions for texts and memory that programs call most have three whole forms, in machine code (`crt/text.s`), and their public names are IFUNCs: the program's start or the loader binds each name to one form, once. The branch this library used before costs one or two of the five to eight cycles that such a call takes. Binding costs a program that uses them a few microseconds at its start, and others nothing. The table is read-only afterwards. The library's own calls go to the forms in `src/string.blood`, which still ask each time: they run before anything is bound, and the smallest programs never ask the processor at all. `check/strings.sh` compares every form with the system's functions.
+
+Programs that bring IFUNCs of their own are served.
 
 ## Memory
 
