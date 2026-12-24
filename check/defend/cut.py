@@ -13,7 +13,7 @@ CUTS = {
         ('preload_list(program, list, length(list), Raw.ld32(Raw.g() + G_SECURE) != 0)', 'preload_list(program, list, length(list), false)'),
         ('(Raw.ld32(Raw.g() + G_SECURE) != 0 && !is_system_folder(t, length(t)))', 'false'),
         ('(p >= low && p <= high && n <= high - p) || segment_holds(m, p, n, 4, 0) }', 'true }'),
-        ('(p >= low && p < high && high - p >= 8) || segment_holds(m, p, 8, 2, M_WRITE) }', 'true }'),
+        ('(p >= low && p < high && high - p >= 8) || (if has(m, MS_OPEN) { segment_holds(m, p, 8, 2, 0) && !hits_table(m, p) } else { segment_holds(m, p, 8, 2, M_WRITE) }) }', 'true }'),
         ('&& ends_within(c, size, key) && ends_within(c, size, value)', ''),
         ('Raw.st64(tp + T_CANARY, Raw.ld64(random) & 0xffffffffffffff00)', 'Raw.st64(tp + T_CANARY, 0x1100)'),
         ('Raw.st64(tp + T_GUARD, Raw.ld64(random + 8))', 'Raw.st64(tp + T_GUARD, 0x1100)'),

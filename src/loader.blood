@@ -51,6 +51,7 @@ priv const MS_PROGRAM: u64 = 4
 priv const MS_SELF: u64 = 8
 priv const MS_GLOBAL: u64 = 16
 priv const MS_LATE: u64 = 32        // brought by dlopen
+priv const MS_OPEN: u64 = 128       // its headers, texts or hashes lie where relocations may write
 
 // places in M_WANT
 priv const D_GOT: u64 = 3
@@ -110,7 +111,15 @@ priv const D_VERNEEDNUM: u64 = 46
     false
 }
 /// Whether the loader may write eight bytes there.
-@inline(always) @overflow(wrap) fn may_write(m: u64, p: u64) -> bool needs { Raw } { let low = Raw.ld64(m + M_WRITE); let high = Raw.ld64(m + M_WRITE_END); (p >= low && p < high && high - p >= 8) || segment_holds(m, p, 8, 2, M_WRITE) }
+@inline(always) @overflow(wrap) fn may_write(m: u64, p: u64) -> bool needs { Raw } { let low = Raw.ld64(m + M_WRITE); let high = Raw.ld64(m + M_WRITE_END); (p >= low && p < high && high - p >= 8) || (if has(m, MS_OPEN) { segment_holds(m, p, 8, 2, 0) && !hits_table(m, p) } else { segment_holds(m, p, 8, 2, M_WRITE) }) }
+/// Whether eight bytes there belong to what was checked once and is trusted from then on: the program headers, the texts, and
+/// the hash table up to its chains. Everything else in the file is checked whenever it is used.
+@inline(never) @overflow(wrap) fn hits_table(m: u64, p: u64) -> bool needs { Raw } {
+    let t = want(m, D_GNU_HASH)
+    let hashes = if t == 0 { 0 } else { 16 + Raw.ld32(t + 8).to_u64() * 8 + Raw.ld32(t).to_u64() * 4 }
+    meets(p, Raw.ld64(m + M_PHDR), Raw.ld64(m + M_PHNUM) * 56) || meets(p, want(m, D_STR), want(m, D_STRSZ)) || meets(p, t, hashes)
+}
+@inline(always) @overflow(wrap) fn meets(p: u64, at: u64, n: u64) -> bool { p < at + n && at < p + 8 }
 /// The number of a symbol's version, with the bit that hides it, or 1 when the table doesn't reach that far.
 @inline(always) @overflow(wrap) fn version_number(m: u64, i: u64) -> u16 needs { Raw } { let t = want(m, D_VERSYM) + i * 2; if inside(m, t, 2) { Raw.ld16(t) } else { 1 } }
 @overflow(wrap) fn same_words(a: u64, b: u64) -> bool needs { Raw } {
@@ -319,7 +328,6 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
 /// The text of each version that the module defines or needs, by number.
 @overflow(wrap) fn read_versions(m: u64) -> u64 needs { Raw } {
     let bad = Raw.at("its table of versions is damaged\0")
-    if want(m, D_VERSYM) == 0 { return 0 }
     let most: u64 = 1
     for pass in 0..2 {
         let names = Raw.ld64(m + M_VERSIONS)
@@ -348,6 +356,8 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             r += Raw.ld32(r + 12).to_u64()
         }
         if pass == 0 {
+            // without a version for each symbol the texts aren't needed, but check_versions still reads both tables
+            if want(m, D_VERSYM) == 0 { return 0 }
             let room = keep_room((most + 1) * 8)
             if room == 0 { return Raw.at("cannot allocate memory\0") }
             Raw.st64(m + M_VERSIONS, room)
@@ -470,13 +480,13 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     if has(m, MS_SELF) || Raw.ld64(m + M_LD) == 0 { return }
     let n: u64 = 0
     let p = Raw.ld64(m + M_LD)
-    while Raw.ld64(p) != 0 { if Raw.ld64(p) == 1 { n += 1 }; p += 16 }
+    while inside(m, p, 16) && Raw.ld64(p) != 0 { if Raw.ld64(p) == 1 { n += 1 }; p += 16 }
     let deps = keep_room((n + 1) * 8)
     if deps == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) }
     Raw.st64(m + M_DEPS, deps)
     p = Raw.ld64(m + M_LD)
     let i: u64 = 0
-    while Raw.ld64(p) != 0 {
+    while i < n {
         if Raw.ld64(p) == 1 {
             let name = text_of(m, Raw.ld64(p + 8))
             let (d, e, why) = load_library(name, m)
@@ -517,6 +527,9 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let wrong = if (Raw.ld32(s + 24) & 0xf000) != 0x8000 { Raw.at("not a file\0") } else { map_library(m, fd.to_u64(), Raw.ld64(s + 48)) }
     let _ = Raw.sys1(3, fd.to_u64())
     if wrong == 0 { wrong = read_dynamic(m) }
+    if wrong == 0 {
+        for at in [Raw.ld64(m + M_PHDR), want(m, D_STR), want(m, D_GNU_HASH)] { if at != 0 && segment_holds(m, at, 1, 2, 0) { set_state(m, MS_OPEN) } }
+    }
     if wrong != 0 {
         if Raw.ld64(m + M_LOW) != 0 { let _ = Raw.sys2(11, Raw.ld64(m + M_LOW), Raw.ld64(m + M_HIGH) - Raw.ld64(m + M_LOW)) }
         return (0, 0, wrong)
@@ -545,6 +558,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     let high: u64 = 0
     let align: u64 = 4096
     let last: u64 = 0
+    let last_moved: u64 = 0
     let first_whole = false
     let first_at: u64 = 0
     let first_rights: u64 = 0
@@ -567,6 +581,9 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             if (Raw.ld32(p + 4) & 3) == 3 { return Raw.at("a segment is writable and executable, which is refused\0") }
             if low == std.u64.MAX { first_whole = file == mem; first_at = Raw.ld64(p + 8) & 0xfffffffffffff000; let f = Raw.ld32(p + 4); first_rights = (((f >> 2) & 1) | (f & 2) | ((f & 1) << 2)).to_u64() }
             else if (v & 0xfffffffffffff000) > ((last + 4095) & 0xfffffffffffff000) { gap = true }
+            // two segments in one page: it can only be the same page of the file
+            else if (v & 0xfffffffffffff000) < ((last + 4095) & 0xfffffffffffff000) && v - Raw.ld64(p + 8) != last_moved { return Raw.at("two segments want the same page\0") }
+            last_moved = v - Raw.ld64(p + 8)
             last = v + mem
             if v < low { low = v }
             if last > high { high = last }
@@ -590,6 +607,8 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     Raw.st64(m + M_ADDR, base)
     Raw.st64(m + M_LOW, at)
     Raw.st64(m + M_HIGH, at + high - low)
+    let before_end: u64 = 0
+    let before_rights: u64 = 0
     for i in 0..n {
         let p = h + ph + i * 56
         let v = Raw.ld64(p + 16)
@@ -601,6 +620,10 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             let rights = (((flags >> 2) & 1) | (flags & 2) | ((flags & 1) << 2)).to_u64()
             let from = v & 0xfffffffffffff000
             let to = (v + file + 4095) & 0xfffffffffffff000
+            // a page shared with the segment before keeps what that one may do with it
+            if from < before_end { rights |= before_rights; if (rights & 6) == 6 { return Raw.at("a segment is writable and executable, which is refused\0") } }
+            before_end = (v + mem + 4095) & 0xfffffffffffff000
+            before_rights = rights
             // a small segment that is written gets its pages at once: nearly all of them are touched, and most twice
             let at_once: u64 = if (rights & 2) != 0 && to - from <= 65536 { 0x8000 } else { 0 }
             if file != 0 && !(whole && v == first_v) && Raw.sys6(9, base + from, to - from, rights, 0x12 | at_once, fd, Raw.ld64(p + 8) - (v - from)) < 0 { return Raw.at("cannot map it\0") }
@@ -618,7 +641,10 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     }
     if Raw.ld64(m + M_PHDR) == 0 { return Raw.at("its program headers are not in memory\0") }
     Raw.st64(m + M_PHNUM, n)
+    // the headers that were checked are those of the file: in memory they must be the same
+    if c_memcmp(Raw.ld64(m + M_PHDR), h + ph, n * 56) != 0 { return Raw.at("its program headers are not in memory\0") }
     read_headers(m)
+    if Raw.ld64(m + M_TLS_FILE) != 0 && !segment_holds(m, Raw.ld64(m + M_TLS_IMAGE), Raw.ld64(m + M_TLS_FILE), 4, 0) { return bad }
     0
 }
 
@@ -1007,6 +1033,8 @@ priv const FOUND_SIZE: u64 = 512
 @overflow(wrap) fn defines_version(m: u64, v: u64, h: u32) -> bool needs { Raw } {
     let d = want(m, D_VERDEF)
     for _ in 0..want(m, D_VERDEFNUM) {
+        // relocations may have changed it since it was read
+        if !inside(m, d, 20) || !inside(m, d + Raw.ld32(d + 12).to_u64(), 4) { return false }
         if Raw.ld32(d + 8) == h && same_words(text_of(m, Raw.ld32(d + Raw.ld32(d + 12).to_u64()).to_u64()), v) { return true }
         if Raw.ld32(d + 16) == 0 { return false }
         d += Raw.ld32(d + 16).to_u64()
@@ -1040,7 +1068,7 @@ priv const FOUND_SIZE: u64 = 512
 @overflow(wrap) fn bind_packed(m: u64, base: u64) needs { Raw } {
     let p = want(m, D_RELR)
     if p == 0 { return }
-    let end = p + want(m, D_RELRSZ)
+    let end = p + want(m, D_RELRSZ) / 8 * 8
     let at: u64 = 0
     while p < end {
         let v = Raw.ld64(p)
@@ -1063,7 +1091,7 @@ priv const FOUND_SIZE: u64 = 512
     let r = table
     let end = table + size / 24 * 24
     // most only add where the file lies, and come first
-    if !own && !late && r < end && Raw.ld64(r + 8) == 8 {
+    if !own && !late && !has(m, MS_OPEN) && r < end && Raw.ld64(r + 8) == 8 {
         if !may_write(m, base + Raw.ld64(r)) { outside(m) }
         let low = Raw.ld64(m + M_WRITE)
         let room = Raw.ld64(m + M_WRITE_END) - low - 8
@@ -1096,7 +1124,7 @@ priv const FOUND_SIZE: u64 = 512
         let wait = kind == 7 && (want(m, D_FLAGS) & 8) == 0 && (want(m, D_FLAGS_1) & 1) == 0 && want(m, D_GOT) != 0 && !own
         if i == 0 { value = 0; where = m; found = 0; last = 0 } else if i != last || kind == 5 {
             let (v, d, s) = answer(m, i, scope, n, kind, wait)
-            if s == 1 { Raw.st64(at, Raw.ld64(at) + base); last = 0; let t = want(m, D_GOT); if inside(m, t, 24) { Raw.st64(t + 8, m); Raw.st64(t + 16, Raw.late()) }; continue }
+            if s == 1 { Raw.st64(at, Raw.ld64(at) + base); last = 0; let t = want(m, D_GOT); if may_write(m, t + 8) && may_write(m, t + 16) { Raw.st64(t + 8, m); Raw.st64(t + 16, Raw.late()) }; continue }
             value = v
             where = d
             found = s
@@ -1111,7 +1139,7 @@ priv const FOUND_SIZE: u64 = 512
             16 => { Raw.st64(at, if where == 0 { 0 } else { Raw.ld64(where + M_TLS_ID) }) }
             17 => { Raw.st64(at, (if found == 0 { 0 } else { Raw.ld64(found + 8) }) + add) }
             18 => { Raw.st64(at, (if found == 0 { 0 } else { Raw.ld64(found + 8) }) + add - fixed_place(m, where)) }
-            36 => { Raw.st64(at, Raw.tls_fixed()); Raw.st64(at + 8, (if found == 0 { 0 } else { Raw.ld64(found + 8) }) + add - fixed_place(m, where)) }
+            36 => { if !may_write(m, at + 8) { outside(m) }; Raw.st64(at, Raw.tls_fixed()); Raw.st64(at + 8, (if found == 0 { 0 } else { Raw.ld64(found + 8) }) + add - fixed_place(m, where)) }
             _ => { cannot_start(Raw.ld64(m + M_NAME), Raw.at(": unexpected reloc type\0"), 0, 0) }
         }
     }
@@ -1166,6 +1194,7 @@ priv const FOUND_SIZE: u64 = 512
     let r = want(m, D_JMPREL) + i * 24
     if !inside(m, r, 24) { c_abort() }
     let s = (Raw.ld64(r + 8) >> 32)
+    if !inside(m, want(m, D_SYM) + s * 24, 24) { c_abort() }
     let t = want(m, D_VERSYM)
     let v = if t == 0 { 0 } else { (version_number(m, s) & 0x7fff).to_u64() }
     cannot_find(m, text_of(m, Raw.ld32(want(m, D_SYM) + s * 24).to_u64()), if v > 1 && v < Raw.ld64(m + M_VERSIONS_N) { Raw.ld64(Raw.ld64(m + M_VERSIONS) + v * 8) } else { 0 })

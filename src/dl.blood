@@ -289,6 +289,8 @@ namespace libc;
     } else { dl_wrong(Raw.at("invalid handle\0"), 0, 0, 0); loader_release(); return 0 }
     // this library has each name once, whatever the version: but the version must be one of glibc's
     if s != 0 && version != 0 && has(m, MS_SELF) && !defines_version(m, version, old_hash(version)) { s = 0 }
+    // a damaged file: a thread-local variable without any, or a function that chooses and isn't code
+    if s != 0 { let kind = Raw.ld8(s + 4) & 15; if (kind == 6 && Raw.ld64(m + M_TLS_ID) == 0) || (kind == 10 && !segment_holds(m, Raw.ld64(m + M_ADDR) + Raw.ld64(s + 8), 1, 1, 0)) { s = 0 } }
     if s == 0 {
         let who = if h != 0 && h != std.u64.MAX { h } else { by }
         let file = if who == 0 || Raw.ld8(Raw.ld64(who + M_NAME)) == 0 { Raw.ld64(Raw.g_progfull()) } else { Raw.ld64(who + M_NAME) }
