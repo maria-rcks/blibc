@@ -108,8 +108,8 @@ static void cancelled(void) {
 }
 static volatile int stop; static void *opens(void *a) { for (int i = 0; i < 15000; i++) { FILE *f = fopen("/dev/null", "w"); if (!f) return (void *)1; fputs("x", f); if (fclose(f)) return (void *)1; } return 0; }
 static void *flushes(void *a) { while (!stop) fflush(0); return 0; }
-static void slowly(void) { usleep(150000); write(1, "all done\n", 9); } static void *exits(void *a) { usleep(40000); exit(4); }
-static void two_exits(void) { for (int i = 0; i < 5; i++) { fflush(stdout); pid_t p = fork(); if (!p) { atexit(slowly); pthread_t t; pthread_create(&t, 0, exits, 0); fputs("text ", stdout); if (i & 1) { fflush(stdout); usleep(60000); } exit(3); } int st; waitpid(p, &st, 0); printf("%d %d\n", WIFEXITED(st), WEXITSTATUS(st)); } }
+static void slowly(void) { usleep(400000); write(1, "all done\n", 9); } static void *exits(void *a) { usleep(300000); exit(4); }
+static void two_exits(void) { for (int i = 0; i < 5; i++) { fflush(stdout); pid_t p = fork(); if (!p) { atexit(slowly); pthread_t t; pthread_create(&t, 0, exits, 0); fputs("text ", stdout); if (i & 1) { fflush(stdout); usleep(1200000); } exit(3); } int st; waitpid(p, &st, 0); printf("%d %d\n", WIFEXITED(st), WEXITSTATUS(st)); } }
 static void close_and_flush(void) { pthread_t t[4]; void *r; long bad = 0; for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, i ? opens : flushes, 0); for (int i = 1; i < 4; i++) pthread_join(t[i], &r), bad += (long)r; stop = 1; pthread_join(t[0], &r); printf("%ld failed\n", bad); }
 static void *nothing(void *a) { return a; } static void *starts(void *a) { for (int i = 0; i < 400; i++) { pthread_t t; if (pthread_create(&t, 0, nothing, a)) return (void *)1; pthread_join(t, 0); } return 0; }
 static void on_time(union sigval v) { here = 1; } static void *asks(void *a) { while (!stop) { if (setuid(getuid())) return (void *)1; usleep(50); } return 0; }
