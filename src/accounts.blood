@@ -3,8 +3,8 @@
 namespace libc;
 
 // One piece of memory for results that a function keeps to itself, made at first use: 16 KB from the kernel
-priv const K_SHADOW: u64 = 0       // the open file, then an entry of 72 bytes, then its text
-priv const K_GROUPS: u64 = 1200    // the open file, then an entry of 32 bytes, then its text and lists
+priv const K_SHADOW: u64 = 0       // the open file, then an entry of 72 bytes, then where its text is and how much room it has
+priv const K_GROUPS: u64 = 1200    // the open file, then an entry of 32 bytes, then the same for its text and lists
 priv const K_PASSWORD: u64 = 4000
 priv const K_USER: u64 = 8100
 pub const K_RESOLVER: u64 = 8200
@@ -44,9 +44,36 @@ pub const K_NETGROUP: u64 = 14080   // the triples of setnetgrent, how many byte
     }
 }
 @overflow(wrap) fn kept_answer(r: i32, e: u64) -> u64 needs { Raw } { if r != 0 { set_errno(r); 0 } else { e } }
-@export("blc_sgetspent") @overflow(wrap) pub fn c_sgetspent(s: u64) -> u64 needs { Raw } { let m = kept() + K_SHADOW; let o: [u64; 1] = [0]; kept_answer(c_sgetspent_r(s, m + 8, m + 80, 1100, Raw.at_u64(mut o)), m + 8) }
-@export("blc_fgetspent") @overflow(wrap) pub fn c_fgetspent(f: u64) -> u64 needs { Raw } { let m = kept() + K_SHADOW; let o: [u64; 1] = [0]; kept_answer(c_fgetspent_r(f, m + 8, m + 80, 1100, Raw.at_u64(mut o)), m + 8) }
-@overflow(wrap) fn kept_file(at: u64, path: u64) -> u64 needs { Raw } { if Raw.ld64(at) == 0 { Raw.st64(at, c_fopen(path, Raw.at("re\0"))) }; Raw.ld64(at) }
+/// Doubles the room for a kept text: its address is at `at`, its size behind it. The first time there is none yet.
+@overflow(wrap) fn kept_grow(at: u64) -> bool needs { Raw } {
+    let n = if Raw.ld64(at + 8) == 0 { 1024 } else { Raw.ld64(at + 8) * 2 }
+    let p = c_realloc(Raw.ld64(at), n)
+    if p == 0 { return false }
+    Raw.st64(at, p)
+    Raw.st64(at + 8, n)
+    true
+}
+@export("blc_sgetspent") @overflow(wrap) pub fn c_sgetspent(s: u64) -> u64 needs { Raw } {
+    let m = kept() + K_SHADOW
+    let o: [u64; 1] = [0]
+    loop {
+        let r = if Raw.ld64(m + 88) == 0 { ERANGE } else { c_sgetspent_r(s, m + 8, Raw.ld64(m + 80), Raw.ld64(m + 88), Raw.at_u64(mut o)) }
+        if r != ERANGE { return kept_answer(r, m + 8) }
+        if !kept_grow(m + 80) { return 0 }
+    }
+}
+@export("blc_fgetspent") @overflow(wrap) pub fn c_fgetspent(f: u64) -> u64 needs { Raw } {
+    let m = kept() + K_SHADOW
+    let o: [u64; 1] = [0]
+    if Raw.ld64(m + 88) == 0 && !kept_grow(m + 80) { return 0 }
+    loop {
+        let at = c_ftello(f)
+        let r = c_fgetspent_r(f, m + 8, Raw.ld64(m + 80), Raw.ld64(m + 88), Raw.at_u64(mut o))
+        if r != ERANGE || at < 0 || c_fseeko(f, at, 0) != 0 { return kept_answer(r, m + 8) }
+        if !kept_grow(m + 80) { return 0 }
+    }
+}
+@overflow(wrap) fn kept_file(at: u64, path: u64) -> u64 needs { Raw } { if Raw.ld64(at) == 0 { Raw.st64(at, c_fopen(path, Raw.at("rce\0"))) }; Raw.ld64(at) }
 @overflow(wrap) fn kept_close(at: u64) needs { Raw } { if Raw.ld64(at) != 0 { let _ = c_fclose(Raw.ld64(at)); Raw.st64(at, 0) } }
 @export("blc_getspent_r") pub fn c_getspent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let f = kept_file(kept() + K_SHADOW, Raw.at("/etc/shadow\0")); Raw.st64(out, 0); if f == 0 { return errno() }; c_fgetspent_r(f, e, b, n, out) }
 @export("blc_getspent") pub fn c_getspent() -> u64 needs { Raw } { let f = kept_file(kept() + K_SHADOW, Raw.at("/etc/shadow\0")); if f == 0 { 0 } else { c_fgetspent(f) } }
@@ -167,16 +194,43 @@ pub const K_NETGROUP: u64 = 14080   // the triples of setnetgrent, how many byte
 }
 @export("blc_getsgnam_r") @overflow(wrap) pub fn c_getsgnam_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
     Raw.st64(out, 0)
-    let f = c_fopen(Raw.at("/etc/gshadow\0"), Raw.at("re\0"))
+    let f = c_fopen(Raw.at("/etc/gshadow\0"), Raw.at("rce\0"))
     if f == 0 { return errno() }
     let r: i32 = 0
     loop { r = c_fgetsgent_r(f, e, b, n, out); if r != 0 { break }; if c_strcmp(Raw.ld64(e), name) == 0 { break }; Raw.st64(out, 0) }
     let _ = c_fclose(f)
     if r == ENOENT { 0 } else { r }
 }
-@export("blc_sgetsgent") @overflow(wrap) pub fn c_sgetsgent(s: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; kept_answer(c_sgetsgent_r(s, m + 8, m + 40, 2700, Raw.at_u64(mut o)), m + 8) }
-@export("blc_fgetsgent") @overflow(wrap) pub fn c_fgetsgent(f: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; kept_answer(c_fgetsgent_r(f, m + 8, m + 40, 2700, Raw.at_u64(mut o)), m + 8) }
-@export("blc_getsgnam") @overflow(wrap) pub fn c_getsgnam(name: u64) -> u64 needs { Raw } { let m = kept() + K_GROUPS; let o: [u64; 1] = [0]; let p = Raw.at_u64(mut o); let r = c_getsgnam_r(name, m + 8, m + 40, 2700, p); if r != 0 { set_errno(r); return 0 }; Raw.ld64(p) }
+@export("blc_sgetsgent") @overflow(wrap) pub fn c_sgetsgent(s: u64) -> u64 needs { Raw } {
+    let m = kept() + K_GROUPS
+    let o: [u64; 1] = [0]
+    loop {
+        let r = if Raw.ld64(m + 48) == 0 { ERANGE } else { c_sgetsgent_r(s, m + 8, Raw.ld64(m + 40), Raw.ld64(m + 48), Raw.at_u64(mut o)) }
+        if r != ERANGE { return kept_answer(r, m + 8) }
+        if !kept_grow(m + 40) { return 0 }
+    }
+}
+@export("blc_fgetsgent") @overflow(wrap) pub fn c_fgetsgent(f: u64) -> u64 needs { Raw } {
+    let m = kept() + K_GROUPS
+    let o: [u64; 1] = [0]
+    if Raw.ld64(m + 48) == 0 && !kept_grow(m + 40) { return 0 }
+    loop {
+        // it goes back by itself where the room was too small
+        let r = c_fgetsgent_r(f, m + 8, Raw.ld64(m + 40), Raw.ld64(m + 48), Raw.at_u64(mut o))
+        if r != ERANGE || c_ftello(f) < 0 { return kept_answer(r, m + 8) }
+        if !kept_grow(m + 40) { return 0 }
+    }
+}
+@export("blc_getsgnam") @overflow(wrap) pub fn c_getsgnam(name: u64) -> u64 needs { Raw } {
+    let m = kept() + K_GROUPS
+    let o: [u64; 1] = [0]
+    let p = Raw.at_u64(mut o)
+    loop {
+        let r = if Raw.ld64(m + 48) == 0 { ERANGE } else { c_getsgnam_r(name, m + 8, Raw.ld64(m + 40), Raw.ld64(m + 48), p) }
+        if r != ERANGE { if r != 0 { set_errno(r); return 0 }; return Raw.ld64(p) }
+        if !kept_grow(m + 40) { return 0 }
+    }
+}
 @export("blc_getsgent_r") pub fn c_getsgent_r(e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } { let f = kept_file(kept() + K_GROUPS, Raw.at("/etc/gshadow\0")); Raw.st64(out, 0); if f == 0 { return errno() }; c_fgetsgent_r(f, e, b, n, out) }
 @export("blc_getsgent") pub fn c_getsgent() -> u64 needs { Raw } { let f = kept_file(kept() + K_GROUPS, Raw.at("/etc/gshadow\0")); if f == 0 { 0 } else { c_fgetsgent(f) } }
 @export("blc_setsgent") pub fn c_setsgent() needs { Raw } { kept_close(kept() + K_GROUPS) }

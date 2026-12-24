@@ -81,6 +81,15 @@ namespace libc;
     }
     (w - to).to_i32()
 }
+/// Whether a message answers this one: the number is the same, it says that it is an answer, and it repeats the question.
+@overflow(wrap) fn dns_answers(q: u64, qn: u64, a: u64, n: u64) -> bool needs { Raw } {
+    if Raw.ld16(a) != Raw.ld16(q) || (Raw.ld8(a + 2) & 0x80) == 0 { return false }
+    if Raw.ld16(q + 4) != 0x100 || Raw.ld16(a + 4) != 0x100 { return Raw.ld16(q + 4) == Raw.ld16(a + 4) || Raw.ld16(a + 4) == 0 }
+    let k = c_dn_skipname(q + 12, q + qn)
+    if k < 0 { return true }
+    let m = k.to_u64() + 4
+    12 + m <= qn && 12 + m <= n && c_strncasecmp_n(q + 12, a + 12, m) == 0
+}
 /// Sends a finished question to each server in turn, and answers with the length of what came back, or -1.
 @export("blc_res_send") @overflow(wrap) pub fn c_res_send(q: u64, qn: i32, ans: u64, n: i32) -> i32 needs { Raw } {
     if qn < 12 || n < 12 { set_errno(EINVAL); return -1 }
@@ -107,7 +116,7 @@ namespace libc;
                 if e <= 0 { break }
                 let k = Raw.sys6(45, f, ans, n.to_u64(), 0x20, 0, 0)
                 if k < 0 { why = (0 - k).to_i32(); break }
-                if k >= 12 && Raw.ld16(ans) == Raw.ld16(q) && (Raw.ld8(ans + 2) & 0x80) != 0 { got = k; break }
+                if k >= 12 && dns_answers(q, qn.to_u64(), ans, if k < n.to_i64() { k.to_u64() } else { n.to_u64() }) { got = k; break }
             }
         }
         let _ = Raw.sys1(3, f)

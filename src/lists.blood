@@ -59,7 +59,7 @@ priv const L_ROOM: u64 = 2048
 @overflow(wrap) fn list_step(which: u64, e: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n < 300 { return ERANGE }
     let s = list_place(which)
-    if Raw.ld64(s) == 0 { Raw.st64(s, c_fopen(list_file(which), Raw.at("re\0"))) }
+    if Raw.ld64(s) == 0 { Raw.st64(s, c_fopen(list_file(which), Raw.at("rce\0"))) }
     if Raw.ld64(s) == 0 { return ENOENT }
     loop {
         let at = c_ftello(Raw.ld64(s))
@@ -74,7 +74,7 @@ priv const L_ROOM: u64 = 2048
 /// The entry with this name, or with this number when the name is 0, from a file of its own.
 @overflow(wrap) fn list_find(which: u64, name: u64, number: u32, proto: u64, e: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n < 300 { return ERANGE }
-    let f = c_fopen(list_file(which), Raw.at("re\0"))
+    let f = c_fopen(list_file(which), Raw.at("rce\0"))
     if f == 0 { return ENOENT }
     let r = ENOENT
     loop {
@@ -175,14 +175,24 @@ priv const L_ROOM: u64 = 2048
 }
 @export("blc_getspnam_r") @overflow(wrap) pub fn c_getspnam_r(name: u64, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
     Raw.st64(out, 0)
-    let f = c_fopen(Raw.at("/etc/shadow\0"), Raw.at("re\0"))
+    let f = c_fopen(Raw.at("/etc/shadow\0"), Raw.at("rce\0"))
     if f == 0 { return errno() }
     let r: i32 = 0
     loop { let k = text_line(f, b, n); if k <= 0 { if k < 0 { r = ERANGE }; break }; if shadow_line(e, b) && c_strcmp(Raw.ld64(e), name) == 0 { Raw.st64(out, e); break } }
     let _ = c_fclose(f)
     r
 }
-@export("blc_getspnam") @overflow(wrap) pub fn c_getspnam(name: u64) -> u64 needs { Raw } { let s = Raw.lists() + 4 * L_ROOM; let o: [u64; 1] = [0]; let p = Raw.at_u64(mut o); if c_getspnam_r(name, s, s + 72, L_ROOM - 72, p) != 0 { return 0 }; Raw.ld64(p) }
+@export("blc_getspnam") @overflow(wrap) pub fn c_getspnam(name: u64) -> u64 needs { Raw } {
+    // the entry, then where its text is and how much room it has
+    let s = Raw.lists() + 4 * L_ROOM
+    let o: [u64; 1] = [0]
+    let p = Raw.at_u64(mut o)
+    loop {
+        let r = if Raw.ld64(s + 80) == 0 { ERANGE } else { c_getspnam_r(name, s, Raw.ld64(s + 72), Raw.ld64(s + 80), p) }
+        if r != ERANGE { if r != 0 { set_errno(r); return 0 }; return Raw.ld64(p) }
+        if !kept_grow(s + 72) { return 0 }
+    }
+}
 
 // --- with a locale
 
