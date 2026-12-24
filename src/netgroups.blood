@@ -95,7 +95,8 @@ namespace libc;
         }
     }
     let _ = c_fclose(f)
-    c_free(Raw.ld64(line))
+    // `getline` takes its memory from the program's malloc
+    Raw.pub_free(Raw.ld64(line))
     c_free(Raw.ld64(whole))
     found
 }
@@ -120,7 +121,7 @@ namespace libc;
             let seen = false
             while p < end { if p != next && Raw.ld8(p) == 0x64 && c_strcmp(p + 1, next + 1) == 0 { seen = true }; p += length(p) + 1 }
             if seen { continue }
-            let name = c_strdup(next + 1)
+            let name = own_copy(next + 1)
             if name == 0 { break }
             let was = netgroup_line(name, list, names)
             if first { found = was; first = false }
