@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 1,100 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 1,150 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -42,7 +42,7 @@ On a virtual machine, AMD EPYC, 16 cores. `check/all.sh` and the rows that say s
 | Check | Result |
 |---|---|
 | One object file, linked with both libraries, same random seeds: numbers, streams, heap, dates, processes, texts and patterns by format, letters, threads | equal, except for the differences listed below |
-| Faults that an independent check found, and others of the same kinds (`check/faults.c`), beside glibc 2.41: sizes that wrap, text longer than any fixed room, no random bytes from the kernel, cancelled threads, locks in two orders, open descriptors, 6,000 damaged zone files, 20,000 damaged messages of a name server, account files | equal, with five random seeds, without AVX2, and with `BLIBC_CHECK_HEAP=1` |
+| Faults that an independent check found, and others of the same kinds (`check/faults.c`), beside glibc 2.41: sizes that wrap, text longer than any fixed room, no random bytes from the kernel, cancelled threads, two threads that call `exit`, locks in two orders, open descriptors, 6,000 damaged zone files, 20,000 damaged messages of a name server, account files | equal, with five random seeds, without AVX2, and with `BLIBC_CHECK_HEAP=1` |
 | String functions against glibc, blocks at the edge of a page | 3.2 million rounds in each of four modes (plain, AVX2, AVX2 with `rep movsb`, AVX-512), equal |
 | Regular expressions against glibc, 24,000 patterns, with every group | 29 lines differ, listed with their causes in `check/known/patterns`: 7 in the verdict or the match, 22 only in a group |
 | Names and addresses, with a name server that also sends forged, looping and cut answers, and questions of up to 65,000 bytes, beside glibc 2.41 (`check/net.sh`) | 3 of 6,347 lines differ |
@@ -50,11 +50,11 @@ On a virtual machine, AMD EPYC, 16 cores. `check/all.sh` and the rows that say s
 | Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
 | musl's libc-test, mathematics | 193 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers |
 | Defences: smashed stack, double free, stray pointers, overwritten links and constants, the mode that finds writes after free, `__*_chk`, a new heap address in each run, a set-uid program's variables, all of it again with `-static-pie` | as they should be |
-| musl's libc-test, functional and regression, static | 139 programs: 117 pass, 12 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 9 need something that is missing here. Its mathematics has a row of its own |
-| Open POSIX tests from LTP | 1,570 programs: 1,428 pass, 132 end with the same verdict as on glibc, 8 differ, all of them for priority ceilings, 2 don't link. Two for `pthread_create` were run again after a fix |
+| musl's libc-test, functional and regression, static, beside glibc 2.41 | 139 programs: 121 pass, 14 fail that fail on glibc too, 1 doesn't compile with glibc's headers, 3 need something that is missing here. Its mathematics has a row of its own |
+| Open POSIX tests from LTP, beside glibc 2.41 | 1,570 programs: 1,425 pass, 133 end with the same verdict as on glibc, 1 doesn't link, 11 differ. Of these, 8 are for priority ceilings, 1 needs message catalogs, and 2 end by chance on both: one reads a structure it never filled, in the other two processes race for a semaphore |
 | busybox 1.36.1, its own suite | 907 pass, 18 fail, the same as on glibc |
 | Its shells `ash` and `hush`, 692 scripts | the same as on glibc, except for one or two that depend on timing on both |
-| Thread stress | hundreds of parallel runs without a hang in the current version. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
+| Thread stress | 241 runs of `check/threads.c`, 16 at a time, without a hang in the current version, and 24 runs each of the cases for cancellation, `fclose` beside `fflush(0)`, `setuid` and `popen`. One run of an earlier version was still alive at its time limit, and the cause wasn't found |
 | Without AVX2, with `PLAIN=1` | every comparison above that runs one object on both libraries: the same result as with AVX2 |
 | Debian 13's own programs on the shared library, in a container (`check/debian.sh`, and with `blibc-many`) | 34 of 34 and 37 of 37 lines give the same output and exit code as on glibc |
 | The loader's protections (`check/defend.sh`): read-only after binding, no executable stacks or writable code, random places and canaries, constructors once, 3,000 damaged libraries, 200 damaged caches, set-uid programs beside glibc | all hold, and each check fails on a library without them |
