@@ -3,7 +3,7 @@
 # rsyslog, nginx, PostgreSQL, sudo, chrony, git's daemon, and python3 and perl as servers. Then a whole Debian that systemd starts, with
 # sshd, cron, rsyslog, nginx, PostgreSQL and podman as its services, and a login over ssh. Both must say the same. Needs docker, with
 # --privileged for systemd.
-set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/servers; docker run --rm -v "$PWD/out/check:/o" debian:trixie rm -rf /o/servers 2>/dev/null; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"; cp out/lib/libc.so.6 "$t/"
+set -uo pipefail; cd "$(dirname "$0")/.."; t=$PWD/out/check/servers; mkdir -p out/check; docker run --rm -v "$PWD/out/check:/o" debian:trixie rm -rf /o/servers 2>/dev/null; rm -rf "$t" && [ ! -e "$t" ] || { echo "$0: cannot remove $t of an earlier run, so nothing was checked"; exit 1; }; mkdir -p "$t"; cp out/lib/libc.so.6 "$t/"
 docker image inspect blibc-servers >/dev/null 2>&1 || docker build -q -t blibc-servers - >/dev/null <<'D' || exit 1
 FROM debian:trixie
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus dbus-user-session libpam-systemd openssh-server openssh-client sshpass cron rsyslog nginx-light postgresql sudo python3 perl git podman crun fuse-overlayfs chrony curl procps busybox-static >/dev/null 2>&1; mkdir -p /b /run/sshd; cp /bin/busybox /b/busybox
