@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #define F(r, n, ...) extern r my_##n(__VA_ARGS__);
-F(size_t,strlen,const char*) F(size_t,strnlen,const char*,size_t) F(void*,memchr,const void*,int,size_t) F(void*,memrchr,const void*,int,size_t)
+F(int,strncasecmp,const char*,const char*,size_t) F(size_t,strlen,const char*) F(size_t,strnlen,const char*,size_t) F(void*,memchr,const void*,int,size_t) F(void*,memrchr,const void*,int,size_t)
 F(char*,strchr,const char*,int) F(char*,strrchr,const char*,int) F(char*,strchrnul,const char*,int) F(void*,memcpy,void*,const void*,size_t)
 F(void*,memmove,void*,const void*,size_t) F(void*,memset,void*,int,size_t) F(int,memcmp,const void*,const void*,size_t) F(int,strcmp,const char*,const char*)
 F(int,strncmp,const char*,const char*,size_t) F(int,strcasecmp,const char*,const char*) F(size_t,strspn,const char*,const char*) F(size_t,strcspn,const char*,const char*)
@@ -22,11 +22,36 @@ static int sg(int x) { return (x > 0) - (x < 0); }
 #define N 16384
 static char *page(void) { char *p = mmap(0, N + 8192, 3, 34, -1, 0); mprotect(p, 4096, 0); mprotect(p + 4096 + N, 4096, 0); return p + 4096; }
 #define CK(name, a, b) do { if ((a) != (b)) { printf("%s differs: round %ld mode %d\n", name, i, mode); return 1; } } while (0)
+/* Reads at the edges. A length of 0 comes with addresses that lead nowhere, as every empty slice of Rust does. And blocks of each length
+   from 1 to 600 lie right before a page that nobody may touch, or right behind one, so a step too wide crashes. */
+static int edges(int mode, char *A, char *B) {
+  char *none[] = {(char *)1, 0, (char *)-1, (char *)(1ul << 63), A + N, A + N - 1, A - 1, A - 32, A}; long i = 0;
+  for (int j = 0; j < 9; j++) for (int k = 0; k < 9; k++) { char *a = none[j], *b = none[k]; i = j * 10 + k;
+    CK("memcmp of nothing", my_memcmp(a, b, 0), 0); CK("memchr of nothing", my_memchr(a, 'a', 0), 0); CK("memrchr of nothing", my_memrchr(a, 'a', 0), 0); CK("strnlen of nothing", my_strnlen(a, 0), 0);
+    CK("strncmp of nothing", my_strncmp(a, b, 0), 0); CK("strncasecmp of nothing", my_strncasecmp(a, b, 0), 0); CK("memcpy of nothing", my_memcpy(a, b, 0), (void *)a); CK("memmove of nothing", my_memmove(a, b, 0), (void *)a);
+    CK("memset of nothing", my_memset(a, 1, 0), (void *)a); CK("strncpy of nothing", my_strncpy(a, b, 0), a); CK("stpncpy of nothing", my_stpncpy(a, b, 0), a); CK("memccpy of nothing", my_memccpy(a, b, 1, 0), 0); CK("memmem in nothing", my_memmem(a, 0, "ab", 2), 0); }
+  for (i = 1; i <= 600; i++) for (int j = 0; j < 4; j++) { size_t n = i; char *a = j & 1 ? A : A + N - n, *b = j & 2 ? B : B + N - n, x[8] = "xy";
+    memset(a, 'a', n); memset(b, 'a', n);
+    CK("memcmp", my_memcmp(a, b, n), 0); CK("memchr", my_memchr(a, 'z', n), 0); CK("memrchr", my_memrchr(a, 'z', n), 0); CK("strnlen", my_strnlen(a, n), n); CK("strncmp", my_strncmp(a, b, n), 0); CK("strncasecmp", my_strncasecmp(a, b, n), 0);
+    CK("memmem", my_memmem(a, n, x, 2), 0); CK("memccpy", my_memccpy(b, a, 'z', n), 0); CK("memcpy", my_memcpy(b, a, n), (void *)b); CK("memmove", my_memmove(a, b, n), (void *)a); CK("strncpy", my_strncpy(b, a, n), b); CK("stpncpy", my_stpncpy(b, a, n), b + n);
+    b[n - 1] = 'b'; CK("memcmp", sg(my_memcmp(a, b, n)), -1); CK("memchr", my_memchr(b, 'b', n), (void *)(b + n - 1)); CK("memrchr", my_memrchr(b, 'b', n), (void *)(b + n - 1)); CK("strncmp", sg(my_strncmp(b, a, n)), 1);
+    a[n - 1] = 0; my_memcpy(b, a, n); size_t l = n - 1;
+    CK("strlen", my_strlen(a), l); CK("strnlen", my_strnlen(a, -1), l); CK("strchr", my_strchr(a, 'z'), 0); CK("strchr", my_strchr(a, 0), a + l); CK("strrchr", my_strrchr(a, 'z'), 0); CK("strchrnul", my_strchrnul(a, 'z'), a + l); CK("memchr", my_memchr(a, 0, -1), (void *)(a + l));
+    CK("strcmp", my_strcmp(a, b), 0); CK("strncmp", my_strncmp(a, b, -1), 0); CK("strcasecmp", my_strcasecmp(a, b), 0); CK("strspn", my_strspn(a, "a"), l); CK("strcspn", my_strcspn(a, "xyz"), l); CK("strpbrk", my_strpbrk(a, "xyz"), 0); CK("strstr", my_strstr(a, x), 0); CK("strcasestr", my_strcasestr(a, x), 0);
+    CK("stpcpy", my_stpcpy(b, a), b + l); CK("strlcpy", my_strlcpy(b, a, n), l);
+    my_memset(a, 'q', n); CK("memset", a[0] == 'q' && a[n - 1] == 'q', 1); }
+  /* two blocks, one of which ends at the edge while the other lies anywhere */
+  for (i = 1; i <= 330; i++) for (int o = 0; o < 64; o++) for (int j = 0; j < 2; j++) { size_t n = i; char *a = A + N - n, *b = B + 4096 - n / 2 - o, *t = a; memset(a, 'a', n); memset(b, 'a', n); b[n] = 'c'; if (j) a = b, b = t;
+    CK("memcmp", my_memcmp(a, b, n), 0); CK("strncmp", my_strncmp(a, b, n), 0); CK("strncasecmp", my_strncasecmp(a, b, n), 0);
+    a[n - 1] = b[n - 1] = 0; CK("strcmp", my_strcmp(a, b), 0); CK("strncmp", my_strncmp(a, b, -1), 0); }
+  printf("mode %d: edges equal\n", mode); return 0;
+}
 int main(int c, char **v) {
   long rounds = c > 1 ? atol(v[1]) : 200000; if (c > 2) s ^= strtoull(v[2], 0, 0) * 0x9e3779b97f4a7c15ull;
   char *A = page(), *B = page(), *C = page(), *D = page();
   for (int mode = 0; mode < 5; mode++) {
     if (!my___blibc_test_cpu(mode)) { printf("mode %d: not on this processor\n", mode); continue; }
+    if (edges(mode, A, B)) return 1;
     for (long i = 0; i < rounds; i++) {
       unsigned max = rnd(20) == 0 ? 9000 : rnd(4) == 0 ? 600 : 70, n = rnd(max), alpha = 1 + rnd(rnd(3) ? 3 : 200);
       char *a = rnd(2) ? A + N - n - 1 : A + rnd(64), *b = rnd(2) ? B + N - n - 1 : B + rnd(64);

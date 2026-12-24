@@ -710,8 +710,9 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
 
 @export("blc_memcmp") @inline(never) @overflow(wrap) pub fn c_memcmp(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if v4() { return compare_v4(a, b, n) }
-    // 32 bytes at once and a mask need no branch on the size. A block near the end of a page goes by its size below
-    if n <= 32 && v3_likely() && ((a | b) & 4095) <= 4064 {
+    // 32 bytes at once and a mask need no branch on the size. A block near the end of a page goes by its size below, and so
+    // does none at all: its address may lead nowhere
+    if n - 1 < 32 && v3_likely() && ((a | b) & 4095) <= 4064 {
         let m = Raw.ne32_if_v3(a, b, n)
         return if m != 0 { differ_at(a, b, 0, m) } else { equal() }
     }
@@ -849,6 +850,8 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
             if c == 0 || c != Raw.ld8(b + i) { return byte_diff(a + i, b + i) }
             i += 1
         }
+        // unless they were all: then nobody may read there
+        if i >= n { return 0 }
         // back to where `a` is at a multiple of 32: those bytes were equal
         i -= (a + i) & 31
         if i >= n { return 0 }
@@ -901,6 +904,8 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
             if c == 0 || c != Raw.ld8(b + i) { return byte_diff(a + i, b + i) }
             i += 1
         }
+        // unless they were all: then nobody may read there
+        if i >= n { return 0 }
         // back to where `a` is at a multiple of 64: those bytes were equal
         i -= (a + i) & 63
         if i >= n { return 0 }
