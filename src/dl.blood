@@ -311,14 +311,12 @@ namespace libc;
     let buckets = Raw.ld32(t).to_u64()
     let first = Raw.ld32(t + 4).to_u64()
     let b = t + 16 + Raw.ld32(t + 8).to_u64() * 8
-    if !inside(m, b, buckets * 4) { return 0 }
     for i in 0..buckets {
         let k = Raw.ld32(b + i * 4).to_u64()
         if k < first { continue }
-        loop {
+        while k < Raw.ld64(m + M_CHAINS) {
             let c = b + buckets * 4 + (k - first) * 4
             let s = sym + k * 24
-            if !inside(m, c, 4) || !inside(m, s, 24) { break }
             let kind = Raw.ld8(s + 4) & 15
             let v = Raw.ld64(m + M_ADDR) + Raw.ld64(s + 8)
             if Raw.ld16(s + 6) != 0 && kind != 6 && v <= at && (at < v + Raw.ld64(s + 16) || (Raw.ld64(s + 16) == 0 && v == at)) && (best == 0 || Raw.ld64(best + 8) < Raw.ld64(s + 8)) { best = s }
