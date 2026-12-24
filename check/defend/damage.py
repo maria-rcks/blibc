@@ -2,7 +2,8 @@
 """damage.py GOOD OUT N [SEED]: 2 * N damaged copies of a small library, ten to a folder. In the first N its headers and tables
 are hit: single bytes, words that are huge or negative, missing ends. In the others the tables can be written as well, as patchelf
 leaves them, entries of the dynamic section get another meaning, and relocations write over what was checked before. The same seed
-gives the same files."""
+gives the same files. The library's code is replaced by returns, so that whatever a damaged table leads to may run, and any crash is
+the loader's. A file whose damage puts something else where the code should be is made whole again: no loader can tell."""
 import os, random, struct, sys
 
 good, out, n = open(sys.argv[1], 'rb').read(), sys.argv[2], int(sys.argv[3])
@@ -58,12 +59,25 @@ def harder(b):
         anything(b)
 
 
+def segments(b):
+    at, count = struct.unpack_from('<Q', b, 32)[0], struct.unpack_from('<H', b, 56)[0]
+    return [struct.unpack_from('<IIQQQQQQ', b, at + i * 56) for i in range(count) if at + i * 56 + 56 <= len(b)] if len(b) >= 64 else []
+
+
+quiet = bytearray(good)
+for h in heads:
+    if h[0] == 1 and h[1] & 1:
+        quiet[h[2]:h[2] + h[5]] = b'\xc3' * h[5]
+whole = 0
 for i in range(2 * n):
-    b = bytearray(good)
+    b = bytearray(quiet)
     anything(b) if i < n else harder(b)
+    if any(h[0] == 1 and h[1] & 1 and b[h[2]:h[2] + h[5]].strip(b'\xc3') for h in segments(b)):
+        b, whole = quiet, whole + 1
     d = f'{out}/{i // 10:05}'
     os.makedirs(d, exist_ok=True)
     open(f'{d}/{i % 10}.so', 'wb').write(b)
+print(f'{2 * n} damaged libraries, of which {whole} were made whole again')
 # and one that is whole, but whose data can be executed
 b = bytearray(good)
 for i, h in enumerate(heads):
