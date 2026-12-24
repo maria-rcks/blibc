@@ -90,6 +90,7 @@ namespace libc;
 // struct hsearch_data: the table, its size and how much is used. An entry is a key and data
 @export("blc_hcreate_r") @overflow(wrap) pub fn c_hcreate_r(n: u64, h: u64) -> i32 needs { Raw } {
     if Raw.ld64(h) != 0 { return 0 }
+    if n > 0x40000000 { set_errno(ENOMEM); return 0 }
     let k: u64 = 8
     while k < n + n / 3 { k = k * 2 }
     let t = Raw.pub_calloc(k, 16)
@@ -249,7 +250,7 @@ priv const RT: u64 = 576           // in Raw.records(): the table in use, our ow
 @export("blc_fmemopen") @overflow(wrap) pub fn c_fmemopen(p: u64, n: u64, how: u64) -> u64 needs { Raw } {
     let c = Raw.pub_calloc(1, 48)
     if c == 0 { return 0 }
-    let b = if p == 0 { Raw.pub_calloc(1, n + 1) } else { p }
+    let b = if p == 0 { if n > TOP { set_errno(ENOMEM); 0 } else { Raw.pub_calloc(1, n + 1) } } else { p }
     if b == 0 { Raw.pub_free(c); return 0 }
     Raw.st64(c, b)
     Raw.st64(c + 8, n)

@@ -28,12 +28,14 @@ priv const S_USED: u64 = 40        // u32: blocks out, as the owner knows it
 priv const S_FRESH: u64 = 44       // u32: blocks never used, at the end
 priv const S_NEXT: u64 = 48
 priv const S_PREV: u64 = 56
-priv const S_FLAGS: u64 = 64       // u32: 1 = a block may have been handed out from its middle, 2 = memory still zero
+priv const S_FLAGS: u64 = 64       // u32: 2 = memory still zero
 priv const S_INVERSE: u64 = 68     // u32: 2^32 divided by the size, rounded up, to divide by it with a multiplication
 priv const S_END: u64 = 72         // where the next fresh block starts
 priv const S_MAP: u64 = 80         // a big block: where its mapping starts, and its length
 priv const S_MAP_SIZE: u64 = 88
 priv const S_REGION: u64 = 96     // the region it was cut from, or 0
+priv const S_USER: u64 = 104      // a big block: the address the program has
+pub const TOP: u64 = 0x7fffffffffff0000 // nobody gets more than this, so that no sum of sizes below wraps
 
 priv const CLASSES: u64 = 52
 priv const SMALL_MAX: u64 = 16384
@@ -86,6 +88,8 @@ priv const BIG_TURN: u32 = 16      // so often it looks at the clock, and each q
 @inline(always) @overflow(wrap) fn secret() -> u64 needs { Raw } { Raw.ld64(Raw.g() + G_RANDOM) }
 @inline(always) @overflow(wrap) fn seal(at: u64, link: u64) -> u64 needs { Raw } { link ^ secret() ^ (at >> 4) }
 @inline(always) @overflow(wrap) fn mark(p: u64) -> u64 needs { Raw } { (secret() * 3) ^ p }
+/// What stands before an address that was handed out from the middle of a block, and nowhere else.
+@inline(always) @overflow(wrap) fn mark_middle(p: u64) -> u64 needs { Raw } { (secret() * 5) ^ p }
 
 @inline(never) fn broken() needs { Raw } { die("malloc: the heap is damaged, or a block was freed twice\n") }
 
@@ -309,17 +313,21 @@ priv const REGION_MAX: u64 = 1024
                 Raw.st64(g + M_DIRTY, Raw.ld64(g + M_DIRTY) - n)
                 unlock(g + M_LOCK)
                 let left = m
+                let kept: u64 = 0
                 while left != 0 {
                     let from = std.u64.trailing_zeros(left)
                     let len = std.u64.trailing_zeros((left >> from) ^ std.u64.MAX)
-                    let _ = Raw.sys3(28, Raw.ld64(r + R_BASE) + (w * 64 + from) * SLAB, len * SLAB, 4)
-                    left = left - ((std.u64.MAX >> (64 - len)) << from)
+                    let run = (std.u64.MAX >> (64 - len)) << from
+                    // locked memory stays as it is, and what stays isn't zero
+                    if Raw.sys3(28, Raw.ld64(r + R_BASE) + (w * 64 + from) * SLAB, len * SLAB, 4) != 0 { kept = kept | run }
+                    left = left - run
                 }
                 lock(g + M_LOCK)
                 Raw.st64(u, Raw.ld64(u) - m)
-                Raw.st64(d, Raw.ld64(d) - m)
+                Raw.st64(d, Raw.ld64(d) - (m - kept))
                 Raw.st64(r + R_FREE, Raw.ld64(r + R_FREE) + n)
-                did = true
+                if kept != 0 { Raw.st64(g + M_DIRTY, Raw.ld64(g + M_DIRTY) + ones(kept)); Raw.st32(r + R_TIME + w * 4, t) }
+                if kept != m { did = true }
             }
             w += 1
         }
@@ -414,7 +422,7 @@ priv const REGION_MAX: u64 = 1024
         let size = Raw.ld32(s + S_SIZE).to_u64()
         let q = first
         let i = n
-        while i > 1 { i -= 1; q += size; Raw.st64(at + i * 8, q) }
+        while i > 1 { i -= 1; q += size; Raw.st64(at + i * 8, q); Raw.st64(q + 8, mark(q)) }
         Raw.st32(s + S_FRESH, Raw.ld32(s + S_FRESH) - n.to_u32())
         Raw.st64(s + S_END, q + size)
     }
@@ -639,7 +647,7 @@ priv const REGION_MAX: u64 = 1024
 /// A block with a mapping of its own: `align` is a power of two.
 @inline(never) @overflow(wrap) fn big(n: u64, align: u64) -> u64 needs { Raw } {
     let g = Raw.g()
-    if n > 0x7fffffffffff0000 { set_errno(ENOMEM); return 0 }
+    if n > TOP || align > TOP - n { set_errno(ENOMEM); return 0 }
     let tp = Raw.tp()
     let size = (n + SPREAD + HEAD + 4095) & 0xfffffffffffff000
     if align > 128 { size = (n + align + SPREAD + HEAD + 4095) & 0xfffffffffffff000 }
@@ -706,6 +714,7 @@ priv const REGION_MAX: u64 = 1024
     Raw.st64(h + S_MAP, m)
     Raw.st64(h + S_MAP_SIZE, size)
     Raw.st64(h + S_REGION, from)
+    Raw.st64(h + S_USER, p)
     p
 }
 
@@ -757,6 +766,8 @@ priv const REGION_MAX: u64 = 1024
     // whether it is the start of a block: a multiple of the size, times its inverse, leaves less than the inverse
     let inverse = Raw.ld32(s + S_INVERSE)
     if (at - s - HEAD).to_u32() * inverse >= inverse { return free_odd(at) }
+    // a block that nobody has had yet
+    if at >= Raw.ld64(s + S_END) { return free_odd(at) }
     // a freed block says so in its second word, which `malloc` clears
     if Raw.ld64(at + 8) == key ^ at { return free_odd(at) }
     Raw.st64(at + 8, key ^ at)
@@ -775,11 +786,13 @@ priv const REGION_MAX: u64 = 1024
     let s = head_of(at)
     if (at & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { return bad_pointer() }
     let size = Raw.ld32(s + S_SIZE).to_u64()
-    if size == 0 { return big_free(s) }
-    if at >= s + HEAD && (at - s - HEAD) % size == 0 && Raw.ld64(at + 8) == mark(at) { return broken() }
-    if (Raw.ld32(s + S_FLAGS) & 1) == 0 || at < s + HEAD { return bad_pointer() }
+    if size == 0 { return if at == Raw.ld64(s + S_USER) { big_free(s) } else { bad_pointer() } }
+    if at < s + HEAD || at >= Raw.ld64(s + S_END) { return bad_pointer() }
     let p = s + HEAD + (at - s - HEAD) / size * size
-    if Raw.ld64(p + 8) == mark(p) { return broken() }
+    if at == p { return broken() }
+    // only an address that `aligned` gave out has this before it, and only until it is freed
+    if Raw.ld64(at - 8) != mark_middle(at) { return if Raw.ld64(p + 8) == mark(p) { broken() } else { bad_pointer() } }
+    Raw.st64(at - 8, 0)
     Raw.st64(p + 8, mark(p))
     keep(p, Raw.ld32(s + S_CLASS).to_u64())
 }
@@ -892,12 +905,22 @@ priv const REGION_MAX: u64 = 1024
     size - (off - ((off * Raw.ld32(s + S_INVERSE).to_u64()) >> 32) * size)
 }
 
+/// Whether the program has the address `p`, whose slab's words are at `s`: it was given out and not freed since.
+@overflow(wrap) fn is_out(p: u64, s: u64) -> bool needs { Raw } {
+    if (p & 15) != 0 || Raw.ld64(s + S_MAGIC) != mark(s) { return false }
+    let size = Raw.ld32(s + S_SIZE).to_u64()
+    if size == 0 { return p == Raw.ld64(s + S_USER) }
+    if p < s + HEAD || p >= Raw.ld64(s + S_END) { return false }
+    if (p - s - HEAD) % size == 0 { Raw.ld64(p + 8) != mark(p) } else { Raw.ld64(p - 8) == mark_middle(p) }
+}
 @export("blc_realloc") @overflow(wrap) pub fn c_realloc(p: u64, n: u64) -> u64 needs { Raw } {
     if p == 0 { return c_malloc(n) }
     if n == 0 { c_free(p); return 0 }
+    if n > TOP { set_errno(ENOMEM); return 0 }
+    let s = head_of(p)
+    if !is_out(p, s) { broken() }
     let have = c_malloc_usable_size(p)
     if n <= have && (have <= 128 || n > have / 2) { return p }
-    let s = head_of(p)
     if Raw.ld32(s + S_SIZE) == 0 && n > SMALL_MAX && s == words(Raw.ld64(s + S_MAP)) {
         // a mapping grows where it is, or moves without copying a byte
         let m = Raw.ld64(s + S_MAP)
@@ -914,7 +937,7 @@ priv const REGION_MAX: u64 = 1024
                 Raw.st32(s + S_FLAGS, 0)
                 return p
             }
-        } else if n < 0x7fffffffffff0000 && (size > BIG_CLASSED || old > BIG_CLASSED) {
+        } else if size > BIG_CLASSED || old > BIG_CLASSED {
             let r = Raw.sys5(25, m, old, size, 0, 0)
             if r > 0 { Raw.st64(s + S_MAP_SIZE, size); Raw.st32(s + S_FLAGS, 0); return p }
             // mappings over 1 MiB start at a multiple of that, so their words are always at the start
@@ -927,6 +950,7 @@ priv const REGION_MAX: u64 = 1024
                     Raw.st64(to + S_MAP_SIZE, size)
                     Raw.st32(to + S_FLAGS, 0)
                     Raw.st64(to + S_REGION, 0)
+                    Raw.st64(to + S_USER, to + lead)
                     return to + lead
                 }
                 let _ = Raw.sys2(11, to, size)
@@ -946,14 +970,14 @@ priv const REGION_MAX: u64 = 1024
     // at least one byte, or the address could be the next block's
     let p = take((if n == 0 { 1 } else { n }) + align - 16)
     if p == 0 { return 0 }
-    let s = head_of(p)
     let q = (p + align - 1) & (0 - align)
-    if q != p { Raw.st32(s + S_FLAGS, Raw.ld32(s + S_FLAGS) | 1) }
+    if q != p { Raw.st64(q - 8, mark_middle(q)) }
     q
 }
 @export("blc_memalign") @overflow(wrap) pub fn c_memalign(align: u64, n: u64) -> u64 needs { Raw } {
+    if align > 0x8000000000000000 { set_errno(EINVAL); return 0 }
     let a: u64 = 16
-    while a < align && a < 0x4000000000000000 { a = a * 2 }
+    while a < align { a = a * 2 }
     aligned(a, n)
 }
 @export("blc_aligned_alloc") @overflow(wrap) pub fn c_aligned_alloc(align: u64, n: u64) -> u64 needs { Raw } {
