@@ -456,6 +456,8 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
     if x == -1.0 { return if n < 0 { pole(false) } else { 0.0 } }
     if size_bits(x) == INF { return if n < 0 { 0.0 } else { x } }
     if x == 0.0 { return 1.0 }
+    // the largest number and 1 are more than the largest, if the program rounds up
+    if n == 1 { let r = Raw.hide(x) + 1.0; if size_bits(r) == INF { set_errno(ERANGE) }; return r }
     let (h, l) = if size_bits(x) < 0x3c90000000000000 { (x, 0.0f64) } else { pair_log1p(x) }
     power_of(h, l, n, false)
 }
