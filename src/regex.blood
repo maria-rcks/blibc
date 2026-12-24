@@ -610,6 +610,8 @@ struct Comp { p: u64, end: u64, out: u64, n: u32, cap: u32, sets: u64, setn: u32
 
 priv const D_USED: u64 = 0         // u32: bytes in use
 priv const D_WIDE: u64 = 4         // u32: characters are UTF-8
+priv const D_START: u64 = 8        // u16 each: the set at the start of a search, for each kind of what comes before
+priv const D_START_ONE: u64 = 18   // the same for the longest match from one place
 priv const D_FIRST: u64 = 32
 priv const D_NEXT: u64 = 0         // in a set: 256 bytes, the text's end, and its end with REG_NOTEOL, u16 each
 priv const D_COUNT: u64 = 516      // u32: steps
@@ -665,6 +667,18 @@ priv const AT_END_NOT: u32 = 0xfffffffe
     Raw.st32(d + D_USED, (used + bytes).to_u32());
     (used / 32).to_u32() | empty
 }
+/// The set at a start, where `prev` comes before: at `slot` once it was needed.
+@inline(always) @overflow(wrap) fn set_first(h: u64, slot: u64, rp: u64, count: u32, prev: u32) -> u32 needs { Raw } {
+    let at = slot + (prev & 7).to_u64() * 2
+    let known = Raw.ld16(Raw.ld64(h + H_TABLE) + at).to_u32()
+    if known != 0 { return known }
+    Raw.st16(rp, 0)
+    let e = set_find(h, rp, count, prev)
+    Raw.st16(Raw.ld64(h + H_TABLE) + at, e.to_u16());
+    e
+}
+/// Forgets every set.
+@overflow(wrap) fn sets_clear(d: u64, wide: bool) needs { Raw } { let _ = fill(d, 0, D_FIRST); Raw.st32(d + D_USED, D_FIRST.to_u32()); Raw.st32(d + D_WIDE, if wide { 1 } else { 0 }) }
 /// Where the set `from` goes on `v`. 0 when the table is full; `room` holds 16 bytes for each step.
 @inline(never) @overflow(wrap) fn set_step(t: Subject, from: u32, v: u32, room: u64) -> u32 needs { Raw } {
     let h = t.h
@@ -734,8 +748,7 @@ priv const AT_END_NOT: u32 = 0xfffffffe
 }
 /// The end of the longest match that starts at `p`: 0 if there is none, 1 if the table is full.
 @overflow(wrap) fn table_longest(t: Subject, start: u64, wide: bool, rp: u64) -> u64 needs { Raw } {
-    Raw.st16(rp, 0)
-    let e = set_find(t.h, rp, 1, kind_before(t, start) | 8)
+    let e = set_first(t.h, D_START_ONE, rp, 1, kind_before(t, start) | 8)
     let p = start
     let last: u64 = 0
     loop {
@@ -759,11 +772,10 @@ priv const AT_END_NOT: u32 = 0xfffffffe
         if d == 0 { Raw.ast32(h + H_LOCK, 0); return (2, start, 0) }
         Raw.st64(h + H_TABLE, d)
         Raw.st32(h + H_TABLE_SIZE, 16384)
-        Raw.st32(d + D_USED, D_FIRST.to_u32())
+        sets_clear(d, wide)
     }
     if (Raw.ld32(Raw.ld64(h + H_TABLE) + D_WIDE) != 0) != wide || Raw.ld32(Raw.ld64(h + H_TABLE) + D_USED).to_u64() > TABLE_MOST - 65536 {
-        Raw.st32(Raw.ld64(h + H_TABLE) + D_USED, D_FIRST.to_u32())
-        Raw.st32(Raw.ld64(h + H_TABLE) + D_WIDE, if wide { 1 } else { 0 })
+        sets_clear(Raw.ld64(h + H_TABLE), wide)
     }
     let (r, from) = table_walk(t, start, wide)
     let to: u64 = 0
@@ -786,8 +798,7 @@ priv const AT_END_NOT: u32 = 0xfffffffe
     let bol = Raw.ld32(h + H_BOL) != 0
     let first = Raw.ld32(h + H_FIRST)
     let prev = kind_before(t, start)
-    Raw.st16(rp, 0)
-    let e = set_find(h, rp, if bol { 1 } else { 0 }, prev)
+    let e = set_first(h, D_START, rp, if bol { 1 } else { 0 }, prev)
     if e == 0 { return (2, start) }
     let p = start
     let from = start
