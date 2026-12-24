@@ -658,6 +658,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
             if a > align { align = a }
             if (a & (a - 1)) != 0 || a > 0x40000000 || ((v - Raw.ld64(p + 8)) & 4095) != 0 || v < last { return Raw.at("a segment is not aligned\0") }
             if (Raw.ld32(p + 4) & 3) == 3 { return Raw.at("a segment is writable and executable, which is refused\0") }
+            if (Raw.ld32(p + 4) & 1) != 0 && file != mem { return Raw.at("a part of its code is not in the file\0") }
             if low == std.u64.MAX { first_whole = file == mem; first_at = Raw.ld64(p + 8) & 0xfffffffffffff000; let f = Raw.ld32(p + 4); first_rights = (((f >> 2) & 1) | (f & 2) | ((f & 1) << 2)).to_u64() }
             else if (v & 0xfffffffffffff000) > ((last + 4095) & 0xfffffffffffff000) { gap = true }
             // two segments in one page: it can only be the same page of the file
@@ -1352,17 +1353,31 @@ priv const FOUND_SIZE: u64 = 512
 
 // --- constructors and destructors
 
-/// Whether an address can be called: code of this module, or the beginning of a function that another one offers. The middle of
-/// some other library's code is where a damaged file may lead by chance.
-@overflow(wrap) fn is_code(m: u64, f: u64) -> bool needs { Raw } {
+/// Whether the address in a list of functions can be called: code of this module, or a function of another one, but then only its
+/// beginning, and only when a relocation asked for it by name. A number that a damaged file shifted can lead there by chance.
+@overflow(wrap) fn is_code(m: u64, slot: u64) -> bool needs { Raw } {
+    let f = Raw.ld64(slot)
     if segment_holds(m, f, 1, 1, 0) { return true }
+    if !asked_by_name(m, slot) { return false }
     let x = Raw.ld64(Raw.g() + G_MODULES)
     while x != 0 { if segment_holds(x, f, 1, 1, 0) { let t = nearest(x, f); return t != 0 && Raw.ld64(x + M_ADDR) + Raw.ld64(t + 8) == f }; x = Raw.ld64(x + M_NEXT) }
     false
 }
+@inline(never) @overflow(wrap) fn asked_by_name(m: u64, slot: u64) -> bool needs { Raw } {
+    for i in 0..2 {
+        let r = want(m, if i == 0 { D_RELA } else { D_JMPREL })
+        let end = if r == 0 { 0 } else { r + want(m, if i == 0 { D_RELASZ } else { D_PLTRELSZ }) / 24 * 24 }
+        while r < end {
+            let kind = Raw.ld64(r + 8) & 0xffffffff
+            if Raw.ld64(m + M_ADDR) + Raw.ld64(r) == slot && Raw.ld64(r + 8) >> 32 != 0 && (kind == 1 || kind == 6 || kind == 7) { return true }
+            r += 24
+        }
+    }
+    false
+}
 @overflow(wrap) fn check_calls(m: u64, list: u64, size: u64) needs { Raw } {
     if list == 0 { return }
-    for i in 0..size / 8 { let f = Raw.ld64(list + i * 8); if f != 0 && f != std.u64.MAX && !is_code(m, f) { cannot_start(Raw.ld64(m + M_NAME), Raw.at(": a function to run at its start or end is not code\0"), 0, 0) } }
+    for i in 0..size / 8 { let f = Raw.ld64(list + i * 8); if f != 0 && f != std.u64.MAX && !is_code(m, list + i * 8) { cannot_start(Raw.ld64(m + M_NAME), Raw.at(": a function to run at its start or end is not code\0"), 0, 0) } }
 }
 @overflow(wrap) fn run_words(m: u64, at: u64, size: u64) needs { Raw } {
     let p = want(m, at)
