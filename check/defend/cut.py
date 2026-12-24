@@ -8,6 +8,7 @@ CUTS = {
         ('Raw.ld64(m + M_FIXED_SIZE) != 0 && to > from &&', 'false &&'),
         ('if kind == 0x6474e551 && (Raw.ld32(p + 4) & 1) != 0 {', 'if false {'),
         ('if (Raw.ld32(p + 4) & 3) == 3 {', 'if false {'),
+        ('if (Raw.ld32(p + 4) & 1) != 0 && file != mem {', 'if false {'),
         ('if want(m, D_TEXTREL) != 0 || (want(m, D_FLAGS) & 4) != 0 {', 'if false {'),
         ('if Raw.ld32(g + G_SECURE) != 0 { library_path = 0; drop_variables(envp); hold_std_fds() }', ''),
         ('preload_list(program, list, length(list), Raw.ld32(Raw.g() + G_SECURE) != 0)', 'preload_list(program, list, length(list), false)'),

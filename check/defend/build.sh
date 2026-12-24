@@ -10,4 +10,4 @@ extern char **environ; int main(void) { for (char **e = environ; *e; e++) puts(*
 # for the search byte by byte: with every kind of table, of relocation and of hash between them
 gcc -O1 -w sweep.c -o sweep; $g -nostartfiles -shared -fPIC -DSECOND small.c -o second.so; $g -nostartfiles -DSTART small.c -o start; echo 'ONE { global: ups; work; list; local: *; }; TWO { global: own; chosen; both; maybe; table; } ONE;' >small.map
 $g -shared -fPIC small.c -o small1.so; $g -shared -fPIC -mtls-dialect=gnu2 -DMORE small.c -o small2.so -Wl,--hash-style=sysv,-z,lazy,-soname,small2.so.1,-rpath,'$ORIGIN/none',--version-script,small.map
-$g -shared -fPIC -DMORE small.c -o small3.so -Wl,--hash-style=gnu,-z,now,-z,pack-relative-relocs,-Bsymbolic,--disable-new-dtags,-rpath,'$ORIGIN/none',--version-script,small.map
+$g -shared -fPIC -mtls-dialect=gnu2 -DMORE small.c -o small3.so -Wl,--hash-style=gnu,-z,now,-z,pack-relative-relocs,-Bsymbolic,--disable-new-dtags,-rpath,'$ORIGIN/none',--version-script,small.map

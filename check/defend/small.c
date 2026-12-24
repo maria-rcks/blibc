@@ -1,5 +1,6 @@
-/* Three small libraries, whose tables check/defend/sweep.c changes byte by byte, one that asks
-   for their names, and a program that only starts. These two have no start-up code of gcc's, which calls names that a damaged
+/* Three small libraries, whose tables check/defend/sweep.c changes byte by byte. What they take from others must
+   be harmless with any arguments, because a changed byte can make a constructor of it. Then one that asks for their names, and a
+   program that only starts. These two have no start-up code of gcc's, which calls names that a damaged
    library may offer */
 extern int getppid(void);
 #ifdef START
