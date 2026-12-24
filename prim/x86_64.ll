@@ -710,6 +710,12 @@ define i32 @blp_anyz128_v3(i64 %p, i8 %c) #2 {
 ; AVX-512, 64 bytes at a time. In machine code because it must stay in registers 16 to 31: only those
 ; need no clearing before code that uses the older ones, and nothing in LLVM's IR can ask for them.
 ; Different or zero in %p, one bit for each byte.
+; strlen's form in crt/text.s
+declare hidden i64 @blc_strlen_v4(i64)
+define i64 @blp_length_v4(i64 %s) alwaysinline nounwind {
+  %n = call i64 @blc_strlen_v4(i64 %s)
+  ret i64 %n
+}
 ; the first look of a comparison takes 32 bytes: with 64, one of the two would nearly always be across two cache lines
 define i64 @blp_nez32_v4(i64 %p, i64 %q) #0 {
   %r = call i64 asm sideeffect "vmovdqu64 ($1), %ymm16; vptestmb %ymm16, %ymm16, %k1; vpcmpeqb ($2), %ymm16, %k2 {%k1}; kmovd %k2, ${0:k}; incl ${0:k}", "=r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)

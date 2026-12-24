@@ -100,6 +100,7 @@ extern service Raw {
     fn ne32_if_v3(p: u64, q: u64, n: u64) -> u32 = "blp_ne32_if_v3"
     fn nez32_if_v3(p: u64, q: u64) -> u32 = "blp_nez32_if_v3"
     // AVX-512: registers 16 to 31 only
+    fn length_v4(s: u64) -> u64 = "blp_length_v4"
     /// 0 when all 32 are equal and not zero; the lowest bit set is the first place where they aren't.
     fn nez32_v4(p: u64, q: u64) -> u64 = "blp_nez32_v4"
     fn nez64_v4(p: u64, q: u64) -> u64 = "blp_nez64_v4"

@@ -60,6 +60,8 @@ fn length_v3(s: u64) -> u64 needs { Raw } { length_wide(s) }
 }
 @export("blc_strlen") @inline(never) pub fn c_strlen(s: u64) -> u64 needs { Raw } { if v3() { length_v3(s) } else { length_v1(s) } }
 @inline(always) pub fn length(s: u64) -> u64 needs { Raw } { c_strlen(s) }
+/// The same for texts that tend to be long, by the form in crt/text.s if the processor is known to have AVX-512.
+@inline(always) pub fn long_length(s: u64) -> u64 needs { Raw } { if (Raw.ld64(Raw.g()) & CPU_V4) != 0 { Raw.length_v4(s) } else { c_strlen(s) } }
 
 // From here on, the searches for AVX2 go on after the first looks of the function that was called: the first 64 bytes are known to
 // hold nothing, unless they go over the end of a page.
@@ -1021,7 +1023,7 @@ fn strncmp_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } { strncmp_long_v3(a, 
         let (at, done) = if v3() { near_v3(h, x) } else { near_v1(h, x) }
         if done { return at }
     }
-    search(h, length(h), x, length(x))
+    search(h, long_length(h), x, length(x))
 }
 /// The first 64 bytes, before anybody knows how long the two are: where are the needle's first two bytes? Answers false when a
 /// few of these places weren't the needle, or it isn't there and the text goes on.

@@ -1031,7 +1031,7 @@ priv const REG_WORDS: str = "Success\0No match\0Invalid regular expression\0Inva
 @export("blc_regexec") @overflow(wrap) pub fn c_regexec(r: u64, s: u64, count: u64, out: u64, eflags: u32) -> i32 needs { Raw } {
     // REG_STARTEND: the text is a part of `s`, and `out` says which
     if (eflags & 4) != 0 { return execute(r, s, s + Raw.ld32(out).to_u64(), s + Raw.ld32(out + 4).to_u64(), count, out, eflags) }
-    execute(r, s, s, s + length(s), count, out, eflags)
+    execute(r, s, s, s + long_length(s), count, out, eflags)
 }
 /// The two tables are only there if a program of GNU's interface made them.
 @export("blc_regfree") @overflow(wrap) pub fn c_regfree(r: u64) needs { Raw } { if Raw.ld64(r) != 0 { c_free(Raw.ld64(Raw.ld64(r) + H_TABLE)) }; Raw.pub_free(Raw.ld64(r)); Raw.st64(r, 0); Raw.pub_free(Raw.ld64(r + 32)); Raw.st64(r + 32, 0); Raw.pub_free(Raw.ld64(r + 40)); Raw.st64(r + 40, 0) }
