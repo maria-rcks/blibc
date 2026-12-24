@@ -51,7 +51,7 @@ namespace libc;
     if ix * 2 == 0 { return (false, 0, pole(true).to_f32()) }
     if ix == 0x7f800000 { return (false, 0, x) }
     if ix > 0x7f800000 { return (false, 0, no_answer(Raw.from32(x)).to_f32()) }
-    (true, bits32(x * 8388608.0) - (23u32 << 23), 0.0)
+    (true, bits32((Raw.hide(Raw.from32(x)) * 8388608.0).to_f32()) - (23u32 << 23), 0.0)
 }
 @export("blc_logf") pub fn c_logf(x: f32) -> f32 needs { Raw } {
     let (fine, ix, end) = log_start(x)
@@ -82,7 +82,7 @@ namespace libc;
             if kind == 1 { sign = 0x10000 }
             ix = ix & 0x7fffffff
         }
-        if ix < 0x00800000 { ix = (bits32(real32(ix) * 8388608.0) & 0x7fffffff) - (23u32 << 23) }
+        if ix < 0x00800000 { ix = (bits32((Raw.hide(Raw.from32(real32(ix))) * 8388608.0).to_f32()) & 0x7fffffff) - (23u32 << 23) }
     }
     let (r, k, l) = log_float(ix, Raw.m_log2f_tab())
     let r2 = r * r
