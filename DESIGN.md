@@ -54,15 +54,15 @@ Each hot function has a form for any x86-64 and one for AVX2, and most string fu
 
 The eleven functions for texts and memory that programs call most have three whole forms, in machine code (`crt/text.s`), and their public names are IFUNCs: the program's start or the loader binds each name to one form, once. The branch this library used before costs one or two of the five to eight cycles that such a call takes. Binding costs a program that uses them a few microseconds at its start, and others nothing. The table is read-only afterwards. The library's own calls go to the forms in `src/string.blood`, which still ask each time: they run before anything is bound, and the smallest programs never ask the processor at all. `check/strings.sh` compares every form with the system's functions.
 
-Why assembly in a library written in Blood: LLVM's code for the first look has an instruction or two more than it needs ([docs/first-look.md](docs/first-look.md)), and most calls take only that look. A build with `TEXT=blood` leaves `crt/text.s` out and takes the same functions, in the same three forms, from `src/bound.blood`. Nothing else changes, and the same checks pass. The text rows of commit 9763ac6 both ways, in turns on one machine, against the best of glibc, musl and LLVM:
+Why assembly in a library written in Blood: LLVM's code for the first look has an instruction or two more than it needs ([docs/first-look.md](docs/first-look.md)), and most calls take only that look. A build with `TEXT=blood` leaves `crt/text.s` out and takes the same functions, in the same three forms, from `src/bound.blood`. Nothing else changes, and the same checks pass. The text rows of commit e343a5a both ways, in turns on one machine, against the best of glibc, musl and LLVM:
 
 | 241 rows each | with assembly: won, level, lost | without: won, level, lost | time with, as a part of time without |
 |---|--:|--:|--:|
-| AVX-512 | 119, 72, 50 | 85, 68, 88 | 0.94 |
-| AVX2 | 43, 83, 115 | 56, 76, 109 | 1.01 |
-| neither | 106, 66, 69 | 44, 46, 151 | 0.82 |
+| AVX-512 | 107, 73, 61 | 85, 65, 91 | 0.97 |
+| AVX2 | 74, 70, 97 | 46, 43, 152 | 0.92 |
+| neither | 88, 58, 95 | 60, 48, 133 | 0.90 |
 
-The last column is the middle over all rows. With AVX2 only `strcpy` gains clearly (0.77), and sizes up to 64 bytes lose about 6%, which is as much as rows with the same code on both sides moved.
+The last column is the middle over all rows. `strcpy` and `strcmp` gain the most, 0.69 to 0.90 in all three forms. The same measurement of the same functions at commit 29491a9 gave 0.94, 1.01 and 0.82, so a few percent in one row of this table mean nothing. In particular, whether the AVX2 forms gain as a whole is not settled.
 
 Programs that bring IFUNCs of their own are served.
 

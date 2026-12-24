@@ -6,7 +6,7 @@ blibc against the best of glibc, musl, LLVM's libc, mimalloc, jemalloc and tcmal
 
 | | |
 |---|---|
-| Commit | ee80683, 2026-12-23 |
+| Commit | a8055cd, 2026-12-23 |
 | Machine | virtual, AMD EPYC, 16 processors, Linux 6.8, always this size |
 | Rows won | 184 of 878, against the best opponent in each row |
 | Held-back inputs (`SET 2`) | 162 of 821 won |
@@ -71,7 +71,7 @@ Nanoseconds an operation, all threads together, old and new in turn, middle of 5
 21. **A program with nothing but short texts asks the processor too.** Asking takes 5 to 9 µs under a hypervisor, so it waited for a block of a few hundred bytes or for mathematics. Programs that never had one ran the plain forms to their end, and nothing of steps 4 and 15 reached them. The tests of single functions hid that, because they handle long blocks first; the profile of busybox's `sh` showed it. Now the plain forms count, and the 4,096th call asks. `sh` 54.7 → 47.9 ms at best (glibc 46.4).
 
 22. **Processors with AVX2 and without AVX-512 get their first looks in the called function too.** After the correction below, these rows were the furthest behind: a short text went through a second function before it was looked at. Now `strcmp`, `strncmp` and `strchr` look at 64 bytes there in two steps, `memchr` in one, and `memcmp` compares up to 32 bytes at once and cuts off the rest with a mask. Recorded calls without AVX-512, ns, old → new (glibc): `strchr` in bash 3.0 → 2.4 (2.4), `memchr` in coreutils 3.1 → 2.5 (2.4) and in T3 Code 3.7 → 2.8 (2.9), `strcpy` in bash 4.8 → 3.5 (2.9), `memcmp` in python3 3.0 → 2.7 (2.5). Of the rows for texts and comparisons up to 64 KB, 54 are faster and 3 slower: `memchr` from 256 bytes on, by 6 to 8%. `strlen` stays as it was. With AVX-512 nothing changes.
-    - Not kept: one first look for both kinds of processor (it was on `main` for an hour, as e77d0c0). Without AVX-512 it was the fastest form, level with glibc. But with AVX-512 it made 24 rows up to 64 KB slower, and recorded `strcmp` in bash 2.1 → 2.6. The first weighing had shown no change there, because it took each length from a row of the table, where all calls are alike.
+    - Not kept: one first look for both kinds of processor (it was on `main` for an hour, as 4db6bff). Without AVX-512 it was the fastest form, level with glibc. But with AVX-512 it made 24 rows up to 64 KB slower, and recorded `strcmp` in bash 2.1 → 2.6. The first weighing had shown no change there, because it took each length from a row of the table, where all calls are alike.
     - Not kept either: a look at 16 bytes with SSE2 for everybody, the two looks in a function of their own, and the masked `memcmp` for AVX-512, which costs a cycle there for the check of the page's end.
 
 From here on `bench/table.py --lost` decides the order: it shows how often real programs call each lost row, and puts first what costs them most. A row that nobody was seen to call comes last.
@@ -84,22 +84,22 @@ From here on `bench/table.py --lost` decides the order: it shows how often real 
 
 ## The table after step 11
 
-Commit 8005985: 184 rows won, 253 level, 448 lost. Since then a difference under 5% counts as level: by that count, the start had 111 won, 152 level and 615 lost. Half of the string rows now move under 2.4% between two runs of the same code, and half of the others under 4%, except for threads (15%).
+Commit e8cbcb2: 184 rows won, 253 level, 448 lost. Since then a difference under 5% counts as level: by that count, the start had 111 won, 152 level and 615 lost. Half of the string rows now move under 2.4% between two runs of the same code, and half of the others under 4%, except for threads (15%).
 
 ## The table after step 21
 
-Commit 12c2acf, two passes taken together: 229 rows won, 319 level, 419 lost. 275 of the lost rows are text functions with AVX-512 or AVX2 hidden, 68 are text functions with everything, and 42 are memory, size or page faults. Of the 34 recorded sequences 16 are won and 3 lost: `memchr` and `strncmp` in bash, and `memmove` in sqlite3.
+Commit f4eaf77, two passes taken together: 229 rows won, 319 level, 419 lost. 275 of the lost rows are text functions with AVX-512 or AVX2 hidden, 68 are text functions with everything, and 42 are memory, size or page faults. Of the 34 recorded sequences 16 are won and 3 lost: `memchr` and `strncmp` in bash, and `memmove` in sqlite3.
 A row of one program differed by up to 43% between two passes on this shared host, so the two are pooled: sqlite and Lua's tables each had another winner in each pass, and are level.
 
-**A correction.** From step 4 on, the 241 rows `strings, avx2` were unfair: the benchmark hid AVX-512 from glibc by a setting, but started blibc as it was, with AVX-512. This table first said 68 won, 103 level and 70 lost there, and 275, 336 and 356 in all. With AVX-512 hidden from both it is 22, 86 and 133. The counts of the tables before, 184 won, 253 level and 448 lost at commit 8005985, have the same fault and can't be compared with this one. blibc now has a program of its own for these rows, as it had for those without AVX2.
+**A correction.** From step 4 on, the 241 rows `strings, avx2` were unfair: the benchmark hid AVX-512 from glibc by a setting, but started blibc as it was, with AVX-512. This table first said 68 won, 103 level and 70 lost there, and 275, 336 and 356 in all. With AVX-512 hidden from both it is 22, 86 and 133. The counts of the tables before, 184 won, 253 level and 448 lost at commit e8cbcb2, have the same fault and can't be compared with this one. blibc now has a program of its own for these rows, as it had for those without AVX2.
 
 ## The table after step 22
 
-Commit f085d6a, two passes taken together: 208 rows won, 320 level, 439 lost. With the mathematics that is 231 of 1,194 won, 400 level and 563 behind, where the corrected table before had 252, 399 and 543. Three things moved it. musl and LLVM's libc are opponents in the rows without AVX-512 and without AVX2 now, which costs 4 wins in the first and 21 in the second. Without AVX-512, 52 rows up to 64 KB are faster than at 12c2acf and 4 slower, and against glibc alone blibc is ahead in 37 of the 241 instead of 22. And without AVX2, 39 rows are slower by about a cycle: step 22 put the way for those processors behind one more jump, and only the other two kinds were looked at. That is the next thing to repair.
+Commit d876cad, two passes taken together: 208 rows won, 320 level, 439 lost. With the mathematics that is 231 of 1,194 won, 400 level and 563 behind, where the corrected table before had 252, 399 and 543. Three things moved it. musl and LLVM's libc are opponents in the rows without AVX-512 and without AVX2 now, which costs 4 wins in the first and 21 in the second. Without AVX-512, 52 rows up to 64 KB are faster than at f4eaf77 and 4 slower, and against glibc alone blibc is ahead in 37 of the 241 instead of 22. And without AVX2, 39 rows are slower by about a cycle: step 22 put the way for those processors behind one more jump, and only the other two kinds were looked at. That is the next thing to repair.
 
 ## On Blood 0.0.22
 
-Measured anew first, on processors of the EPYC 9005 series, with the fixes of three independent checks in: aaeef2b had 209 rows won, 289 level and 470 lost, and 374 of the lost ones were text functions.
+Measured anew first, on processors of the EPYC 9005 series, with the fixes of three independent checks in: b0e1249 had 209 rows won, 289 level and 470 lost, and 374 of the lost ones were text functions.
 
 24. **The names of eleven text functions are bound once, to a form in machine code.** Each call asked for the processor first, and LLVM's code for the first look negated masks and shared its ways out through jumps: one to three instructions too many, of the five to eight cycles that nearly every call takes. `crt/text.s` has `strlen`, `memchr`, `strchr`, `strchrnul`, `strcmp`, `strcpy`, `stpcpy`, `memcmp`, `memcpy` and `memset` whole, for every processor, for AVX2 and for AVX-512, and the public names are IFUNCs. A start that needs them costs no more than before, within the noise, and the table is read-only afterwards. Text rows won, level and lost, one pass each: 123, 226, 374 → 233, 283, 207.
     - The sizes that nobody tuned with found five weak spots that the others hid: overlapping copies of 3 bytes, `strcmp` of 400, `memchr` with AVX-512 from 2,500 on, and copies of 150 and of 20,000 bytes.
@@ -120,6 +120,8 @@ Measured anew first, on processors of the EPYC 9005 series, with the fixes of th
 32. **`regexec` remembers the first set of a search.** It was looked up in a list twice a call. Short texts 61 → 47 ns (glibc 46), 20 → 14 (43).
 33. **Fewer instructions in the first look of three functions.** `memchr` up to 64 bytes 1.07 → 0.90 ns (1.10). `strncmp` of one byte, which is every call that bash made here, 1.65 → 0.87 (0.91). `memmove` of 256 bytes that overlap 4.1 → 1.8 (2.1): four small loads came first and were thrown away, after waiting for the writes just before.
 
-Commit 9763ac6, two passes taken together: 360 rows won, 309 level, 299 lost. Commit c735366, before steps 28 to 33, had 334, 402 and 232. The machine was 13 to 18% slower in the later passes, for every library alike, and that moves counts by more than these steps do: the AVX2 forms are the same in both, and had 60 and 64 lost rows in the earlier passes and 79 and 83 in the later ones. So the counts say where the library stands, to about 30 rows in a group, and the times in the steps, measured in turns, say what a step did.
+Commit 29491a9, two passes taken together: 360 rows won, 309 level, 299 lost. Commit bf06516, before steps 28 to 33, had 334, 402 and 232. The machine was 13 to 18% slower in the later passes, for every library alike, and that moves counts by more than these steps do: the AVX2 forms are the same in both, and had 60 and 64 lost rows in the earlier passes and 79 and 83 in the later ones. So the counts say where the library stands, to about 30 rows in a group, and the times in the steps, measured in turns, say what a step did.
+
+Commit e343a5a, four passes taken together: 362 rows won, 367 level, 239 lost. Between it and 29491a9 came no step for speed, but faults found by the check in STATUS.md. The four alone gave 347, 372, 330 and 396 won, and 301, 279, 275 and 259 lost, so the counts moved with the machine: by the times of the other libraries it was 4% slower than for bf06516 and 10% faster than for 29491a9. All four were taken, none was left out. A row counts its best time in all passes, so four of them leave less to chance than two, and more rows end level.
 
 What stays lost for now, and why: blocks taken and freed at once (mimalloc 4.5 ns, here 6.4) pay for the checks of the block's start, its sealed word and a second `free`. The page faults of `mstress` against mimalloc and the memory rows against musl are two ends of one trade.

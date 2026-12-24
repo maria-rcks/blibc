@@ -2,7 +2,7 @@
 
 What `bench/reals.sh` measured, and `bench/table.py` printed: nanoseconds a call, the best of nine batches in each of twelve passes, on 1,024 random arguments of a usual size. All four libraries ran at the same time and took turns on four processors. `x` is the best opponent's time divided by ours: over 1.05 is won, under 0.95 lost, and between them level. A gap means that the library lacks the function.
 
-commit 728a446
+commit 59f5fac
 date 2026-12-23T17:28:55Z
 machine AMD EPYC, 8 processors, Linux 7.0.0-44-generic
 glibc 2.44-6

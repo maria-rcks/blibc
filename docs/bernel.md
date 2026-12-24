@@ -1,6 +1,6 @@
 # What bernel lacks for Debian's programs on blibc
 
-For the kernel of the same family, [bernel](https://github.com/maria-rcks/bernel), at bec6cbc. The system calls that Debian 13's own programs make on blibc were recorded on Linux and compared with the numbers in bernel's `kernel/syscall.blood` and `io/calls.blood`. Then each program ran again on Linux while one call at a time answered `ENOSYS`, as bernel answers for a call it doesn't know. The last column is what changed. None of this ran on bernel itself.
+For the kernel of the same family, [bernel](https://github.com/maria-rcks/bernel), at 12f7bee. The system calls that Debian 13's own programs make on blibc were recorded on Linux and compared with the numbers in bernel's `kernel/syscall.blood` and `io/calls.blood`. Then each program ran again on Linux while one call at a time answered `ENOSYS`, as bernel answers for a call it doesn't know. The last column is what changed. None of this ran on bernel itself.
 
 ## Needed
 
@@ -23,7 +23,7 @@ The output and the exit code stayed the same.
 
 git (init, add, commit, log, clone, push), perl with modules in C and python3 with `sqlite3` make no call that bernel lacks.
 
-blibc itself asks for limits with `prlimit64` (302), which bernel has. Up to 3d91dd2 it used `getrlimit` (97) and `setrlimit` (160), which bernel lacks: threads then got stacks of 16 KB, and `git push` crashed.
+blibc itself asks for limits with `prlimit64` (302), which bernel has. Up to cf1f8fe it used `getrlimit` (97) and `setrlimit` (160), which bernel lacks: threads then got stacks of 16 KB, and `git push` crashed.
 
 ## What the loader uses
 

@@ -1,6 +1,6 @@
 # blibc: where it stands
 
-A static C library for Linux x86-64: 1,817 functions and 843 more names for them, in 1,150 KB of code and tables. **Early work, not ready for real use.** There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **It is new and only for containers.** What runs on it is listed under "Debian programs that start".
+A static C library for Linux x86-64: 1,926 functions and 869 more names for them, in 1,210 KB of code and tables. There is also a shared library, `out/lib/libc.so.6`, which is its own loader. **Both are young: try them in a container or a virtual machine first.** What was checked by somebody else, and what wasn't, is [below](#checked-by-somebody-else). What runs on it is listed under "Debian programs that start".
 
 ## What works
 
@@ -19,7 +19,7 @@ A static C library for Linux x86-64: 1,817 functions and 843 more names for them
 | Programs, signals, terminals, users, mounts, message queues, asynchronous I/O | the usual functions |
 | Mathematics | everything of `<math.h>` and `<fenv.h>` for `double`, `float` and `long double`, the functions of C23 too, and complex numbers. Of `_Float128` the 32 functions that Debian's programs ask for, each rounded as the program has set it. `libm.a` exists so that `-lm` works, and is empty: the functions are in `libc.a` |
 | Loader | needed libraries, versions, `RPATH`, `RUNPATH`, `$ORIGIN`, `ld.so.cache`, preloading, copies, thread-local variables, constructors; `dlopen`, `dlsym`, `dlvsym`, `dladdr`, `dlinfo`, `dl_iterate_phdr`, `_dl_find_object`, with `RTLD_NEXT` and local names. Binding is always immediate. A library stays loaded after `dlclose`. Destructors run in the exact reverse of the constructors, where glibc sorts libraries that don't need each other |
-| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, the rest of `_Float128` mathematics, wide `scanf`, `wordexp`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
+| **Missing** | lazy binding, running the loader as a program (`ldd`), other namespaces with `dlmopen`, message catalogs behind `gettext`, encodings with tables in `iconv`, the rest of `_Float128` mathematics, wide `scanf`, `crypt`, sorting rules of en_US, forced unwinding of C++ frames on cancellation |
 
 ### Names that are there and don't do the work
 
@@ -82,15 +82,27 @@ Where we differ from glibc on purpose:
 - `fgetpwent` and `fgetgrent` leave out the lines for NIS, which begin with `+` or `-`, as `getpwnam` does in both libraries.
 - Ranges such as `[à-ï]` go by character number in every locale. In en_US.UTF-8, glibc goes by its sorting table.
 
-Known limits: `swscanf` counts bytes and not characters in widths and `%n`, which differs beyond ASCII. priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
+Known limits: `swscanf` counts bytes and not characters in widths and `%n`, which differs beyond ASCII. priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
 ### Checked by somebody else
 
-An independent check of c74ce42 found 17 faults, and three more rounds found others, mostly in how damaged library files are loaded. All of those are fixed, each with a case in `check/`. The fourth round, on 3e7ad00, found nothing more at first, and later the fault below: Debian's programs, 2.2 million loads of damaged libraries, and libraries made for that check alone. Not checked by anybody else yet: programs that run for days, and the test suites of SQLite, OpenSSH and curl.
+An independent check of aa2de56 found 17 faults, and three more rounds found others, mostly in how damaged library files are loaded. All of those are fixed, each with a case in `check/`. The fourth round, on c4646e5, found nothing more at first, and later the first fault below: Debian's programs, 2.2 million loads of damaged libraries, and libraries made for that check alone.
+
+A fifth check was for use below logins. It found faults in several builds, each fixed and checked again, and passed commit e343a5a on December 24, 2026: `libc.so.6` with the sha256 `30c2eb6f714a03e9f2a0e0d63522280c10c73e448c07557b5c183746b4e779a2`.
+
+- **On that build:** 1,500 runs of random calls on the records of logins, with records cut short among them, bursts and ends of detached threads, sshd, and libraries at run time.
+- **On b7b8907, which differs only in how one such record is read:** a whole Debian that systemd starts, with real logins; chrony with its seccomp filter, and filters made for the check that end a program at a call glibc doesn't make; detached threads that end during signals, `setuid` and `fork`; random lines for `wordexp`; and this project's own checks, with Debian's programs and damaged libraries.
+- **Not checked by anybody else on it:** processors without AVX-512, which were emulated on an earlier build; the build without assembly (`TEXT=blood`); the numbers for speed; programs that run for days; and the test suites of SQLite, OpenSSH and curl.
+
+The author's own checks passed on that build too. Without assembly, those were `check/all.sh`, `check/dl.sh` and `check/debian.sh`. For processors without AVX-512, eleven of the programs in `check/` ran with QEMU as a Haswell and as a Nehalem, and gave the same answers except where QEMU lacks a system call. No such processor was at hand. The POSIX tests from LTP were last run on an earlier build.
 
 ### Known faults
 
-- Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
+- Fixed on December 24, 2026, and present in earlier versions, ab3c304 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check has passed the fixes.
+- What `popen` and `posix_spawn` start calls `rt_sigaction` before the new program runs, where glibc's `clone3` does without. A filter that forbids that call ends it.
+- `wordexp` has no `%`, `<<`, `==` or `?:` in `$((...))`, and leaves the `~` in `a=~` as it is.
+- Many detached threads made at once take two to three times as long as on glibc.
+- After a burst of threads that detach themselves, some of their stacks stay mapped until the next thread is made or ends.
 - `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory
@@ -158,7 +170,7 @@ glibc's own tools `getent`, `iconv` and `gencat` don't start: they use private p
 
 ### Start-up
 
-Microseconds from `vfork` to `waitpid` above an assembly program that only exits. Middle of six passes of 4,000 starts each, in random order on one core, commit 8005985; in brackets the lowest and highest pass. Every defence listed above is in.
+Microseconds from `vfork` to `waitpid` above an assembly program that only exits. Middle of six passes of 4,000 starts each, in random order on one core, commit e8cbcb2; in brackets the lowest and highest pass. Every defence listed above is in.
 
 | | Memory, `snprintf`, `puts` | Only `write` | System calls of the first |
 |---|---|---|---|
