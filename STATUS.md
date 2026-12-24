@@ -81,7 +81,7 @@ Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused
 
 ### Known faults
 
-An independent check of c74ce42 found these. Each has a fix now, and a case in `check/faults.c` that fails without it. They stay in this list until a second check has confirmed that they are gone. Until then, don't use blibc where a login or a secret is at stake.
+An independent check of c74ce42 found these. Each has a fix now, and a case in `check/faults.c`, or for `res_send` in `check/net.sh`. They stay in this list until a second check has confirmed that they are gone. Until then, don't use blibc where a login or a secret is at stake.
 
 - `res_send` writes past its buffer when a query of more than about 530 bytes goes over TCP.
 - `realloc` with a size close to `SIZE_MAX` can succeed, and `posix_memalign` with a huge size crashes.
