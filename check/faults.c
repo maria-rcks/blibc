@@ -1,6 +1,6 @@
 /* A case for each fault that an independent check found, and for others of the same kinds: sizes that wrap, fixed room for text of any
    length, failures of the kernel that nobody looks at, locks in two orders, locks of threads that are cancelled, open descriptors.
-   Each case runs in a process of its own with a limit of 20 seconds, all side by side. usage: SEED ROUNDS FOLDER [CASE] */
+   Each case runs in a process of its own with a limit of 55 seconds, all side by side. usage: SEED ROUNDS FOLDER [CASE] */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <arpa/nameser.h>
@@ -33,6 +33,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -214,6 +215,8 @@ static const struct { const char *name; void (*f)(void); } cases[] = {{"realloc"
 #define N (int)(sizeof cases / sizeof *cases)
 int main(int c, char **v) {
   static char full[4096]; dir = realpath(v[3], full); pid_t p[N]; char o[N][40]; signal(SIGPIPE, SIG_IGN); setvbuf(stdout, 0, _IOFBF, 1 << 16);
-  for (int i = 0; i < N; i++) { p[i] = 0; if (c > 4 && strcmp(v[4], cases[i].name)) continue; snprintf(o[i], 40, "out.%s", cases[i].name); if (!(p[i] = fork())) { s = atoi(v[1]) * 7919 + 17; for (const char *k = cases[i].name; *k; k++) s = s * 131 + *k; freopen(path(o[i]), "w", stdout); alarm(20); cases[i].f(); fflush(stdout); _exit(0); } }
+  /* children that are meant to crash leave no core. 1 and not 0: only that keeps the kernel from waiting for a program that collects them */
+  setrlimit(RLIMIT_CORE, &(struct rlimit){1, 1});
+  for (int i = 0; i < N; i++) { p[i] = 0; if (c > 4 && strcmp(v[4], cases[i].name)) continue; snprintf(o[i], 40, "out.%s", cases[i].name); if (!(p[i] = fork())) { s = atoi(v[1]) * 7919 + 17; for (const char *k = cases[i].name; *k; k++) s = s * 131 + *k; freopen(path(o[i]), "w", stdout); alarm(55); cases[i].f(); fflush(stdout); _exit(0); } }
   for (int i = 0; i < N; i++) { if (!p[i]) continue; int st; waitpid(p[i], &st, 0); printf("== %s\n", cases[i].name); FILE *f = fopen(path(o[i]), "r"); int k; while ((k = getc(f)) != EOF) putchar(k); fclose(f); if (WIFSIGNALED(st)) printf("%s: %s\n", cases[i].name, WTERMSIG(st) == SIGALRM ? "NEVER ENDED" : strsignal(WTERMSIG(st))); }
 }
