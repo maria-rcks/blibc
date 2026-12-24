@@ -81,7 +81,7 @@ pub const G_UTF8: u64 = 7784       // u32: text is UTF-8
 pub const G_MBSTATE: u64 = 7792    // the states of functions that are given none, 32 bytes
 pub const G_VDSO_RES: u64 = 8152   // the same for clock_getres and getcpu
 pub const G_VDSO_CPU: u64 = 8160
-pub const G_LEFT: u64 = 8168       // the last detached thread that ended, whose stack is still there
+pub const G_LEFT: u64 = 8168       // detached threads that ended, whose stacks are still there: a list by T_NEXT
 pub const G_STACK_SIZE: u64 = 8176 // of a thread that says nothing of it, or 0 if nobody asked the kernel yet
 pub const G_GAI: u64 = 8184        // u32: how often a request of getaddrinfo_a has ended
 

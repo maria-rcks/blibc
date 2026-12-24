@@ -276,6 +276,32 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
         let _ = Raw.call1(f, obj)
     }
 }
+/// T_ALIVE of a thread made detached: the kernel doesn't tell when it ends, since nobody can wait for it. Never a thread's number.
+priv const OWN_END: u32 = 0x80000000
+/// Puts a chain of ended threads, tied by T_NEXT, onto the list of those whose stacks are still there.
+@overflow(wrap) fn put_left(first: u64, last: u64) needs { Raw } {
+    let at = Raw.g() + G_LEFT
+    loop {
+        let head = Raw.ald64(at)
+        Raw.st64(last + T_NEXT, head)
+        if Raw.cas64(at, head, first) == head { return }
+    }
+}
+/// Takes down the stacks of detached threads that the kernel is done with. The list is taken whole, so that what is on it is ours alone.
+@inline(never) @overflow(wrap) fn sweep_left() needs { Raw } {
+    let at = Raw.g() + G_LEFT
+    if Raw.ald64(at) == 0 { return }
+    let t = Raw.xchg64(at, 0)
+    let first: u64 = 0
+    let last: u64 = 0
+    while t != 0 {
+        let next = Raw.ld64(t + T_NEXT)
+        if Raw.ald32(t + T_ALIVE) == 0 { let _ = Raw.sys2(11, Raw.ld64(t + T_MAP), Raw.ld64(t + T_MAP_SIZE)) }
+        else { Raw.st64(t + T_NEXT, first); first = t; if last == 0 { last = t } }
+        t = next
+    }
+    if first != 0 { put_left(first, last) }
+}
 @inline(never) @overflow(wrap) fn thread_end() needs { Raw } {
     let g = Raw.g()
     let tp = Raw.tp()
@@ -305,14 +331,18 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     let more = Raw.ld64(tp + T_MORE_KEYS)
     if more != 0 { let _ = Raw.sys2(11, more, MORE_KEYS_SIZE) }
     if Raw.xchg32(tp + T_STATE, TS_ENDED) == TS_DETACHED && Raw.ld64(tp + T_MAP) != 0 {
-        // Nobody will come for the stack, and the kernel still writes to it when the thread is gone. So the next one that ends this way
-        // takes it down: one stack at most waits for that
-        if Raw.ld32(tp + T_ROBUST_ON) != 0 { robust_leave(tp) }
-        let old = Raw.xchg64(g + G_LEFT, tp)
-        if old != 0 {
-            loop { let v = Raw.ald32(old + T_ALIVE); if v == 0 { break }; let _ = Raw.sys6(202, old + T_ALIVE, 0, v.to_u64(), 0, 0, 0) }
-            let _ = Raw.sys2(11, Raw.ld64(old + T_MAP), Raw.ld64(old + T_MAP_SIZE))
+        // Nobody will come for the stack
+        let robust = Raw.ld32(tp + T_ROBUST_ON) != 0
+        if robust { robust_leave(tp) }
+        if Raw.ld32(tp + T_ALIVE) == OWN_END {
+            // nor does the kernel write to it, so it goes before the thread does
+            if robust { let _ = Raw.sys2(273, 0, 24) }
+            Raw.unmap_exit(Raw.ld64(tp + T_MAP), Raw.ld64(tp + T_MAP_SIZE))
         }
+        // The kernel writes to it once the thread is gone, and to tell it not to is a call glibc doesn't make here. So whoever ends this way
+        // later, or makes a thread, takes it down. Nobody waits for that: threads waiting for each other here could end only one by one
+        sweep_left()
+        put_left(tp, tp)
     }
     while true { let _ = Raw.sys1(60, 0) }
 }
@@ -408,6 +438,7 @@ priv const STACK_MIN: u64 = 16384
 @export("blc_pthread_create") @overflow(wrap) pub fn c_pthread_create(out: u64, attr: u64, f: u64, arg: u64) -> i32 needs { Raw } {
     let g = Raw.g()
     first_time()
+    sweep_left()
     let me = Raw.tp()
     let size = if attr != 0 && Raw.ld64(attr + A_SIZE) != 0 { Raw.ld64(attr + A_SIZE) } else { default_stack() }
     let guard = if attr != 0 { (Raw.ld64(attr + A_GUARD) + 4095) & 0xfffffffffffff000 } else { 4096 }
@@ -443,16 +474,18 @@ priv const STACK_MIN: u64 = 16384
     Raw.st64(tp + T_START, f)
     Raw.st64(tp + T_ARG, arg)
     Raw.st32(tp + T_STATE, if attr != 0 { Raw.ld32(attr + A_DETACHED) } else { TS_JOINABLE })
-    Raw.st32(tp + T_ALIVE, 1)
     let strict = attr != 0 && (Raw.ld32(attr + A_EXPLICIT) != 0 || Raw.ld64(attr + A_CPUS) != 0)
+    // one that fails below is waited for
+    let own_end = !strict && Raw.ld32(tp + T_STATE) == TS_DETACHED
+    Raw.st32(tp + T_ALIVE, if own_end { OWN_END } else { 1 })
     Raw.st32(tp + T_GATE, if strict { 1 } else { 0 })
     // its first steps are not for signals, nor are ours while the ring is open
     let all: [u64; 1] = [NOT_IDS]
     let _ = Raw.sys4(14, 0, Raw.at_u64(mut all), tp + T_MASK, 8)
     let mask = Raw.ld64(tp + T_MASK)
     take_lock(g + G_THREADS_LOCK)
-    // VM FS FILES SIGHAND THREAD SYSVSEM SETTLS PARENT_SETTID CHILD_CLEARTID
-    let r = Raw.clone(0x3d0f00, sp, tp + T_TID, tp + T_ALIVE, tp, Raw.thread_entry(), tp)
+    // VM FS FILES SIGHAND THREAD SYSVSEM SETTLS PARENT_SETTID, and CHILD_CLEARTID if someone may wait
+    let r = Raw.clone(if own_end { 0x1d0f00 } else { 0x3d0f00 }, sp, tp + T_TID, tp + T_ALIVE, tp, Raw.thread_entry(), tp)
     if r >= 0 {
         let n = Raw.ld64(me + T_NEXT)
         Raw.st64(tp + T_NEXT, n)
