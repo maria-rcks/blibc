@@ -1,4 +1,4 @@
-; What Blood 0.0.20 has no words for, as functions that always inline: raw loads and stores,
+; What Blood 0.0.22 has no words for, as functions that always inline: raw loads and stores,
 ; system calls, the thread pointer, atomics, calls through a pointer, and vector compares.
 ; Every pointer is an i64. A name that ends in _v3 may use AVX2 and BMI2: only _v3 code calls it.
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"

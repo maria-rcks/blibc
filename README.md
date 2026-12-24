@@ -19,7 +19,7 @@ Fastest in 231 of 1,194 tests, tied in 400, behind in 563. Behind mostly in hand
 ## Build
 
 ```sh
-build/build.sh        # needs Blood 0.0.20, clang, lld and LLVM 18 or newer, Python 3 and binutils
+build/build.sh        # needs Blood 0.0.22, clang, lld and LLVM 18 or newer, Python 3 and binutils
 ```
 
 [Linking a program with it](docs/guide.md#build)

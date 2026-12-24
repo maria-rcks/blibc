@@ -1,6 +1,6 @@
 # A conversion that waits for the call before
 
-A small function of an `f32` that computes in `f64` can be four times slower than it has to be, when it is built for every x86-64 processor (`BLOOD_CPU=generic`). Blood's default build, with AVX2, doesn't have the problem. Found in blibc with Blood 0.0.20; nobody was told of it yet.
+A small function of an `f32` that computes in `f64` can be four times slower than it has to be, when it is built for every x86-64 processor (`BLOOD_CPU=generic`). Blood's default build, with AVX2, doesn't have the problem. Found in blibc with Blood 0.0.22; nobody was told of it yet.
 
 ## The smallest case
 

@@ -10,7 +10,7 @@ A C library for Linux x86-64, written in Blood, for programs that were built for
 
 ## How Blood becomes a C library
 
-Blood 0.0.20 has no mode for code without its runtime, so the build makes one. `build/build.sh` takes about 35 seconds, and with `QUICK=1`, for tests in between, about 20:
+Blood 0.0.22 has no mode for code without its runtime, so the build makes one. `build/build.sh` takes about 35 seconds, and with `QUICK=1`, for tests in between, about 20:
 
 1. `build/roots.py` writes a `main` that calls every `@export`, so that all of them are compiled.
 2. `blood build --emit ir` writes LLVM IR.
@@ -20,7 +20,7 @@ Blood 0.0.20 has no mode for code without its runtime, so the build makes one. `
 
 What the compiler can't do, and what stands in for it:
 
-| Missing in Blood 0.0.20 | Here |
+| Missing in Blood 0.0.22 | Here |
 |---|---|
 | Code without the runtime | the steps above |
 | Raw memory, atomics on an address, system calls, `%fs` | one service, `Raw`: functions of LLVM IR in `prim/x86_64.ll` that always inline, so each costs its instruction |
