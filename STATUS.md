@@ -63,6 +63,7 @@ On a virtual machine, AMD EPYC, 16 cores. `check/all.sh` and the rows that say s
 | Complex numbers, all three types (`check/cplx.sh`): 60,552 special answers beside glibc's, 14,400 random numbers for each function against MPC | special answers as glibc, but for 52 where glibc's are less exact. `double`: `cexp`, `csin`, `ccosh` and the like are wrong by 1.9 units in the last place at most (glibc 2.6), `ctan` and `ctanh` by 4.4 (4.9), `clog`, `csqrt` and the arc functions by 1.1 (4.0) |
 | The mathematics once more, built by an LLVM made eager to do both sides of a branch (`check/order.sh`) | the same values and exception flags, with LLVM 18, 19 and 20. Before this check 2,166 special values depended on LLVM's choices, and 48 on its version |
 | `_Float128`, `jnl` and `ynl` (`check/quads.sh`): 141,384 special values in four rounding modes beside glibc, and random numbers against MPFR and MPC | every one of 32,385 random answers is rounded as it should be. glibc rounds 8,072 of them wrongly. Two to six times as fast as glibc for most functions, slower for `sqrtf128`, `erfcf128`, `lroundf128`, `jnl` and `ynl` |
+| Debian 13's sshd (`check/sshd.sh`): logins by key and by password, a wrong one, exit codes, a terminal, sftp, scp, 20 at once, and the records in utmp and wtmp | the same as on glibc |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:
@@ -88,7 +89,10 @@ An independent check of c74ce42 found 17 faults, and three more rounds found oth
 - Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
 - In a program linked at a fixed place (`-no-pie`), `dlsym` and opened libraries see another address for a library function than the program itself, so comparing two pointers to that function fails.
 - `strtod` and its family mostly ignore the rounding mode set with `fesetround`, and `printf` always does.
-- `login`, `logout` and `logwtmp` are missing. Debian 13's sshd needs them, so with blibc as the system's C library nobody can log in over SSH.
+- After `setvbuf` with a buffer of the program's own, only the first one or two `ungetc` in a row succeed. glibc takes any number.
+- Without AVX2 and rounding up, `pow` of the largest number and 1 is infinite, with `ERANGE`.
+- `strtod` of a number that is just below the normal ones and rounds up to them, such as `2.2250738585072012e-308`, leaves `errno` 0. glibc sets `ERANGE`.
+- `strftime` pads differently when the hour or the day in `struct tm` lies outside its range.
 - `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory

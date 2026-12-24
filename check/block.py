@@ -17,15 +17,20 @@ bad = 0
 spans = sorted((at(n), end, n) for n, end in parts)
 for (a, e, n), (b, _, m) in zip(spans, spans[1:]):
     if e > b: print(f'{n} ({a} to {e}) runs into {m} ({b})'); bad = 1
+# the loader's words and what follows them have names in several files: none may have two
+words = re.findall(r'const (\w+): u64 = (?!5120)(5[12]\d\d|53[0-7]\d)\b', text)
+for n, v in words:
+    others = [m for m, w in words if w == v and m != n]
+    if others: print(f'{n} and {", ".join(others)} are both at {v}'); bad = 1
 # the area for answers that functions keep, Raw.records(): where each part begins and ends
-records = {0: (40, 'getmntent'), 64: (152, 'getpwnam'), 152: (160, 'getpwent'), 192: (280, 'getgrnam'), 280: (288, 'getgrent'), 320: (344, 'getusershell'), 352: (368, 'utmp'), 384: (416, 'syslog'),
+records = {0: (40, 'getmntent'), 64: (152, 'getpwnam'), 152: (160, 'getpwent'), 192: (280, 'getgrnam'), 280: (288, 'getgrent'), 320: (344, 'getusershell'), 352: (384, 'utmp'), 384: (416, 'syslog'),
            448: (464, 'inet_ntoa'), 472: (478, 'ether_aton'), 496: (512, 'hsearch'), 512: (552, 'drand48'), 576: (716, 'random'), 4608: (4992, 'getutxent'), 5120: (9216, "getmntent's text"), 9216: (9234, 'ether_ntoa')}
 last = 0
 for a, (e, n) in sorted(records.items()):
     if a < last: print(f'{n} at {a} runs into the part before it, which ends at {last}'); bad = 1
     last = e
 for n in re.findall(r'Raw\.records\(\) \+ (\d+)', text) + re.findall(r'\(if users \{ (\d+) \} else \{ (?:\d+) \}\)', text) + [str(at(c)) for c in ('LOG', 'R48', 'RT')]:
-    if int(n) not in records and int(n) != 360: print(f'Raw.records() + {n} is no part that check/block.py knows'); bad = 1
+    if int(n) not in records and int(n) not in (360, 368, 376): print(f'Raw.records() + {n} is no part that check/block.py knows'); bad = 1
 # the other rooms, by what each function may write at most: (start, end, who). check/keep.c calls them all and looks
 rooms = {
     'G_SCRATCH, 256 bytes': (256, [(0, 26, 'strerror'), (32, 61, 'strsignal'), (64, 120, 'gmtime and localtime'), (128, 208, 'asctime')]),
