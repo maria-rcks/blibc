@@ -82,8 +82,8 @@ priv const E9: u64 = 1000000000
 }
 
 /// Keeps `n` digits after the point (fewer than none cuts into the whole part), rounding a tie to
-/// the even digit.
-@overflow(wrap) pub fn dec_round(d: Dec, n: i64) -> Dec needs { Raw } {
+/// the even digit. `way` is that of `way_for`: another way than to the nearest if the program has set one.
+@overflow(wrap) pub fn dec_round(d: Dec, n: i64, way: u32) -> Dec needs { Raw } {
     let q = n + 9 * 1000000
     let w = (d.r.to_i64() + 1 + q / 9 - 1000000).to_u64()
     if w.to_i64() >= d.z.to_i64() { return d }
@@ -98,7 +98,7 @@ priv const E9: u64 = 1000000000
     while i < d.z { if Raw.ld32(d.at + i * 4) != 0 { more = true; break }; i += 1 }
     let odd = if unit == E9 { w > a && (Raw.ld32(d.at + w * 4 - 4) & 1) != 0 } else { ((v / unit) & 1) != 0 }
     let half = unit / 2
-    let up = rem > half || (rem == half && (more || odd))
+    let up = if way == 0 { rem > half || (rem == half && (more || odd)) } else { way == 2 && (rem != 0 || more) }
     v -= rem
     if up {
         v += unit
@@ -142,6 +142,8 @@ priv const E9: u64 = 1000000000
 @overflow(wrap) pub fn dec_quick(at: u64, r: u64, m: u64, e: i32, kind: u8, prec: i64) -> (Dec, bool) needs { Raw } {
     let zero = Dec { at: at, a: r, z: r + 1, r: r }
     if m == 0 { return (zero, true) }
+    // this way only knows the nearest
+    if rounding_now() != 0 { return (zero, false) }
     let l = std.u64.leading_zeros(m)
     let w = m << l
     let two = e.to_i64() - l.to_i64()

@@ -289,11 +289,12 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
     let kind = conv | 32
     let p = if prec < 0 { 6 } else { prec }
     let e = dec_exp(d)
+    let way = way_for(sn != 0 && Raw.ld8(sp) == 0x2d)
     let style = kind
     if kind == 0x67 {
         // the shorter of the two forms, with p significant digits
         if p == 0 { p = 1 }
-        d = dec_round(d, p - 1 - e)
+        d = dec_round(d, p - 1 - e, way)
         e = dec_exp(d)
         if e < -4 || e >= p { style = 0x65; p -= 1 } else { style = 0x66; p = p - 1 - e }
         if (flags & L_ALT) == 0 {
@@ -315,8 +316,8 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
             if need < 0 { need = 0 }
             if p > need { p = need }
         }
-    } else if kind == 0x65 { d = dec_round(d, p - e); e = dec_exp(d) }
-    else { d = dec_round(d, p); e = dec_exp(d) }
+    } else if kind == 0x65 { d = dec_round(d, p - e, way); e = dec_exp(d) }
+    else { d = dec_round(d, p, way); e = dec_exp(d) }
 
     let dot = p > 0 || (flags & L_ALT) != 0
     let b: [u8; 24] = [0u8; 24]
@@ -395,7 +396,8 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
         let half = 1u64 << (drop - 1)
         let kept = if drop == 64 { 0 } else { m >> drop }
         let odd = if drop == 64 { (lead_digit & 1) != 0 } else { (kept & 1) != 0 }
-        if rest > half || (rest == half && odd) {
+        let way = way_for(x.neg)
+        if if way == 0 { rest > half || (rest == half && odd) } else { way == 2 && rest != 0 } {
             if drop == 64 { lead_digit += 1 } else { kept += 1; if (kept >> (64 - drop)) != 0 { kept = 0; lead_digit += 1 } }
             if long && lead_digit == 16 { lead_digit = 1; e += 4 }
         }

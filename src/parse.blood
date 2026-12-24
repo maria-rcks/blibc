@@ -248,31 +248,37 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
 }
 
 /// Rounds to `bits` of precision with the smallest exponent `low`. Answers the bits, the exponent of
-/// the last one, and whether something was lost.
-@overflow(wrap) fn round_to(r: Read, bits: i32, low: i32) -> (u64, i32, bool) {
+/// the last one, and whether something was lost. `way`: 0 to the nearest, 1 toward zero, 2 away from it.
+@overflow(wrap) fn round_to(r: Read, bits: i32, low: i32, way: u32) -> (u64, i32, bool) {
     let drop = 64 - bits
     if r.e + drop < low { drop = low - r.e }
     if drop <= 0 {
-        let up = r.half == 2 || (r.half == 1 && (r.m & 1) != 0)
+        let up = if way == 0 { r.half == 2 || (r.half == 1 && (r.m & 1) != 0) } else { way == 2 && r.more }
         let v = if up { r.m + 1 } else { r.m }
         return if up && v == 0 { (1u64 << 63, r.e + 1, true) } else { (v, r.e, r.more) }
     }
-    if drop > 64 { return (0, low, true) }
+    if drop > 64 { return (if way == 2 { 1 } else { 0 }, low, true) }
     let n = drop.to_u64()
     let kept = if n == 64 { 0 } else { r.m >> n }
     let rest = if n == 64 { r.m } else { r.m & ((1u64 << n) - 1) }
     let half = 1u64 << (n - 1)
-    if rest > half || (rest == half && (r.more || (kept & 1) != 0)) { kept += 1 }
+    if way != 0 { if way == 2 && (rest != 0 || r.more) { kept += 1 } }
+    else if rest > half || (rest == half && (r.more || (kept & 1) != 0)) { kept += 1 }
     (kept, r.e + drop, r.more || rest != 0)
 }
+/// How the program has set numbers to be rounded: 0 to the nearest, 1 down, 2 up, 3 toward zero.
+@inline(always) pub fn rounding_now() -> u32 needs { Raw } { (Raw.mxcsr() >> 13) & 3 }
+/// The same as a `way` for a number with this sign.
+pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if now == 0 { 0 } else if (now == 1 && neg) || (now == 2 && !neg) { 2 } else { 1 } }
 @overflow(wrap) fn double_bits(r: Read) -> u64 needs { Raw } {
     let sign: u64 = if r.neg { 0x8000000000000000 } else { 0 }
     if r.kind == 1 { return sign | 0x7ff0000000000000 }
     if r.kind == 2 { return sign | 0x7ff8000000000000 }
     if r.m == 0 { return sign }
-    let (m, e, lost) = round_to(r, 53, -1074)
+    let way = way_for(r.neg)
+    let (m, e, lost) = round_to(r, 53, -1074, way)
     if m == 0x20000000000000 { m = 0x10000000000000; e += 1 }
-    if e > 971 { set_errno(ERANGE); return sign | 0x7ff0000000000000 }
+    if e > 971 { set_errno(ERANGE); return sign | (if way == 1 { 0x7fefffffffffffff } else { 0x7ff0000000000000 }) }
     if m < 0x10000000000000 { if lost { set_errno(ERANGE) }; return sign | m }
     sign | (m & 0xfffffffffffff) | ((e + 1075).to_u64() << 52)
 }
@@ -281,9 +287,10 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     if r.kind == 1 { return sign | 0x7f800000 }
     if r.kind == 2 { return sign | 0x7fc00000 }
     if r.m == 0 { return sign }
-    let (m, e, lost) = round_to(r, 24, -149)
+    let way = way_for(r.neg)
+    let (m, e, lost) = round_to(r, 24, -149, way)
     if m == 0x1000000 { m = 0x800000; e += 1 }
-    if e > 104 { set_errno(ERANGE); return sign | 0x7f800000 }
+    if e > 104 { set_errno(ERANGE); return sign | (if way == 1 { 0x7f7fffff } else { 0x7f800000 }) }
     if m < 0x800000 { if lost { set_errno(ERANGE) }; return sign | m.to_u32() }
     sign | (m.to_u32() & 0x7fffff) | ((e + 150).to_u32() << 23)
 }
@@ -395,7 +402,8 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
 }
 
 @export("blc_strtod") @overflow(wrap) pub fn c_strtod(s: u64, end: u64) -> f64 needs { Raw } {
-    let (b, e) = quick_double(s)
+    // the short way only knows the nearest
+    let (b, e) = if rounding_now() == 0 { quick_double(s) } else { (0u64, 0u64) }
     if e != 0 { if end != 0 { Raw.st64(end, e) }; return std.f64.from_bits(b) }
     slow_double(s, end)
 }
@@ -406,7 +414,7 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     std.f64.from_bits(double_bits(r))
 }
 @export("blc_strtof") @overflow(wrap) pub fn c_strtof(s: u64, end: u64) -> f32 needs { Raw } {
-    let (b, e) = quick_double(s)
+    let (b, e) = if rounding_now() == 0 { quick_double(s) } else { (0u64, 0u64) }
     // the double decides, unless it lies exactly between two floats or outside their normal numbers
     let x = (b >> 52) & 0x7ff
     if e != 0 && (b & 0x1fffffff) != 0x10000000 && (x == 0 || (x > 897 && x < 1150)) { if end != 0 { Raw.st64(end, e) }; return std.f64.from_bits(b).to_f32() }
@@ -426,8 +434,9 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     if r.kind == 1 { m = 1u64 << 63; se = 0x7fff }
     else if r.kind == 2 { m = 3u64 << 62; se = 0x7fff }
     else if r.kind == 0 && r.m != 0 {
-        let (v, e, lost) = round_to(r, 64, -16445)
-        if e > 16320 { set_errno(ERANGE); m = 1u64 << 63; se = 0x7fff }
+        let way = way_for(r.neg)
+        let (v, e, lost) = round_to(r, 64, -16445, way)
+        if e > 16320 { set_errno(ERANGE); if way == 1 { m = std.u64.MAX; se = 0x7ffe } else { m = 1u64 << 63; se = 0x7fff } }
         else {
             m = v
             se = if (v >> 63) != 0 { (e + 16446).to_u32() } else { 0 }
