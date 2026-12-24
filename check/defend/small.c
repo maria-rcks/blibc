@@ -10,6 +10,8 @@ extern int ups __attribute__((weak)); extern int work(void) __attribute__((weak)
 int ups = 1; const char *const table[] = {"a", "b"}; void *list[] = {getppid, &ups}; int work(void) { return ups + getppid(); }
 __attribute__((constructor)) static void first(void) { ups++; } __attribute__((destructor)) static void last(void) { ups--; }
 #ifdef MORE
+/* a constructor by name that another library has: allowed */
+__attribute__((section(".init_array"), used)) static void *named = getppid;
 __thread int own = 5; __thread int zero; int both(void) { return own + zero; } static int one(void) { return 1; } static void *choose(void) { return one; } int chosen(void) __attribute__((ifunc("choose")));
 /* the older forms of a thread-local variable's address: words that the loader fills in */
 __asm__(".pushsection .text\nlea own@tlsgd(%rip), %rdi\nmov zero@gottpoff(%rip), %rax\n.popsection\n"); extern const int away __attribute__((weak)); const int *maybe(void) { return &away; }

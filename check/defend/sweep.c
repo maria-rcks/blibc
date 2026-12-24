@@ -31,6 +31,17 @@ static int harmless(const unsigned char *b, size_t n) { const Elf64_Ehdr *e = (v
   return 1; }
 static void try(int way, char *self, char *other) { alarm(10); if (way < 2) ask(way ? "x.so" : "./w/x.so", other);
   int null = open("/dev/null", O_RDWR); dup2(null, 1); dup2(null, 2); char *args[] = {"start", 0}, *env[] = {"LD_PRELOAD=w/x.so", 0}; execve(self, args, env); _exit(9); }
+/* A constructor that a shifted number, and no name, leads to the start of strlen in the C library: 1 when the loader refuses it, or
+   when this library's constructors aren't set that way. Which byte does that by chance is another one after each build */
+static int aimed(unsigned char *good, size_t n, int g) {
+  Elf64_Ehdr *e = (void *)good; Elf64_Phdr *p = (void *)(good + e->e_phoff); Elf64_Dyn *d = 0; size_t rela = 0, size = 0, list = 0; for (int i = 0; i < e->e_phnum; i++) if (p[i].p_type == PT_DYNAMIC) d = (void *)(good + p[i].p_offset);
+  for (; d && d->d_tag; d++) if (d->d_tag == DT_RELA) rela = d->d_un.d_ptr; else if (d->d_tag == DT_RELASZ) size = d->d_un.d_val; else if (d->d_tag == DT_INIT_ARRAY) list = d->d_un.d_ptr;
+  for (Elf64_Rela *r = (void *)(good + rela); rela && (char *)r < (char *)good + rela + size; r++) if (r->r_info == R_X86_64_RELATIVE && r->r_offset == list) {
+    int back[2], s; pipe(back); long far = 0, was = r->r_addend; pid_t k = fork();
+    if (!k) { void *h = dlopen("./w/x.so", RTLD_NOW); struct link_map *m; if (!h || dlinfo(h, RTLD_DI_LINKMAP, &m)) _exit(1); far = (long)dlsym(RTLD_DEFAULT, "strlen") - (long)m->l_addr; write(back[1], &far, 8); _exit(0); }
+    waitpid(k, &s, 0); close(back[1]); if (read(back[0], &far, 8) != 8) return 0; close(back[0]);
+    size_t at = (char *)&r->r_addend - (char *)good; pwrite(g, &far, 8, at); if (!(k = fork())) _exit(dlopen("./w/x.so", RTLD_NOW) ? 0 : 7); waitpid(k, &s, 0); pwrite(g, &was, 8, at); return WIFEXITED(s) && WEXITSTATUS(s) == 7; }
+  return 1; }
 int main(int c, char **v) {
   int f = open(v[3], O_RDONLY), all = c > 6 && !strcmp(v[6], "all"), workers = atoi(v[5]); struct stat st; fstat(f, &st); size_t n = st.st_size; unsigned char *good = malloc(n), *what = calloc(1, n); if (read(f, good, n) != n) return 9;
   Elf64_Ehdr *e = (void *)good; Elf64_Phdr *p = (void *)(good + e->e_phoff); size_t bytes = 0; memset(what, 1, sizeof *e);
@@ -44,6 +55,7 @@ int main(int c, char **v) {
     long count[4] = {0}, left = 0; size_t nth = 0;
     /* the unchanged file must be taken in every way, or the search says nothing */
     for (int way = 0; way < 3; way++) { pid_t k = fork(); if (!k) try(way, self, other); int s; waitpid(k, &s, 0); if (s) { char line[100]; write(out[1], line, snprintf(line, 100, "BAD the unchanged file, way %d, ends with %x\n", way, s)); _exit(9); } }
+    if (!w && !aimed(good, n, g)) { count[3]++; static const char no[] = "BAD a constructor that is strlen by number was not refused\n"; write(out[1], no, sizeof no - 1); }
     for (size_t i = 0; i < n; i++) if (what[i] == 1 && nth++ % workers == w) for (int x = 1; x < 256; x++) {
       unsigned char o = good[i], b = o ^ x; int few = x == 1 || x == 2 || x == 8 || x == 64 || x == 128 || x == 255 || !b || b == 255 || b == 127; if (!few && !all) continue;
       good[i] = b; int fine = harmless(good, n); good[i] = o; if (!fine) { left++; continue; } pwrite(g, &b, 1, i);
