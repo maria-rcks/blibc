@@ -102,15 +102,62 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
     0
 }
 @inline(always) fn wx_letter(c: u8, first: bool) -> bool { c == 0x5f || (c | 32).wrapping_sub(0x61) < 26 || (!first && is_digit(c)) }
-/// The end of a variable's name that begins at `p`: a digit or `#`, `@`, `*`, `?`, `$`, `!`, `-` is one alone.
-@overflow(wrap) fn wx_name(p: u64, end: u64) -> u64 needs { Raw } {
+/// The end of a variable's name that begins at `p`: one digit, or between braces a number, and `$`, `#`, `@` and `*` are names of their own.
+@overflow(wrap) fn wx_name(p: u64, end: u64, braces: bool) -> u64 needs { Raw } {
     let q = p
+    if p >= end { return p }
+    let c = Raw.ld8(p)
+    if c == 0x24 || c == 0x23 || c == 0x40 || c == 0x2a { return p + 1 }
+    if is_digit(c) { q += 1; while braces && q < end && is_digit(Raw.ld8(q)) { q += 1 }; return q }
     while q < end && wx_letter(Raw.ld8(q), q == p) { q += 1 }
     q
 }
-@overflow(wrap) fn wx_variable(from: u64, n: u64) -> u64 needs { Raw } {
+// the program's own arguments, as they stood at its start: how many, and one of them
+fn wx_argc() -> u64 needs { Raw } { Raw.ld64(Raw.ld64(Raw.g() + G_STACK_END)) }
+@overflow(wrap) fn wx_arg(i: u64) -> u64 needs { Raw } { if i < wx_argc() { Raw.ld64(Raw.ld64(Raw.g() + G_STACK_END) + 8 + i * 8) } else { 0 } }
+@inline(always) fn wx_all(c: u8) -> bool { c == 0x40 || c == 0x2a }
+/// A variable's value, or 0. `room` has 24 bytes for a number. `$@` and `$*` are for wx_args and wx_joined.
+@overflow(wrap) fn wx_variable(from: u64, n: u64, room: u64) -> u64 needs { Raw } {
+    let c = Raw.ld8(from)
+    if is_digit(c) {
+        let i: u64 = 0
+        for k in 0..n { if i < 0x1000000 { i = i * 10 + (Raw.ld8(from + k) - 0x30).to_u64() } }
+        return wx_arg(i)
+    }
+    if c == 0x24 || c == 0x23 {
+        let v = if c == 0x24 { c_getpid().to_u64() } else if wx_argc() == 0 { 0 } else { wx_argc() - 1 }
+        Raw.st8(room + 23, 0)
+        if v == 0 { Raw.st8(room + 22, 0x30); return room + 22 }
+        return put_digits(room + 23, v, 10, false)
+    }
     let e = env_slot(from, n)
     if e == 0 { 0 } else { Raw.ld64(e) + n + 1 }
+}
+/// The arguments, each a word of its own.
+@overflow(wrap) fn wx_args(mut w: Words, quoted: bool) needs { Raw } {
+    let i: u64 = 1
+    while i < wx_argc() && w.err == 0 { if i > 1 { wx_end(mut w) }; wx_value(mut w, wx_arg(i), quoted); i += 1 }
+}
+/// The arguments as one text, with the first character of IFS between them. 0 without memory.
+@overflow(wrap) fn wx_joined(mut w: Words) -> u64 needs { Raw } {
+    let ifs = c_getenv(Raw.at("IFS\0"))
+    let sign: u8 = if ifs == 0 { 0x20 } else { Raw.ld8(ifs) }
+    let n: u64 = 1
+    let i: u64 = 1
+    while i < wx_argc() { n += length(wx_arg(i)) + 1; i += 1 }
+    let t = c_malloc(n)
+    if t == 0 { w.err = 1; return 0 }
+    let to = t
+    i = 1
+    while i < wx_argc() {
+        if i > 1 && sign != 0 { Raw.st8(to, sign); to += 1 }
+        let k = length(wx_arg(i))
+        let _ = copy(to, wx_arg(i), k)
+        to += k
+        i += 1
+    }
+    Raw.st8(to, 0)
+    t
 }
 /// The output of a command, without the ends of lines at its end.
 @overflow(wrap) fn wx_command(mut w: Words, from: u64, n: u64, ticks: bool, quoted: bool) needs { Raw } {
@@ -187,7 +234,7 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
         if bad || (c != 0x2a && c != 0x2f) { return v }
         p += 1
         let u = wx_term(mut p, mut bad, deep)
-        if c == 0x2a { v = v * u } else if u == 0 || (u == -1 && v == 0 - v) { bad = true } else { v = v / u }
+        if c == 0x2a { v = v * u } else if u == 0 || (u == -1 && v == std.i64.MIN) { bad = true } else { v = v / u }
     }
 }
 @overflow(wrap) fn wx_sum(mut p: u64, mut bad: bool, deep: u32) -> i64 needs { Raw } {
@@ -218,13 +265,22 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
 /// `${...}`, whose inside is from `p` to `end`.
 @overflow(wrap) fn wx_braces(mut w: Words, p0: u64, end: u64, quoted: bool, deep: u32) needs { Raw } {
     let p = p0
-    let count = Raw.ld8(p) == 0x23 && p + 1 < end
+    let count = p + 1 < end && Raw.ld8(p) == 0x23
     if count { p += 1 }
-    let q = wx_name(p, end)
-    if q == p { w.err = 5; return }
-    let v = wx_variable(p, q - p)
+    let q = wx_name(p, end, true)
+    if q == p || (count && q != end) { w.err = 5; return }
+    let number: [u8; 24] = [0u8; 24]
+    if !wx_all(Raw.ld8(p)) { wx_braced(mut w, p, q, end, wx_variable(p, q - p, Raw.addr(mut number)), count, quoted, deep); return }
+    if count { wx_value(mut w, wx_variable(p0, 1, Raw.addr(mut number)), true); return }
+    if q == end && (Raw.ld8(p) == 0x40 || !quoted) { wx_args(mut w, quoted); return }
+    let t = wx_joined(mut w)
+    if t != 0 { wx_braced(mut w, p, q, end, t, false, quoted, deep) }
+    c_free(t)
+}
+/// The same, once the name from `p` to `q0` has its value `v`.
+@overflow(wrap) fn wx_braced(mut w: Words, p: u64, q0: u64, end: u64, v: u64, count: bool, quoted: bool, deep: u32) needs { Raw } {
+    let q = q0
     if count {
-        if q != end { w.err = 5; return }
         let b: [u8; 24] = [0u8; 24]
         let e = Raw.addr(mut b) + 23
         let n = if v == 0 { 0 } else { length(v) }
@@ -250,10 +306,11 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
         } else {
             let name = c_malloc(q - p + 1)
             if name == 0 { w.err = 1 } else {
-                let n = wx_name(p, end) - p
+                let n = q0 - p
                 let _ = copy(name, p, n)
                 Raw.st8(name + n, 0)
-                let _ = c_setenv(name, t, 1)
+                // an argument can't be set
+                if wx_letter(Raw.ld8(name), true) { let _ = c_setenv(name, t, 1) }
                 c_free(name)
                 wx_value(mut w, t, quoted)
             }
@@ -286,6 +343,24 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
     Raw.pub_free(s)
     Raw.pub_free(t)
 }
+/// What a sum comes to.
+@overflow(wrap) fn wx_result(mut w: Words, from: u64, end: u64, deep: u32) needs { Raw } {
+    let t = wx_inner(mut w, from, end, deep, false)
+    if t == 0 { return }
+    let i = t
+    let bad = false
+    wx_blank(mut i)
+    let v = if Raw.ld8(i) == 0 { 0 } else { wx_sum(mut i, mut bad, 0) }
+    wx_blank(mut i)
+    if bad || Raw.ld8(i) != 0 { w.err = 5 } else {
+        let b: [u8; 32] = [0u8; 32]
+        let e = Raw.addr(mut b) + 31
+        let s = if v == 0 { Raw.st8(e - 1, 0x30); e - 1 } else { put_digits(e, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false) }
+        if v < 0 { s -= 1; Raw.st8(s, 0x2d) }
+        wx_value(mut w, s, true)
+    }
+    Raw.pub_free(t)
+}
 /// What begins with a `$` at `p`. Answers where it ends.
 @overflow(wrap) fn wx_dollar(mut w: Words, p: u64, end: u64, quoted: bool, deep: u32) -> u64 needs { Raw } {
     let c = if p + 1 < end { Raw.ld8(p + 1) } else { 0 }
@@ -295,37 +370,27 @@ fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
         wx_braces(mut w, p + 2, q, quoted, deep)
         return q + 1
     }
+    // the old way to write a sum, which glibc still takes
+    if c == 0x5b { let q = wx_close(p + 2, end, 0x5b, 0x5d); if q == 0 { w.err = 5; return end }; wx_result(mut w, p + 2, q, deep); return q + 1 }
     if c == 0x28 {
         let q = wx_close(p + 2, end, 0x28, 0x29)
         if q == 0 { w.err = 5; return end }
         if Raw.ld8(p + 2) == 0x28 && Raw.ld8(q - 1) == 0x29 && wx_close(p + 3, end, 0x28, 0x29) == q - 1 {
-            let t = wx_inner(mut w, p + 3, q - 1, deep, false)
-            if t == 0 { return end }
-            let i = t
-            let bad = false
-            wx_blank(mut i)
-            let v = if Raw.ld8(i) == 0 { 0 } else { wx_sum(mut i, mut bad, 0) }
-            wx_blank(mut i)
-            if bad || Raw.ld8(i) != 0 { w.err = 5 } else {
-                let b: [u8; 32] = [0u8; 32]
-                let e = Raw.addr(mut b) + 31
-                let s = if v == 0 { Raw.st8(e - 1, 0x30); e - 1 } else { put_digits(e, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false) }
-                if v < 0 { s -= 1; Raw.st8(s, 0x2d) }
-                wx_value(mut w, s, true)
-            }
-            Raw.pub_free(t)
+            wx_result(mut w, p + 3, q - 1, deep)
             return q + 1
         }
         wx_command(mut w, p + 2, q - p - 2, false, quoted)
         return q + 1
     }
-    let q = wx_name(p + 1, end)
+    let q = wx_name(p + 1, end, false)
     if q == p + 1 {
-        if is_digit(c) { return p + 2 }
         wx_put(mut w, 0x24, true)
         return p + 1
     }
-    let v = wx_variable(p + 1, q - p - 1)
+    if c == 0x40 || (c == 0x2a && !quoted) { wx_args(mut w, quoted); return q }
+    if c == 0x2a { let t = wx_joined(mut w); if t != 0 { wx_value(mut w, t, true) }; c_free(t); return q }
+    let number: [u8; 24] = [0u8; 24]
+    let v = wx_variable(p + 1, q - p - 1, Raw.addr(mut number))
     if v != 0 { wx_value(mut w, v, quoted) } else if (w.flags & WX_UNDEF) != 0 { w.err = 3 }
     q
 }

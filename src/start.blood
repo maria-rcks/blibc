@@ -173,7 +173,8 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
     while Raw.ld64(aux) != 0 { aux += 8 }
     aux += 8
     Raw.st64(g + G_AUXV, aux)
-    Raw.st64(g + G_STACK_END, stack_end)
+    // where the kernel put the number of arguments: what is loaded later is told them too. `stack_end` may lie below, after an alignment
+    Raw.st64(g + G_STACK_END, argv - 8)
     let phdr: u64 = 0
     let phnum: u64 = 0
     let random: u64 = 0
