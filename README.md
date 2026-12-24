@@ -5,7 +5,7 @@
 
 A C library that Linux programs can use in place of glibc, written in [Blood](https://blood-lang.org). busybox, Lua, SQLite, zstd and redis link with it unchanged.
 
-**Do not rely on it yet:** on processors with AVX2 but without AVX-512, comparing zero bytes can crash a program. [Known faults](STATUS.md#known-faults). Never put it in place of a system's own C library.
+**Do not rely on it yet:** faults that could crash a program were fixed on December 24, 2026, and the independent check of the fixes is still running. [Known faults](STATUS.md#known-faults). Never put it in place of a system's own C library.
 
 ## How much faster
 
