@@ -61,7 +61,7 @@ Each hot function has a form for any x86-64 and one for AVX2, and most string fu
 - The heap is at a new address in each run.
 - What is free in a region goes back to the kernel after a second of rest. A later `malloc` or `free` that needs the regions does it, or a call that waits. Such a call waits for half a second first if much is free, gives it back, and goes on waiting. `malloc_trim` gives everything back at once.
 - A thread that ends leaves its slabs to the next one that needs them.
-- Nothing is stored beside a block. Its slab is its address with the low 16 bits cleared, so an overflow can't reach a size.
+- No size is stored beside a block. Its slab is its address with the low 16 bits cleared, so an overflow can't reach a size. Only an address that was handed out from the middle of a block, for its alignment, has a mark in front of it: without one, `free` takes no such address.
 - Links between free blocks are mixed with a random word and their own address. A link that leads out of its slab, a double free, a pointer into a block or one from elsewhere stops the program.
 
 ## Numbers
@@ -85,6 +85,8 @@ Constants with addresses in them are read-only after the start, if the linker ma
 
 - A thread is one mapping: a guard, its stack, the program's thread-local variables, its block. The block comes on top of the stack size the program asked for. If the program brings its own stack, the block and the variables get a mapping of their own. A `pthread_t` is the block's address, and `%fs` points there. The block starts with glibc's public part: self pointer, canary at `%fs:0x28`, pointer guard at `%fs:0x30`.
 - The library's own locks are skipped while there is only one thread.
+- **A stream isn't lost with its thread.** Each thread has a list of the streams that the library holds for it. When it is cancelled, or a function of the program ends it in the middle of a call, they are released, and a buffer that was lent from its stack is taken back.
+- **The order of locks:** the list of streams, then a stream; the loader, then the list of threads; the heap is always last. Whoever waits for the list of threads answers signal 33, because the thread that has the list may be in `setuid` and wait for all others.
 - **Cancellation has no gap.** A blocking system call and the check before it form one stretch of assembly. The signal that cancels moves a thread out of that stretch, so a call is either not made or its result counts.
 - A condition counts its signals. A waiter reads the count while it holds the mutex, and sleeps only if the count hasn't moved, so no signal is lost in between.
 - Robust and priority-inheriting mutexes use the kernel's own protocols.
@@ -93,7 +95,7 @@ Constants with addresses in them are read-only after the start, if the linker ma
 
 ## Regular expressions
 
-A pattern becomes a small program. Its threads all run at once, and a table says for each set of threads and each next byte which set follows. The table is built as texts ask for it, up to 256 KiB, and finds whether there is a match, and mostly where. If two threads use one pattern at the same time, or the table is full, the same pass runs without it, in time that grows with text times pattern. Another pass finds the groups, and remembers where it failed, so it can't run away either. Only back-references are searched by trying, with a limit.
+A pattern becomes a small program. Its threads all run at once, and a table says for each set of threads and each next byte which set follows. The table is built as texts ask for it, up to 256 KiB, and finds whether there is a match, and mostly where. If two threads use one pattern at the same time, or the table is full, the same pass runs without it, in time that grows with text times pattern. Another pass finds the groups, and remembers where it failed, so it can't run away either. What it still has to try lies on the heap, not on the thread's stack. Only back-references are searched by trying, with a limit.
 
 ## The shared library and the loader
 

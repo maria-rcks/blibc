@@ -37,14 +37,15 @@ A program that calls one of these starts and gets an answer, but not what it get
 
 ## How it was checked
 
-On a virtual machine: Ubuntu 24.04 with glibc 2.39 and musl 1.2.4, kernel 7.0, AMD EPYC, 16 cores. The reference is that glibc, not the newest one. `check/` has a script for each row. `check/all.sh` runs the quick ones and fails when anything differs that `check/known` doesn't list with its cause.
+On a virtual machine, AMD EPYC, 16 cores. `check/all.sh` and the rows that say so compare with glibc 2.41, in a container of Debian 13 with its `locales` and `tzdata`. The other rows were last run on Ubuntu 24.04 with glibc 2.39 and musl 1.2.4. `check/` has a script for each row. `check/all.sh` runs the quick ones and fails when anything differs that `check/known` doesn't list with its cause.
 
 | Check | Result |
 |---|---|
 | One object file, linked with both libraries, same random seeds: numbers, streams, heap, dates, processes, texts and patterns by format, letters, threads | equal, except for the differences listed below |
+| Faults that an independent check found, and others of the same kinds (`check/faults.c`), beside glibc 2.41: sizes that wrap, text longer than any fixed room, no random bytes from the kernel, cancelled threads, locks in two orders, open descriptors, 6,000 damaged zone files, 20,000 damaged messages of a name server, account files | equal, with five random seeds, without AVX2, and with `BLIBC_CHECK_HEAP=1` |
 | String functions against glibc, blocks at the edge of a page | 3.2 million rounds in each of four modes (plain, AVX2, AVX2 with `rep movsb`, AVX-512), equal |
 | Regular expressions against glibc, 24,000 patterns, with every group | 29 lines differ, listed with their causes in `check/known/patterns`: 7 in the verdict or the match, 22 only in a group |
-| Names and addresses, with a name server that also sends forged, looping and cut answers | 3 of 6,089 lines differ |
+| Names and addresses, with a name server that also sends forged, looping and cut answers, and questions of up to 65,000 bytes, beside glibc 2.41 (`check/net.sh`) | 3 of 6,347 lines differ |
 | Mathematics against the true value, from MPFR, 20,000 arguments for each of 93 functions (`check/reals.sh`) | with and without AVX2: 69 functions within 0.6 units in the last place, the others within 1, except for the Bessel functions near their zeros |
 | Mathematics against glibc 2.44 on special values, in all four rounding modes, with error numbers and flags | equal, but for what `check/known/reals` lists with its cause |
 | musl's libc-test, mathematics | 193 programs pass, 3 fail that fail on glibc too, 3 don't compile with glibc's headers |
@@ -68,16 +69,19 @@ Where we differ from glibc on purpose:
 
 - `%#g` keeps its zeros when rounding reaches the next power of ten.
 - Rules in `TZ` hold before 1970, and summer time holds in very far years.
-- In UTF-8, `?` in a shell pattern is one character. glibc 2.39 also lets it match one byte of several.
+- `PST8PDT` and its like have no rule. Without a zone file of that name, both libraries take New York's dates. Ours change at two o'clock by the zone's own clocks. glibc changes at New York's hour or some hours beside it, and gives New York's time itself after 2037.
+- A name of a time zone in a damaged file, or a damaged rule at its end, can give another answer. glibc turns to UTC where we go on with the last time known.
+- In UTF-8, `?` in a shell pattern is one character. glibc also lets it match one byte of several.
 - `^`, `$` and `\b` in regular expressions hold only where they should. glibc sometimes takes them wrongly after a line's end or when they are repeated.
 - `rand_r` gives other numbers for the same seed.
+- `fgetpwent` and `fgetgrent` leave out the lines for NIS, which begin with `+` or `-`, as `getpwnam` does in both libraries.
 - Ranges such as `[à-ï]` go by character number in every locale. In en_US.UTF-8, glibc goes by its sorting table.
 
-Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
+Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
 ### Known faults
 
-An independent check of c74ce42 found these, and they aren't fixed yet. Don't use blibc where a login or a secret is at stake.
+An independent check of c74ce42 found these. Each has a fix now, and a case in `check/faults.c` that fails without it. They stay in this list until a second check has confirmed that they are gone. Until then, don't use blibc where a login or a secret is at stake.
 
 - `res_send` writes past its buffer when a query of more than about 530 bytes goes over TCP.
 - `realloc` with a size close to `SIZE_MAX` can succeed, and `posix_memalign` with a huge size crashes.
@@ -93,13 +97,17 @@ An independent check of c74ce42 found these, and they aren't fixed yet. Don't us
 
 ### Mistakes with memory
 
-- **Always on:** a double free and a pointer that was never handed out stop the program. A pointer into a block does too, but not always: when an aligned block has the same size class, it can be accepted. So does a link between free blocks that was written over, when it is used.
+- **Always on:** a double free, a pointer into a block and a pointer that was never handed out stop the program, in `free` and in `realloc`. So does a link between free blocks that was written over, when it is used.
 - **Not always noticed:** a write to a block after it was freed. The blocks a thread keeps for its next `malloc` hold no links, so such a write changes nothing the allocator relies on, and the program goes on. It can still damage the program's own data, once the block is handed out again.
 - **`BLIBC_CHECK_HEAP=1` in the environment finds those writes.** Freed blocks are filled with a pattern and wait behind up to 8191 others or 64 MiB. A damaged one stops the program when its turn comes, or when the program ends. Blocks over 16 KiB can't be touched while they wait. The mode costs time and memory, and is off for set-uid programs.
 
 ### Memory that is given back
 
 What a program frees goes back to the kernel after about a second of rest. There is no helper thread. A later `malloc` or `free` does it, or the first call that waits: `poll`, `epoll_wait`, `read`, `accept`, `nanosleep`, a mutex or condition and others wait for half a second, give the memory back if nothing came, and go on waiting. That only happens when more than about 4 MiB is free. A program that frees and then computes without waiting or allocating keeps what it freed. `select` with a time limit, `clock_nanosleep` and `waitpid` don't give anything back that was freed in the last half second.
+
+### Cancellation
+
+Reading and writing a stream is where a thread can be cancelled. The library then lets go of every stream it held for the thread, and what the program locked with `flockfile` stays the program's to unlock. `fopen` with `c` in the mode turns that off, as in glibc.
 
 ## Debian programs that start
 
