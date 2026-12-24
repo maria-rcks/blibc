@@ -1,19 +1,32 @@
 /// `scanf`: one engine that reads from a stream; text in memory is a stream too.
 namespace libc;
 
-struct In { f: u64, n: u64 }
+// the stream and how much was read; then the text of a number: on the stack at first, and in memory of its own (`own`) if it is
+// longer than that. `lost` says that there was no memory
+struct In { f: u64, n: u64, b: u64, room: u64, own: bool, lost: bool }
+/// Puts one character at place `k`, and leaves room for the end.
+@inline(always) @overflow(wrap) fn note(mut i: In, k: u64, c: i32) needs { Raw } { if k + 1 >= i.room { note_more(mut i) }; if !i.lost { Raw.st8(i.b + k, c.to_u8()) } }
+@inline(never) @overflow(wrap) fn note_more(mut i: In) needs { Raw } {
+    if i.lost { return }
+    let p = c_realloc(if i.own { i.b } else { 0 }, i.room * 2)
+    if p == 0 { i.lost = true; return }
+    if !i.own { let _ = copy(p, i.b, i.room) }
+    i.b = p
+    i.own = true
+    i.room = i.room * 2
+}
 @inline(always) @overflow(wrap) fn next(mut i: In) -> i32 needs { Raw } { let c = get(i.f); if c >= 0 { i.n += 1 }; c }
 @inline(always) @overflow(wrap) fn back(mut i: In, c: i32) needs { Raw } { if c >= 0 { let _ = unget(c, i.f); i.n -= 1 } }
 
 /// Collects the characters of a number: whole numbers in `base`, or floating point when `base` is 1.
 /// Answers how many there are, 0 when they make no number.
-@overflow(wrap) fn collect_number(mut i: In, b: u64, room: u64, width: u64, base0: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn collect_number(mut i: In, width: u64, base0: u64) -> u64 needs { Raw } {
     let k: u64 = 0
     let left = width
     let base = base0
     let c = next(mut i)
     let ok = false
-    if left > 0 && (c == 0x2d || c == 0x2b) { Raw.st8(b, c.to_u8()); k = 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+    if left > 0 && (c == 0x2d || c == 0x2b) { note(mut i, 0, c); k = 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
     if base == 1 {
         let hex = false
         let dot = false
@@ -23,9 +36,9 @@ struct In { f: u64, n: u64 }
             // inf, infinity, nan, nan(...)
             let word = if l == 0x69 { Raw.at("infinity\0") } else { Raw.at("nan\0") }
             let at: u64 = 0
-            while c >= 0 && left > 0 && Raw.ld8(word + at) != 0 && (c | 32) == Raw.ld8(word + at).to_i32() { if k < room { Raw.st8(b + k, c.to_u8()); k += 1 }; at += 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+            while c >= 0 && left > 0 && Raw.ld8(word + at) != 0 && (c | 32) == Raw.ld8(word + at).to_i32() { note(mut i, k, c); k += 1; at += 1; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
             if left > 0 { back(mut i, c) }
-            Raw.st8(b + k, 0)
+            note(mut i, k, 0)
             return if at == 3 || at == 8 { k } else { 0 }
         }
         while c >= 0 && left > 0 {
@@ -34,11 +47,11 @@ struct In { f: u64, n: u64 }
             let digit = is_digit(d) || (hex && !exp && e >= 0x61 && e <= 0x66)
             if digit { ok = true }
             else if d == 0x2e && !dot && !exp { dot = true }
-            else if e == 0x78 && !hex && !dot && ok && k > 0 && Raw.ld8(b + k - 1) == 0x30 && (k == 1 || (k == 2 && !is_digit(Raw.ld8(b)))) { hex = true; ok = false }
+            else if e == 0x78 && !hex && !dot && ok && k > 0 && k < 3 && Raw.ld8(i.b + k - 1) == 0x30 && (k == 1 || !is_digit(Raw.ld8(i.b))) { hex = true; ok = false }
             else if !exp && ok && e == (if hex { 0x70 } else { 0x65 }) { exp = true; ok = false }
-            else if (d == 0x2d || d == 0x2b) && exp && (Raw.ld8(b + k - 1) | 32) == (if hex { 0x70 } else { 0x65 }) {}
+            else if (d == 0x2d || d == 0x2b) && exp && !i.lost && (Raw.ld8(i.b + k - 1) | 32) == (if hex { 0x70 } else { 0x65 }) {}
             else { break }
-            if k < room { Raw.st8(b + k, d); k += 1 }
+            note(mut i, k, c); k += 1
             left -= 1
             c = if left > 0 { next(mut i) } else { -1 }
         }
@@ -46,31 +59,34 @@ struct In { f: u64, n: u64 }
         if exp { ok = true }
     } else {
         if left > 0 && c == 0x30 {
-            Raw.st8(b + k, 0x30); k += 1; left -= 1; ok = true
+            note(mut i, k, 0x30); k += 1; left -= 1; ok = true
             c = if left > 0 { next(mut i) } else { -1 }
             let l = c | 32
             if left > 0 && c > 0 && ((l == 0x78 && (base == 0 || base == 16 || base == 20)) || (l == 0x62 && (base == 2 || base == 20))) {
                 // like glibc, 0x and 0b alone leave the 0
-                Raw.st8(b + k, c.to_u8()); k += 1; left -= 1
+                note(mut i, k, c); k += 1; left -= 1
                 base = if l == 0x78 { 16 } else { 2 }
                 c = if left > 0 { next(mut i) } else { -1 }
             } else if base == 0 || base == 20 { base = 8 }
         }
         if base == 0 || base == 20 { base = 10 }
-        while c >= 0 && left > 0 && digit_value(c.to_u8()) < base { if k < room { Raw.st8(b + k, c.to_u8()); k += 1 }; ok = true; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
+        while c >= 0 && left > 0 && digit_value(c.to_u8()) < base { note(mut i, k, c); k += 1; ok = true; left -= 1; c = if left > 0 { next(mut i) } else { -1 } }
     }
     if left > 0 { back(mut i, c) }
-    Raw.st8(b + k, 0)
+    note(mut i, k, 0)
     if ok { k } else { 0 }
 }
 
 @overflow(wrap) fn scan(f: u64, fmt: u64, va: u64, new: bool) -> i32 needs { Raw } {
-    let i = In { f: f, n: 0 }
+    let buf: [u8; 1504] = [0u8; 1504]
+    let i = In { f: f, n: 0, b: Raw.addr(mut buf), room: 1504, own: false, lost: false }
+    let r = scan_all(mut i, fmt, va, new)
+    if i.own { c_free(i.b) }
+    r
+}
+@overflow(wrap) fn scan_all(mut i: In, fmt: u64, va: u64, new: bool) -> i32 needs { Raw } {
     let done: i32 = 0
     let p = fmt
-    let room: u64 = 1500
-    let buf: [u8; 1504] = [0u8; 1504]
-    let b = Raw.addr(mut buf)
     loop {
         let x = Raw.ld8(p)
         if x == 0 { return done }
@@ -216,7 +232,9 @@ struct In { f: u64, n: u64 }
             }
             back(mut i, s)
         }
-        let k = collect_number(mut i, b, room, if width == 0 { std.u64.MAX } else { width }, base)
+        let k = collect_number(mut i, if width == 0 { std.u64.MAX } else { width }, base)
+        if i.lost { set_errno(ENOMEM); return if done == 0 { -1 } else { done } }
+        let b = i.b
         if k == 0 { return if get_ended(i.f) && done == 0 && Raw.ld8(b) == 0 { -1 } else { done } }
         if skip { continue }
         let to = scan_arg(va, pos)
