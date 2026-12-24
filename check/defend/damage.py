@@ -60,8 +60,10 @@ def harder(b):
 
 
 def segments(b):
+    if len(b) < 64:
+        return []
     at, count = struct.unpack_from('<Q', b, 32)[0], struct.unpack_from('<H', b, 56)[0]
-    return [struct.unpack_from('<IIQQQQQQ', b, at + i * 56) for i in range(count) if at + i * 56 + 56 <= len(b)] if len(b) >= 64 else []
+    return [struct.unpack_from('<IIQQQQQQ', b, at + i * 56) for i in range(count) if at + i * 56 + 56 <= len(b)]
 
 
 quiet = bytearray(good)

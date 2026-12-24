@@ -23,8 +23,8 @@ static void ask(const char *name, const char *second) {
   void *h = dlopen(name, RTLD_NOW | RTLD_GLOBAL); int no = 0; Dl_info d; char folder[8192];
   if (!h) { no = 1; if (!dlerror()) _exit(3); }
   else { void *a = dlsym(h, "ups"), *b = dlsym(h, "work"); dlsym(h, "own"); dlsym(h, "chosen"); dlvsym(h, "ups", "ONE"); dlsym(h, "nobody has this"); dlsym(RTLD_DEFAULT, "ups"); if (a) dladdr(a, &d); if (b) dladdr(b, &d); dlinfo(h, RTLD_DI_ORIGIN, folder); dlerror(); }
-  /* the program goes on, and another library may look for its names in this one */
-  dl_iterate_phdr(each, 0); if (!dlopen(second, RTLD_NOW)) _exit(4); if (h) dlclose(h); exit(no); }
+  /* the program goes on, and another library looks for its names in this one: it may be refused then, but only with a reason */
+  dl_iterate_phdr(each, 0); if (!dlopen(second, RTLD_NOW) && (!h || !dlerror())) _exit(4); if (h) dlclose(h); exit(no); }
 /* whether all that the file calls code is still a row of returns */
 static int harmless(const unsigned char *b, size_t n) { const Elf64_Ehdr *e = (void *)b; if (e->e_phoff > n || e->e_phnum * sizeof(Elf64_Phdr) > n - e->e_phoff) return 1; const Elf64_Phdr *p = (void *)(b + e->e_phoff);
   for (int i = 0; i < e->e_phnum; i++) { Elf64_Phdr h; memcpy(&h, (char *)p + i * sizeof h, sizeof h); if (h.p_type != PT_LOAD || !(h.p_flags & PF_X) || h.p_offset > n || h.p_filesz > n - h.p_offset) continue; for (size_t k = 0; k < h.p_filesz; k++) if (b[h.p_offset + k] != 0xc3) return 0; }
