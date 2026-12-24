@@ -796,3 +796,64 @@ define double @blp_fromint(i64 %n) alwaysinline nounwind {
   %r = call double asm "xorps $0, $0\0A\09cvtsi2sdq $1, $0", "=&x,r"(i64 %n)
   ret double %r
 }
+; For src/bound.blood alone: masks of 64 bytes (equal to %c; or zero; different), blocks of 256, and steps whose size a mask or an overlap gives
+define i64 @blp_eq64_v4(i64 %p, i32 %c) #0 {
+  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm16; vpcmpeqb ($1), %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i32 %c)
+  ret i64 %r
+}
+define i64 @blp_eqz64_v4(i64 %p, i32 %c) #0 {
+  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm16; vmovdqu64 ($1), %zmm17; vpxorq %zmm17, %zmm16, %zmm16; vpminub %zmm17, %zmm16, %zmm16; vptestnmb %zmm16, %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{k1},~{memory},~{flags}"(i64 %p, i32 %c)
+  ret i64 %r
+}
+define i64 @blp_nem32_v4(i64 %p, i64 %q, i64 %n) #0 {
+  %r = call i64 asm sideeffect "bzhil ${3:k}, $4, ${0:k}; kmovd ${0:k}, %k1; vmovdqu8 ($1), %ymm16 {%k1} {z}; vpcmpneqb ($2), %ymm16, %k2 {%k1}; kmovd %k2, ${0:k}", "=&r,r,r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q, i64 %n, i32 -1)
+  ret i64 %r
+}
+define i64 @blp_ne32_v4(i64 %p, i64 %q) #0 {
+  %r = call i64 asm sideeffect "vmovdqu64 ($1), %ymm16; vpcmpneqb ($2), %ymm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i64 %q)
+  ret i64 %r
+}
+define i64 @blp_ne64_v4(i64 %p, i64 %q) #0 {
+  %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vpcmpneqb ($2), %zmm16, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{k1},~{memory},~{flags}"(i64 %p, i64 %q)
+  ret i64 %r
+}
+define i64 @blp_any256_v4(i64 %p, i32 %c) #0 {
+  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm20; vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq %zmm20, %zmm16, %zmm21; vpxorq %zmm20, %zmm17, %zmm22; vpxorq %zmm20, %zmm18, %zmm23; vpxorq %zmm20, %zmm19, %zmm24; vpminub %zmm22, %zmm21, %zmm21; vpminub %zmm23, %zmm21, %zmm21; vpminub %zmm24, %zmm21, %zmm21; vptestnmb %zmm21, %zmm21, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i32 %c)
+  ret i64 %r
+}
+define i64 @blp_anyz256_v4(i64 %p, i32 %c) #0 {
+  %r = call i64 asm sideeffect "vpbroadcastb $2, %zmm20; vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq %zmm20, %zmm16, %zmm21; vpxorq %zmm20, %zmm17, %zmm22; vpxorq %zmm20, %zmm18, %zmm23; vpxorq %zmm20, %zmm19, %zmm24; vpminub %zmm22, %zmm21, %zmm21; vpminub %zmm23, %zmm21, %zmm21; vpminub %zmm24, %zmm21, %zmm21; vpminub %zmm16, %zmm21, %zmm21; vpminub %zmm17, %zmm21, %zmm21; vpminub %zmm18, %zmm21, %zmm21; vpminub %zmm19, %zmm21, %zmm21; vptestnmb %zmm21, %zmm21, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i32 %c)
+  ret i64 %r
+}
+define i64 @blp_diff256_v4(i64 %p, i64 %q) #0 {
+  %r = call i64 asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 128($1), %zmm18; vmovdqu64 192($1), %zmm19; vpxorq ($2), %zmm16, %zmm21; vpxorq 64($2), %zmm17, %zmm22; vpxorq 128($2), %zmm18, %zmm23; vpxorq 192($2), %zmm19, %zmm24; vporq %zmm22, %zmm21, %zmm21; vporq %zmm23, %zmm21, %zmm21; vporq %zmm24, %zmm21, %zmm21; vptestmb %zmm21, %zmm21, %k2; kmovq %k2, %k1; kmovq %k1, $0", "=r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{xmm20},~{xmm21},~{xmm22},~{xmm23},~{xmm24},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q)
+  ret i64 %r
+}
+define void @blp_setm64_v4(i64 %d, i32 %c, i64 %n) #0 {
+  call void asm sideeffect "vpbroadcastb $1, %zmm16; bzhiq $2, $3, %rax; kmovq %rax, %k1; vmovdqu8 %zmm16, ($0) {%k1}", "r,r,r,r,~{rax},~{xmm16},~{k1},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n, i64 -1)
+  ret void
+}
+define i64 @blp_nem64_v4(i64 %p, i64 %q, i64 %n) #0 {
+  %r = call i64 asm sideeffect "bzhiq $3, $4, $0; kmovq $0, %k1; vmovdqu8 ($1), %zmm16 {%k1} {z}; vpcmpneqb ($2), %zmm16, %k2 {%k1}; kmovq %k2, $0", "=&r,r,r,r,r,~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %p, i64 %q, i64 %n, i64 -1)
+  ret i64 %r
+}
+define i64 @blp_cpz64_v4(i64 %d, i64 %s) #0 {
+  %r = call i64 asm sideeffect "vmovdqu64 ($2), %zmm16; vptestnmb %zmm16, %zmm16, %k1; kmovq %k1, $0; blsmskq $0, %rax; kmovq %rax, %k2; vmovdqu8 %zmm16, ($1) {%k2}", "=&r,r,r,~{rax},~{xmm16},~{k1},~{k2},~{memory},~{flags}"(i64 %d, i64 %s)
+  ret i64 %r
+}
+define void @blp_cpe64_v4(i64 %d, i64 %s, i64 %n) #0 {
+  call void asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 -64($1,$2), %zmm17; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm17, -64($0,$2)", "r,r,r,~{xmm16},~{xmm17},~{memory},~{flags}"(i64 %d, i64 %s, i64 %n)
+  ret void
+}
+define void @blp_cpe128_v4(i64 %d, i64 %s, i64 %n) #0 {
+  call void asm sideeffect "vmovdqu64 ($1), %zmm16; vmovdqu64 64($1), %zmm17; vmovdqu64 -128($1,$2), %zmm18; vmovdqu64 -64($1,$2), %zmm19; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm17, 64($0); vmovdqu64 %zmm18, -128($0,$2); vmovdqu64 %zmm19, -64($0,$2)", "r,r,r,~{xmm16},~{xmm17},~{xmm18},~{xmm19},~{memory},~{flags}"(i64 %d, i64 %s, i64 %n)
+  ret void
+}
+define void @blp_sete64_v4(i64 %d, i32 %c, i64 %n) #0 {
+  call void asm sideeffect "vpbroadcastb $1, %zmm16; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm16, -64($0,$2)", "r,r,r,~{xmm16},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n)
+  ret void
+}
+define void @blp_sete128_v4(i64 %d, i32 %c, i64 %n) #0 {
+  call void asm sideeffect "vpbroadcastb $1, %zmm16; vmovdqu64 %zmm16, ($0); vmovdqu64 %zmm16, 64($0); vmovdqu64 %zmm16, -128($0,$2); vmovdqu64 %zmm16, -64($0,$2)", "r,r,r,~{xmm16},~{memory},~{flags}"(i64 %d, i32 %c, i64 %n)
+  ret void
+}

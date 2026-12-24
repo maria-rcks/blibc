@@ -2,6 +2,7 @@
 # Builds out/lib/{libc.a,crt1.o,crti.o,crtn.o} and the empty archives programs also ask for.
 # Needs blood 0.0.22, and clang, lld, llvm-link and opt of one version, 18 or newer.
 #   KEEP=1 leaves the intermediate files in out/w
+#   TEXT=blood takes the eleven text functions of src/bound.blood in place of crt/text.s: a library without that assembly
 #   QUICK=1 is for tests in between, in half the time. Its code is a little different, so nothing may be measured with it
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,6 +10,7 @@ bin=${LLVM:-$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)}
 w=out/w lib=out/lib
 rm -rf "$w" "$lib"; mkdir -p "$w/pkg" "$w/bare" "$w/bc" "$lib"
 cp package.blood src/*.blood "$w/pkg/"
+text=crt/text.s; if [ "${TEXT:-}" = blood ]; then text=/dev/null; else rm "$w/pkg/bound.blood"; fi
 python3 build/roots.py "$w"/pkg/*.blood >"$w/pkg/main.blood"
 (cd "$w/pkg" && BLOOD_CPU=generic blood build main --emit ir -o ../ir) || { echo "blood refused it" >&2; exit 1; }
 python3 build/bare.py "$w/ir" "$w/bare" symbols.txt,symbols-math.txt prim/*.ll
@@ -26,7 +28,7 @@ if [ -z "${QUICK:-}" ]; then $cc "$w/libc.bc" -o "$w/libc.o"; else
 fi
 # the names that lead to a form for this processor, and what they are called inside
 "$bin/llvm-objcopy" $(sed 's/.*/--redefine-sym &=inner_& --redefine-sym chosen_&=&/' "$w/bare/chosen") "$w/libc.o"
-"$bin/clang" -c crt/arch.s -o "$w/arch.o"; "$bin/clang" -c crt/context.s -o "$w/context.o"; "$bin/clang" -c crt/dl.s -o "$w/dl.o"; "$bin/clang" -c crt/text.s -o "$w/text.o"
+"$bin/clang" -c crt/arch.s -o "$w/arch.o"; "$bin/clang" -c crt/context.s -o "$w/context.o"; "$bin/clang" -c crt/dl.s -o "$w/dl.o"; "$bin/clang" -c -x assembler "$text" -o "$w/text.o"
 "$bin/clang" -c crt/crt1.s -o "$lib/crt1.o"
 cp "$lib/crt1.o" "$lib/Scrt1.o"
 "$bin/clang" -c crt/rcrt1.s -o "$lib/rcrt1.o"

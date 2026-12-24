@@ -10,7 +10,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
   program's own `x` wins and the library's inside calls still reach ours.
 - Functions named wide_* have long doubles where Blood has a `Wide`, and those named quad_* a _Float128 for a `Quad`.
 - Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
-- The names in CHOSEN lead to one of three forms, which src/levels.blood has: the program's start or its loader asks for the
+- The names in CHOSEN lead to one of three forms, which crt/text.s or src/bound.blood has: the program's start or its loader asks for the
   processor once, by a resolver (STT_GNU_IFUNC). In this object they are called chosen_x, and `x` is what the library itself and
   the code LLVM makes call: build/build.sh gives both their names when nothing refers to them any more.
 - Functions named *_v3 may use AVX2, and *_v4 AVX-512 too. Everything else runs on any x86-64.
@@ -133,7 +133,7 @@ for f in sorted(os.listdir(src)):
         if len(calls) != 1:
             sys.exit(f'bare.py: the wrapper of {name} has a shape this script does not know')
         inner, target, args = calls[0].groups()
-        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {V3 + " " if name.endswith("_v3") else ""}{"align 64 " if name in HOT else ""}{{')
+        new.append(f'define hidden {ret} @blc_{name}({params}) #0 {V3 + " " if name.endswith("_v3") else V4 + " " if name.endswith("_v4") else ""}{"align 64 " if name in HOT else ""}{{')
         new.append(f'  %r = call fastcc {inner} @{target}({args})' + (' alwaysinline' if name in HOT else ''))
         new.append('  ret void' if ret == 'void' else f'  ret {ret} %r')
         new.append('}')

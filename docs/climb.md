@@ -96,3 +96,20 @@ A row of one program differed by up to 43% between two passes on this shared hos
 ## The table after step 22
 
 Commit f085d6a, two passes taken together: 208 rows won, 320 level, 439 lost. With the mathematics that is 231 of 1,194 won, 400 level and 563 behind, where the corrected table before had 252, 399 and 543. Three things moved it. musl and LLVM's libc are opponents in the rows without AVX-512 and without AVX2 now, which costs 4 wins in the first and 21 in the second. Without AVX-512, 52 rows up to 64 KB are faster than at 12c2acf and 4 slower, and against glibc alone blibc is ahead in 37 of the 241 instead of 22. And without AVX2, 39 rows are slower by about a cycle: step 22 put the way for those processors behind one more jump, and only the other two kinds were looked at. That is the next thing to repair.
+
+## On Blood 0.0.22
+
+Measured anew first, on processors of the EPYC 9005 series, with the fixes of three independent checks in: aaeef2b had 209 rows won, 289 level and 470 lost, and 374 of the lost ones were text functions.
+
+24. **The names of eleven text functions are bound once, to a form in machine code.** Each call asked for the processor first, and LLVM's code for the first look negated masks and shared its ways out through jumps: one to three instructions too many, of the five to eight cycles that nearly every call takes. `crt/text.s` has `strlen`, `memchr`, `strchr`, `strchrnul`, `strcmp`, `strcpy`, `stpcpy`, `memcmp`, `memcpy` and `memset` whole, for every processor, for AVX2 and for AVX-512, and the public names are IFUNCs. A start that needs them costs no more than before, within the noise, and the table is read-only afterwards. Text rows won, level and lost, one pass each: 123, 226, 374 → 233, 283, 207.
+    - The sizes that nobody tuned with found five weak spots that the others hid: overlapping copies of 3 bytes, `strcmp` of 400, `memchr` with AVX-512 from 2,500 on, and copies of 150 and of 20,000 bytes.
+    - `strcmp` tests both addresses for a page's end together. With 128 bytes that sent a quarter of random addresses the longer way, and `qsort` of strings took 18% longer. Now the first look needs 32 bytes and an exact test follows.
+    - Copies go to `rep movsb` from 40 KB on, without AVX2 from 2 KB, fills to `rep stosb` from 1 MB and 16 KB. Below, the loops are faster by up to two times.
+    - Not kept: the same binding for the 110 mathematical functions with two forms. The jump through the table costs what the predicted branch did.
+    - Not kept: compiling everything without merged ends of functions. 3.5% more code.
+25. **`strstr` looks at the first 64 bytes before it asks how long either text is.** Found within 70 bytes: 8 → 4 ns (best other 5.2).
+26. **Short ways for the usual numbers.** ns, before → after (best other): `strtol` 11.2 → 6.9 (7.8), `strtoul` in base 16 11.1 → 5.0 (7.1), `%5u|%-8x` 51 → 34 (40), a date and time by `strftime` 42 → 26 (37), `getc` 1.5 → 1.1 (1.3).
+27. **`sin` of large numbers in whole numbers, and ties decided at once.** 96 → 14 ns (LLVM 12). A number whose first 19 digits lie exactly between two doubles: 138 → 47 ns (glibc 44).
+    - Not kept: pages of 2 MiB for heap regions of 16 MiB and more. `mstress` with 16 threads got 18% faster and still lost to mimalloc, while big blocks with 16 threads held 191 MB instead of 116 and Lua's strings 24 MB instead of 21.
+
+What stays lost for now, and why: blocks taken and freed at once (mimalloc 4.5 ns, here 6.4) pay for the checks of the block's start, its sealed word and a second `free`. The page faults of `mstress` against mimalloc and the memory rows against musl are two ends of one trade. LLVM's `qsort` doesn't keep the order of equal elements.
