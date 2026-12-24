@@ -28,7 +28,8 @@ fi
 "$bin/clang" -c crt/crt1.s -o "$lib/crt1.o"
 cp "$lib/crt1.o" "$lib/Scrt1.o"
 "$bin/clang" -c crt/rcrt1.s -o "$lib/rcrt1.o"
-"$bin/clang" -c -x assembler /dev/null -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
+# nothing but the word that nobody needs an executable stack: without it GNU's linkers give the program one
+echo '.section .note.GNU-stack,"",@progbits' >"$w/empty.s"; "$bin/clang" -c "$w/empty.s" -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
 "$bin/clang" -c -O2 -fPIC -Wno-override-module crt/backtrace.ll -o "$w/backtrace.o"
 "$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o" "$w/backtrace.o" "$w/context.o" "$w/dl.o"
 for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"; done

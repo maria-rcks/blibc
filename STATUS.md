@@ -86,7 +86,6 @@ An independent check of c74ce42 found 17 faults, and three more rounds found oth
 ### Known faults
 
 - Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
-- Programs linked with GNU ld or gold get a stack that may be executed, because `crti.o` and `crtn.o` don't say that they need none. lld is not affected. Pass `-z noexecstack` until this is fixed.
 - `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory
