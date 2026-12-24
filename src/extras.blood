@@ -21,7 +21,11 @@ namespace libc;
 @export("blc_getdtablesize") @overflow(wrap) pub fn c_getdtablesize() -> i32 needs { Raw } { let l: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut l); if Raw.sys4(302, 0, 7, 0, p) < 0 { return 256 }; let n = Raw.ld64(p); if n > 0x7fffffff { 0x7fffffff } else { n.to_i32() } }
 @export("blc_posix_madvise") pub fn c_posix_madvise(p: u64, n: u64, how: i32) -> i32 needs { Raw } { if how == 4 { return 0 }; let r = Raw.sys3(28, p, n, how.to_u64()); (0 - r).to_i32() }
 /// Whether the program's own rights, not those of who started it, allow it.
-@export("blc_euidaccess") pub fn c_euidaccess(path: u64, mode: u64) -> i32 needs { Raw } { c_faccessat(0xffffffffffffff9c, path, mode, 0x200) }
+@export("blc_euidaccess") pub fn c_euidaccess(path: u64, mode: u64) -> i32 needs { Raw } {
+    // both rights are the same in most programs, and then the old call answers it
+    if Raw.sys0(102) == Raw.sys0(107) && Raw.sys0(104) == Raw.sys0(108) { return c_access(path, mode) }
+    c_faccessat(0xffffffffffffff9c, path, mode, 0x200)
+}
 @export("blc___openat64_2") @overflow(wrap) pub fn c_openat64_2(dir: u64, path: u64, flags: u64) -> i32 needs { Raw } { if (flags & 0x40) != 0 || (flags & 0x410000) == 0x410000 { c_chk_fail() }; c_openat4(dir, path, flags, 0) }
 @export("blc_eventfd_read") pub fn c_eventfd_read(fd: u64, to: u64) -> i32 needs { Raw } { if ret(cancellable(0, fd, to, 8, 0, 0, 0)) == 8 { 0 } else { -1 } }
 @export("blc_eventfd_write") pub fn c_eventfd_write(fd: u64, v: u64) -> i32 needs { Raw } { let w: [u64; 1] = [v]; if ret(cancellable(1, fd, Raw.at_u64(mut w), 8, 0, 0, 0)) == 8 { 0 } else { -1 } }

@@ -29,8 +29,9 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
 @export("blc_setpgrp") pub fn c_setpgrp() -> i32 needs { Raw } { ret32(Raw.sys2(109, 0, 0)) }
 @export("blc_getpagesize") pub fn c_getpagesize() -> i32 needs { Raw } { Raw.ld64(Raw.g() + G_PAGE).to_i32() }
 @export("blc_faccessat") pub fn c_faccessat(dir: u64, path: u64, mode: u64, flags: i32) -> i32 needs { Raw } {
-    if flags == 0 { return ret32(Raw.sys3(269, dir, path, mode)) }
-    ret32(Raw.sys4(439, dir, path, mode, flags.to_i64().to_u64()))
+    let r = Raw.sys4(439, dir, path, mode, flags.to_i64().to_u64())
+    // kernels before 5.8 know only the call without flags
+    ret32(if r == -38 && flags == 0 { Raw.sys3(269, dir, path, mode) } else { r })
 }
 @export("blc_isatty") pub fn c_isatty(fd: u64) -> i32 needs { Raw } {
     let t: [u8; 64] = [0u8; 64]
@@ -135,10 +136,35 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
 @export("blc_posix_fadvise") @overflow(wrap) pub fn c_posix_fadvise(fd: u64, off: u64, len: u64, how: u64) -> i32 needs { Raw } { (0 - Raw.sys4(221, fd, off, len, how)).to_i32() }
 @export("blc_posix_fallocate") @overflow(wrap) pub fn c_posix_fallocate(fd: u64, off: u64, len: u64) -> i32 needs { Raw } { (0 - Raw.sys4(285, fd, 0, off, len)).to_i32() }
 
+/// How many numbers a list of the kernel's holds, such as `0-3,8`; 0 if it can't be read.
+@overflow(wrap) fn count_list(path: u64) -> i64 needs { Raw } {
+    let fd = Raw.sys4(257, 0xffffffffffffff9c, path, 0x80000, 0)
+    if fd < 0 { return 0 }
+    let b: [u8; 1024] = [0u8; 1024]
+    let p = Raw.addr(mut b)
+    let got = Raw.sys3(0, fd.to_u64(), p, 1023)
+    let _ = Raw.sys1(3, fd.to_u64())
+    let sum: i64 = 0
+    let from: i64 = -1
+    let v: i64 = -1
+    let i: u64 = 0
+    while i.to_i64() < got {
+        let c = Raw.ld8(p + i)
+        if c >= 0x30 && c <= 0x39 { v = (if v < 0 { 0 } else { v * 10 }) + (c - 0x30).to_i64() }
+        else if c == 0x2d { from = v; v = -1 }
+        else { if v >= 0 { sum += if from >= 0 { v - from + 1 } else { 1 } }; from = -1; v = -1 }
+        i += 1
+    }
+    if v >= 0 { sum += if from >= 0 { v - from + 1 } else { 1 } }
+    sum
+}
 /// `sysconf` answers what a program can't know when it is built.
 @export("blc_sysconf") @overflow(wrap) pub fn c_sysconf(what: i32) -> i64 needs { Raw } {
     if what == 30 { return Raw.ld64(Raw.g() + G_PAGE).to_i64() }
     if what == 84 || what == 83 {
+        // the machine's processors, whichever of them this program may use, as glibc counts them
+        let there = count_list(if what == 84 { Raw.at("/sys/devices/system/cpu/online\0") } else { Raw.at("/sys/devices/system/cpu/possible\0") })
+        if there > 0 { return there }
         let set: [u8; 1024] = [0u8; 1024]
         let p = Raw.addr(mut set)
         let n = Raw.sys3(204, 0, 1024, p)

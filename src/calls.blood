@@ -15,7 +15,7 @@ namespace libc;
 @export("blc_readv") pub fn c_readv(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(cancellable(19, a0, a1, a2, 0, 0, 0)) }
 @export("blc_writev") pub fn c_writev(a0: u64, a1: u64, a2: u64) -> i64 needs { Raw } { ret(cancellable(20, a0, a1, a2, 0, 0, 0)) }
 @export("blc_access") pub fn c_access(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(21, a0, a1)) }
-@export("blc_pipe") pub fn c_pipe(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(22, a0)) }
+@export("blc_pipe") pub fn c_pipe(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys2(293, a0, 0)) }
 @export("blc_sched_yield") pub fn c_sched_yield() -> i32 needs { Raw } { ret32(Raw.sys0(24)) }
 @export("blc_mremap") pub fn c_mremap(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i64 needs { Raw } { ret(Raw.sys5(25, a0, a1, a2, a3, a4)) }
 @export("blc_msync") pub fn c_msync(a0: u64, a1: u64, a2: u64) -> i32 needs { Raw } { ret32(cancellable(26, a0, a1, a2, 0, 0, 0)) }
@@ -152,7 +152,7 @@ namespace libc;
 @export("blc_memfd_create") pub fn c_memfd_create(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(319, a0, a1)) }
 @export("blc_copy_file_range") pub fn c_copy_file_range(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i64 needs { Raw } { ret(cancellable(326, a0, a1, a2, a3, a4, a5)) }
 @export("blc_preadv") pub fn c_preadv(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i64 needs { Raw } { ret(cancellable(295, a0, a1, a2, a3, a4, 0)) }
-@export("blc_renameat2") pub fn c_renameat2(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(316, a0, a1, a2, a3, a4)) }
+@export("blc_renameat2") pub fn c_renameat2(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(if a4.to_u32() == 0 { Raw.sys4(264, a0, a1, a2, a3) } else { Raw.sys5(316, a0, a1, a2, a3, a4) }) }
 @export("blc_statx") pub fn c_statx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(332, a0, a1, a2, a3, a4)) }
 @export("blc_pidfd_open") pub fn c_pidfd_open(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(434, a0, a1)) }
 @export("blc_pidfd_send_signal") pub fn c_pidfd_send_signal(a0: u64, a1: u64, a2: u64, a3: u64) -> i32 needs { Raw } { ret32(Raw.sys4(424, a0, a1, a2, a3)) }

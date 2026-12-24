@@ -202,7 +202,14 @@ namespace libc;
     while !done {
         let b = Raw.pub_malloc(32784)
         if b == 0 { break }
-        let r = Raw.sys6(45, fd.to_u64(), b + 16, 32768, 0, 0, 0)
+        // recvmsg, which is what lists of allowed calls made for glibc hold
+        let w: [u64; 9] = [0; 9]
+        let h = Raw.at_u64(mut w)
+        Raw.st64(h + 16, h + 56)
+        Raw.st64(h + 24, 1)
+        Raw.st64(h + 56, b + 16)
+        Raw.st64(h + 64, 32768)
+        let r = Raw.sys3(47, fd.to_u64(), h, 0)
         Raw.st64(b, 0)
         Raw.st64(b + 8, if r > 0 { r.to_u64() } else { 0 })
         if last == 0 { first = b } else { Raw.st64(last, b) }

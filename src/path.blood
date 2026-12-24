@@ -46,9 +46,14 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let _ = c_strcpy(t, Raw.at("/tmp/fileXXXXXX\0"))
     if make_temp(t, 0, 0, 2) < 0 { 0 } else { t }
 }
+@overflow(wrap) fn is_folder(p: u64) -> bool needs { Raw } {
+    let s: [u8; 144] = [0u8; 144]
+    let st = Raw.addr(mut s)
+    Raw.sys4(262, HERE, p, st, 0) == 0 && (Raw.ld32(st + 24) & 0xf000) == 0x4000
+}
 @export("blc_tempnam") @overflow(wrap) pub fn c_tempnam(dir: u64, pre: u64) -> u64 needs { Raw } {
     let d = c_secure_getenv(Raw.at("TMPDIR\0"))
-    if d == 0 || c_access(d, 7) != 0 { d = if dir != 0 && c_access(dir, 7) == 0 { dir } else { Raw.at("/tmp\0") } }
+    if d == 0 || !is_folder(d) { d = if dir != 0 && is_folder(dir) { dir } else { Raw.at("/tmp\0") } }
     let k = if pre == 0 { 4 } else { c_strnlen(pre, 5) }
     let n = length(d)
     let t = Raw.pub_malloc(n + k + 8)
@@ -82,10 +87,8 @@ priv const HERE: u64 = 0xffffffffffffff9c
         if Raw.ld8(p) == 0 { break }
         let e = find_or_end(p, 0x2f)
         let k = e - p
-        if k == 1 && Raw.ld8(p) == 0x2e { p = e; if Raw.ld8(e) == 0x2f { fail = need_dir(r, n) }; if fail != 0 { break }; continue }
+        if k == 1 && Raw.ld8(p) == 0x2e { p = e; continue }
         if k == 2 && Raw.ld8(p) == 0x2e && Raw.ld8(p + 1) == 0x2e {
-            fail = need_dir(r, n)
-            if fail != 0 { break }
             while n > 0 && Raw.ld8(r + n - 1) != 0x2f { n -= 1 }
             if n > 0 { n -= 1 }
             p = e
@@ -110,13 +113,29 @@ priv const HERE: u64 = 0xffffffffffffff9c
         }
         n += k + 1
         p = e
-        if Raw.ld8(e) == 0x2f { fail = need_dir(r, n) }
+        if wants_dir(e) { fail = need_dir(r, n) }
         if fail != 0 { break }
     }
     if fail != 0 { set_errno(fail); if out != 0 && fail == ENOENT { Raw.st8(r + (if n == 0 { 0 } else { n }), Raw.ld8(r + n)); let _ = c_strcpy(out, r) }; return 0 }
     if n == 0 { Raw.st8(r, 0x2f); n = 1 }
     Raw.st8(r + n, 0)
     if out != 0 { copy(out, r, n + 1) } else { c_strdup(r) }
+}
+/// Whether what follows a name leaves it to us to see that it is a folder. A further name doesn't: the
+/// kernel looks when it is asked for that one. The end, `.` and `..` do.
+@overflow(wrap) fn wants_dir(from: u64) -> bool needs { Raw } {
+    let p = from
+    if Raw.ld8(p) != 0x2f { return false }
+    loop {
+        while Raw.ld8(p) == 0x2f { p += 1 }
+        let e = find_or_end(p, 0x2f)
+        if e == p { return true }
+        if Raw.ld8(p) != 0x2e { return false }
+        if e - p == 2 && Raw.ld8(p + 1) == 0x2e { return true }
+        if e - p != 1 { return false }
+        p = e
+    }
+    true
 }
 @overflow(wrap) fn need_dir(r: u64, n: u64) -> i32 needs { Raw } {
     let s: [u8; 144] = [0u8; 144]
@@ -153,7 +172,7 @@ priv const HERE: u64 = 0xffffffffffffff9c
 @export("blc_scandirat") @overflow(wrap) pub fn c_scandirat(at: u64, path: u64, out: u64, want: u64, order: u64) -> i32 needs { Raw } {
     let fd = do_open(at, path, 0x90000, 0)
     if fd < 0 { return -1 }
-    let d = c_fdopendir(fd.to_u32())
+    let d = dir_new(fd.to_u32())
     if d == 0 { let _ = Raw.sys1(3, fd.to_u64()); return -1 }
     let e0 = errno()
     set_errno(0)

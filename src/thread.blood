@@ -340,6 +340,7 @@ priv const STACK_MIN: u64 = 16384
     Raw.st32(tp + T_ALIVE, 1)
     Raw.st32(tp + T_TID, Raw.sys1(218, tp + T_ALIVE).to_u32())
 }
+@export("blc_early") pub fn c_early() needs { Raw } { early_words() }
 /// Before the second thread: the first joins the ring, and locks count from here on.
 @overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()

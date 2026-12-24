@@ -160,7 +160,11 @@ pub fn lend_end(f: u64) -> i32 needs { Raw } { let r = flush(f); lent_back(f); r
     if (m & FM_SET) == 0 {
         if (m & (FM_WRITE | FM_MEM | FM_COOKIE)) == FM_WRITE {
             let e = errno()
-            if c_isatty(Raw.ld32(f + F_FD).to_u64()) != 0 { mode_set(f, FM_LINE, 0) }
+            // only a device can be a terminal, and only a device is asked: servers may not allow the question for files (seccomp)
+            let b: [u8; 144] = [0u8; 144]
+            let st = Raw.addr(mut b)
+            let fd = Raw.ld32(f + F_FD).to_u64()
+            if Raw.sys2(5, fd, st) == 0 && (Raw.ld32(st + 24) & 0xf000) == 0x2000 && c_isatty(fd) != 0 { mode_set(f, FM_LINE, 0) }
             set_errno(e)
         }
         mode_set(f, FM_SET, 0)

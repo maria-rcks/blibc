@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fstab.h>
+#include <ftw.h>
 #include <netdb.h>
 #include <pthread.h>
 #include <regex.h>
@@ -17,7 +18,9 @@
 #include <sys/timex.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <threads.h>
+#include <ulimit.h>
 #include <unistd.h>
 #include <wchar.h>
 #include <locale.h>
@@ -28,6 +31,7 @@ static unsigned long long s; static unsigned rnd(unsigned n) { s ^= s << 13; s ^
 static void words(const char *t, int flags) {
   wordexp_t w = {0}; w.we_offs = 2; int r = wordexp(t, &w, flags); printf("<%s> %d: %d", t, flags, r); if (!r) { printf(" %zu", w.we_wordc); size_t o = flags & WRDE_DOOFFS ? 2 : 0; for (size_t i = 0; i < o; i++) printf(" %s", w.we_wordv[i] ? "?" : "-"); for (size_t i = 0; i < w.we_wordc; i++) printf(" [%s]", w.we_wordv[o + i]); printf("%s", w.we_wordv[o + w.we_wordc] ? " no end" : ""); r = wordexp("more 'of it'", &w, (flags & WRDE_DOOFFS) | WRDE_APPEND); printf(" then %d %zu %s", r, w.we_wordc, w.we_wordv[o + w.we_wordc - 1]); wordfree(&w); } puts("");
 }
+static long seen; /* in whichever order */ static int each(const char *p, const struct stat *st, int kind, struct FTW *w) { seen += (kind + 1) * 1000 + w->level * 100 + strlen(p) * (kind + 3) + w->base; return 0; }
 static cnd_t cnd; static mtx_t mtx; static int told; static int other(void *a) { mtx_lock(&mtx); told++; cnd_signal(&cnd); mtx_unlock(&mtx); return 0; } static volatile int got; static void on(int n, siginfo_t *i, void *u) { got = i->si_value.sival_int; }
 int main(int c, char **v) {
   s = atoi(v[1]) * 0x9e3779b97f4a7c15ull + 5; int rounds = atoi(v[2]); chdir(v[3]); static const char *f[] = {"a.c", "b.c", "c.h", "with space", ".hidden", "star*", "sub"}; for (int i = 0; i < 6; i++) close(open(f[i], O_CREAT | O_WRONLY, 0600)); mkdir("sub", 0700); close(open("sub/x.c", O_CREAT | O_WRONLY, 0600));
@@ -60,4 +64,10 @@ int main(int c, char **v) {
   char bf[64]; FILE *fp = fopen("back", "w+"); fputs("abcdefgh", fp); rewind(fp); for (int m = 0; m < 3; m++) { FILE *k = fopen("back", "r"); if (m == 1) setvbuf(k, bf, _IOFBF, 64); if (m == 2) setvbuf(k, 0, _IONBF, 0); int a = fgetc(k); int ok = 0; for (int i = 0; i < 500; i++) ok += ungetc('0' + i % 10, k) != EOF; printf("%c %d", a, ok); unsigned sum = 0; for (int i = 0; i < 500; i++) sum = sum * 31 + fgetc(k); printf(" %u %d %d", sum, fgetc(k), fgetc(k)); ungetc('!', k); printf(" %ld %d\n", ftell(k), fgetc(k)); fclose(k); } fclose(fp);
   static const char *sm[] = {"2.2250738585072012e-308", "2.2250738585072011e-308", "2.2250738585072014e-308", "2.22507385850720138e-308", "1.17549435e-38", "1.17549434e-38", "1.1754943157898258e-38", "3.3621031431120935062e-4932", "3.36210314311209350590e-4932", "4.9e-324", "0x1.fffffffffffff8p-1023", "0x1.fffffffffffffp-1023", "0x0.ffffffp-126", "0x0.ffffff8p-126"}; for (int i = 0; i < 14; i++) { errno = 0; double a = strtod(sm[i], 0); int e1 = errno; errno = 0; float b = strtof(sm[i], 0); int e2 = errno; errno = 0; long double g = strtold(sm[i], 0); printf("%s %a %d %a %d %La %d\n", sm[i], a, e1, b, e2, g, errno); }
   static const char *fm[] = {"%H", "%I", "%k", "%l", "%M", "%d", "%e", "%j", "%m", "%y", "%C", "%Y", "%G", "%g", "%V", "%U", "%u", "%w", "%5d", "%_5d", "%-d", "%05d", "%_H", "%-H", "%10Y", "%p", "%r", "%c", "%F", "%s"}; for (int i = 0; i < 200; i++) { struct tm tm = {rnd(60), rnd(60), rnd(24), 1 + rnd(28), rnd(12), rnd(300), rnd(7), rnd(366)}; int bad[] = {-1, -7, -40, 100, 173, 1000, 24, 60, 99999}; if (i % 2) *(int *[]){&tm.tm_hour, &tm.tm_mday, &tm.tm_min, &tm.tm_sec}[rnd(4)] = bad[rnd(9)]; const char *k = fm[rnd(29)]; char b[200] = ""; size_t n = strftime(b, 200, k, &tm); printf("%s %d %d %d %d %d %d: %zu <%s>\n", k, tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, n, b); }
+  /* what the machine has, a bare fork, and folders with links that lead nowhere */
+  printf("machine %d %d %ld %d %d\n", get_nprocs(), get_nprocs_conf(), get_phys_pages(), get_avphys_pages() > 0, ulimit(UL_GETFSIZE) > 0); fflush(stdout); pid_t kid = _Fork(); if (!kid) _exit(raise(0) ? 1 : 7); int st = 0; waitpid(kid, &st, 0); printf("_Fork %d\n", WEXITSTATUS(st));
+  mkdir("links", 0755); mkdir("links/in", 0755); close(open("links/file", O_CREAT | O_WRONLY, 0644)); symlink("nothing", "links/gone"); symlink("in", "links/to");
+  static const char *rp[] = {"links/in/", "links/file/", "links/file/.", "links/file/..", "links/file/./in", "links/to/../file", "links/to/.//", "links/gone", "links/gone/..", "links/./in/.././to/."}; for (unsigned i = 0; i < sizeof rp / sizeof *rp; i++) { char full[4096]; errno = 0; char *q = realpath(rp[i], full); printf("%s: %s %d\n", rp[i], q ? strstr(q, "links") : "none", q ? 0 : errno); }
+  for (int i = 0; i < 2; i++) { if (i) symlink("loop", "links/loop"); for (int k = 0; k < 4; k++) { seen = errno = 0; r = nftw("links/loop", each, 5, k); printf("%d %d %ld\n", r, r ? errno : 0, seen); } }
+  for (int k = 0; k < 16; k++) { if (k == 4) unlink("links/loop"); seen = errno = 0; r = nftw("links", each, 5, k); if (r) seen = 0; printf("%d %d %d %ld\n", k, r, r ? errno : 0, seen); }
   return 0; }

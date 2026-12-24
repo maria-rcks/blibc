@@ -6,6 +6,8 @@ namespace libc;
     let g = Raw.g()
     let base = c_getauxval(33)
     let at: u64 = 0
+    let res: u64 = 0
+    let cpu: u64 = 0
     if base != 0 {
         let ph = base + Raw.ld64(base + 32)
         let bias: u64 = 0
@@ -39,10 +41,14 @@ namespace libc;
                 let s = syms + i * 24
                 let name = Raw.ld32(s).to_u64()
                 if Raw.ld16(s + 6) != 0 && name + 21 <= names_size && compare(names + name, Raw.at("__vdso_clock_gettime\0"), 21) == 0 { at = Raw.ld64(s + 8) + bias }
+                if Raw.ld16(s + 6) != 0 && name + 20 <= names_size && compare(names + name, Raw.at("__vdso_clock_getres\0"), 20) == 0 { res = Raw.ld64(s + 8) + bias }
+                if Raw.ld16(s + 6) != 0 && name + 14 <= names_size && compare(names + name, Raw.at("__vdso_getcpu\0"), 14) == 0 { cpu = Raw.ld64(s + 8) + bias }
             }
         }
     }
     Raw.st64(g + G_VDSO_CLOCK, at)
+    Raw.st64(g + G_VDSO_RES, res)
+    Raw.st64(g + G_VDSO_CPU, cpu)
     Raw.ast64(g + G_CLOCK_READY, 1)
 }
 /// How many symbols a GNU hash table covers: it says so only through the end of its last chain.
@@ -64,7 +70,11 @@ namespace libc;
     Raw.sys2(228, id, ts)
 }
 @export("blc_clock_gettime") pub fn c_clock_gettime(id: i32, ts: u64) -> i32 needs { Raw } { ret32(clock(id.to_i64().to_u64(), ts)) }
-@export("blc_clock_getres") pub fn c_clock_getres(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(229, id, ts)) }
+/// Two more questions that the kernel's page in memory answers, without a call.
+@overflow(wrap) fn vdso(at: u64) -> u64 needs { Raw } { let g = Raw.g(); if Raw.ald64(g + G_CLOCK_READY) == 0 { let e = errno(); clock_look(); set_errno(e) }; Raw.ld64(g + at) }
+pub fn clock_step(id: u64, ts: u64) -> i64 needs { Raw } { let f = vdso(G_VDSO_RES); if f != 0 { let r = Raw.call2(f, id, ts).to_i32(); if r != -38 { return r.to_i64() } }; Raw.sys2(229, id, ts) }
+pub fn cpu_now(cpu: u64, node: u64) -> i64 needs { Raw } { let f = vdso(G_VDSO_CPU); if f != 0 { let r = Raw.call3(f, cpu, node, 0).to_u32().to_i32(); if r != -38 { return r.to_i64() } }; Raw.sys3(309, cpu, node, 0) }
+@export("blc_clock_getres") pub fn c_clock_getres(id: i32, ts: u64) -> i32 needs { Raw } { ret32(clock_step(id.to_i64().to_u64(), ts)) }
 @export("blc_clock_settime") pub fn c_clock_settime(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(227, id, ts)) }
 @export("blc_clock_nanosleep") @overflow(wrap) pub fn c_clock_nanosleep(id: u64, flags: u64, req: u64, rem: u64) -> i32 needs { Raw } { (0 - cancellable(230, id, flags, req, rem, 0, 0)).to_i32() }
 @export("blc_nanosleep") pub fn c_nanosleep(req: u64, rem: u64) -> i32 needs { Raw } { ret32(cancellable(230, 0, 0, req, rem, 0, 0)) }

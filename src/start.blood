@@ -228,6 +228,8 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
         Raw.st64(Raw.g_progname(), if slash == 0 { name } else { slash + 1 })
     } else { Raw.st64(Raw.g_progfull(), Raw.at("\0")); Raw.st64(Raw.g_progname(), Raw.at("\0")) }
     if rtld_fini != 0 { let _ = c_atexit(rtld_fini) }
+    // a static program that can start threads asks the kernel now what it needs for them, and no later: prim/state.ll
+    if Raw.early_from() != Raw.early_to() && Raw.ld64(g + G_STACK_SIZE) == 0 { let _ = Raw.call0(Raw.ld64(Raw.early_from())) }
     run_array(Raw.array(0), Raw.array(1), n, argv, envp)
     if init != 0 { let _ = Raw.call3(init, n, argv, envp) } else {
         let i = Raw.array(8)

@@ -432,7 +432,7 @@ namespace libc;
 // --- time
 
 @export("blc_timespec_get") pub fn c_timespec_get(ts: u64, base: i32) -> i32 needs { Raw } { if base != 1 { return 0 }; let _ = c_clock_gettime(0, ts); 1 }
-@export("blc_timespec_getres") pub fn c_timespec_getres(ts: u64, base: i32) -> i32 needs { Raw } { if base != 1 { return 0 }; if ts != 0 { let _ = Raw.sys2(229, 0, ts) }; 1 }
+@export("blc_timespec_getres") pub fn c_timespec_getres(ts: u64, base: i32) -> i32 needs { Raw } { if base != 1 { return 0 }; if ts != 0 { let _ = clock_step(0, ts) }; 1 }
 @export("blc_ftime") @overflow(wrap) pub fn c_ftime(t: u64) -> i32 needs { Raw } {
     let w: [u64; 2] = [0, 0]
     let p = Raw.at_u64(mut w)

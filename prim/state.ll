@@ -198,3 +198,13 @@ define i64 @blp_curbrk() alwaysinline nounwind { ret i64 ptrtoint (ptr @__curbrk
 @__rseq_flags = weak constant i32 0, align 4
 declare i64 @blc_gai_thread(i64)
 define i64 @blp_gai_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_gai_thread to i64) }
+; What a static program does early if it can start threads. The linker keeps this section only together with pthread_create, by the
+; !associated mark (SHF_LINK_ORDER), so the start finds an empty one in every other program, and its size and system calls stay as they are.
+declare void @blc_early()
+declare i32 @blc_pthread_create(i64, i64, i64, i64)
+@blc_early_entry = hidden constant ptr @blc_early, section "blc_early_list", align 8, !associated !{ptr @blc_pthread_create}
+@llvm.compiler.used = appending global [1 x ptr] [ptr @blc_early_entry], section "llvm.metadata"
+@__start_blc_early_list = extern_weak hidden global ptr
+@__stop_blc_early_list = extern_weak hidden global ptr
+define i64 @blp_early_from() alwaysinline nounwind { ret i64 ptrtoint (ptr @__start_blc_early_list to i64) }
+define i64 @blp_early_to() alwaysinline nounwind { ret i64 ptrtoint (ptr @__stop_blc_early_list to i64) }

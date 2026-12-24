@@ -1,0 +1,6 @@
+# Functions of check/each.c that make a system call glibc doesn't make for them: names, a colon, the calls, and why.
+# clone3 can't be looked into by a filter, so lists that allow it allow clone too, which glibc itself falls back to.
+system: clone                                                # in clone3's place
+popen posix_spawn posix_spawnp posix_spawn_fa: clone rt_sigaction   # the child takes back the handlers itself; clone3 can do that for glibc
+# POSIX wants the file's position to be where the program stopped reading; glibc does that only for some streams
+fopen_r fdopen fgetws fread_big: lseek

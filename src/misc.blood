@@ -190,7 +190,7 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
 @export("blc___sched_cpucount") @overflow(wrap) pub fn c_cpucount(n: u64, set: u64) -> i32 needs { Raw } { let k: u64 = 0; for i in 0..n / 8 { k += std.u64.popcount(Raw.ld64(set + i * 8)) }; k.to_i32() }
 @export("blc___sched_cpualloc") @overflow(wrap) pub fn c_cpualloc(n: u64) -> u64 needs { Raw } { Raw.pub_malloc((n + 63) / 64 * 8) }
 @export("blc___sched_cpufree") pub fn c_cpufree(p: u64) needs { Raw } { Raw.pub_free(p) }
-@export("blc_sched_getcpu") pub fn c_sched_getcpu() -> i32 needs { Raw } { let b: [u8; 8] = [0u8; 8]; let p = Raw.addr(mut b); if ret(Raw.sys3(309, p, 0, 0)) < 0 { -1 } else { Raw.ld32(p).to_i32() } }
+@export("blc_sched_getcpu") pub fn c_sched_getcpu() -> i32 needs { Raw } { let b: [u8; 8] = [0u8; 8]; let p = Raw.addr(mut b); if ret(cpu_now(p, 0)) < 0 { -1 } else { Raw.ld32(p).to_i32() } }
 @export("blc_sched_rr_get_interval") pub fn c_rr_interval(pid: u64, t: u64) -> i32 needs { Raw } { ret32(Raw.sys2(148, pid, t)) }
 @export("blc_clock_getcpuclockid") @overflow(wrap) pub fn c_clock_getcpuclockid(pid: u32, out: u64) -> i32 needs { Raw } {
     let id = ((pid ^ 0xffffffff) << 3) | 2

@@ -218,6 +218,15 @@ priv const Y_FRESH: u64 = 88
 
 // --- ftw and nftw, on the same walk
 
+/// Goes into a folder through a descriptor, which needs no right to read it, with the calls glibc makes.
+fn step_into(p: u64) -> bool needs { Raw } {
+    let fd = Raw.sys4(257, 0xffffffffffffff9c, p, 0x290000, 0)
+    if fd < 0 { let _ = ret(fd); return false }
+    let r = c_fchdir(fd.to_u64())
+    let _ = Raw.sys1(3, fd.to_u64())
+    r == 0
+}
+
 /// A set of folders already seen, by device and number: links may lead to one twice. `s` is where it is, its room, its count.
 @overflow(wrap) fn seen_before(s: u64, dev: u64, ino: u64) -> bool needs { Raw } {
     let room = Raw.ld64(s + 8)
@@ -274,7 +283,13 @@ priv const Y_FRESH: u64 = 88
             if info == 10 { set_errno(Raw.ld32(e + W_ERRNO).to_i32()); r = -1; break }
             dev = Raw.ld64(e + W_DEV)
         }
-        if (flags & 2) != 0 && info != 10 && Raw.ld64(e + W_DEV) != dev { if info == 1 { let _ = c_fts_set(y, e, 4) }; continue }
+        // a link to nothing is told, but one that can't be followed for another reason, such as a loop, ends the walk
+        if info == 13 || info == 10 {
+            let t: [u8; 144] = [0u8; 144]
+            let why = if info == 10 { 0 - Raw.ld32(e + W_ERRNO).to_i64() } else { Raw.sys4(262, 0xffffffffffffff9c, Raw.ld64(e + W_PATH), Raw.addr(mut t), 0) }
+            if why < 0 && why != -2 && why != -13 { let _ = ret(why); r = -1; break }
+        }
+        if (flags & 2) != 0 && info != 10 && (if info == 13 { Raw.ld64(st) } else { Raw.ld64(e + W_DEV) }) != dev { if info == 1 { let _ = c_fts_set(y, e, 4) }; continue }
         let kind: u64 = match info {
             1 => {
                 if (flags & 1) == 0 && seen_before(sp, Raw.ld64(e + W_DEV), Raw.ld64(e + W_INO)) { let _ = c_fts_set(y, e, 4); Raw.st16(e + W_NUMBER, 1); continue }
@@ -295,10 +310,10 @@ priv const Y_FRESH: u64 = 88
         let base = length(p)
         while base > 0 && Raw.ld8(p + base - 1) != 0x2f { base -= 1 }
         // a folder that is done is told from inside it, as glibc does
-        if (flags & 4) != 0 && info == 6 { if c_chdir(p) < 0 { r = -1; break } } else if (flags & 4) != 0 && base > 0 {
+        if (flags & 4) != 0 && info == 6 { if !step_into(p) { r = -1; break } } else if (flags & 4) != 0 && base > 0 {
             let c = Raw.ld8(p + base)
             Raw.st8(p + base, 0)
-            let bad = c_chdir(p) < 0
+            let bad = !step_into(p)
             Raw.st8(p + base, c)
             if bad { r = -1; break }
         }

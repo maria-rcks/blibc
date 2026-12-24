@@ -21,7 +21,7 @@ namespace libc;
     if left != 0 { let v = Raw.ld64(t + 8).to_i64(); Raw.st64(left, (v / 1000000).to_u64()); Raw.st64(left + 8, (v % 1000000).to_u64()) }
     0
 }
-@export("blc_getcpu") pub fn c_getcpu(cpu: u64, node: u64) -> i32 needs { Raw } { ret32(Raw.sys3(309, cpu, node, 0)) }
+@export("blc_getcpu") pub fn c_getcpu(cpu: u64, node: u64) -> i32 needs { Raw } { ret32(cpu_now(cpu, node)) }
 @export("blc_remap_file_pages") pub fn c_remap_file_pages(p: u64, n: u64, rights: u64, page: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys5(216, p, n, rights, page, flags)) }
 @export("blc_tgkill") pub fn c_tgkill(process: i32, thread: i32, sig: u64) -> i32 needs { Raw } { ret32(Raw.sys3(234, process.to_i64().to_u64(), thread.to_i64().to_u64(), sig)) }
 @export("blc_pthread_sigqueue") @overflow(wrap) pub fn c_pthread_sigqueue(t: u64, sig: u32, value: u64) -> i32 needs { Raw } {
@@ -50,6 +50,29 @@ namespace libc;
     let p = Raw.addr(mut b)
     if ret32(Raw.sys2(5, fd, p)) < 0 { return -1 }
     if (Raw.ld32(p + 24) & 0xf000) == kind { 1 } else { 0 }
+}
+@export("blc_get_phys_pages") pub fn c_get_phys_pages() -> i64 needs { Raw } { c_sysconf(85) }
+@export("blc_get_avphys_pages") pub fn c_get_avphys_pages() -> i64 needs { Raw } { c_sysconf(86) }
+/// The old way to limits: how large files may be, in blocks of 512 bytes, and how many may be open. C passes the second as one of `...`.
+@export("blc_ulimit") @overflow(wrap) pub fn c_ulimit(what: i32, v: i64) -> i64 needs { Raw } {
+    let l: [u64; 2] = [0; 2]
+    let p = Raw.at_u64(mut l)
+    if what == 1 { return if ret32(Raw.sys4(302, 0, 1, 0, p)) < 0 { -1 } else if Raw.ld64(p) == std.u64.MAX { 0x7fffffffffffffff } else { (Raw.ld64(p) / 512).to_i64() } }
+    if what == 2 {
+        let most = if v.to_u64() > std.u64.MAX / 512 { std.u64.MAX } else { v.to_u64() * 512 }
+        Raw.st64(p, most)
+        Raw.st64(p + 8, most)
+        return if ret32(Raw.sys4(302, 0, 1, p, 0)) < 0 { -1 } else { v }
+    }
+    if what == 4 { return c_sysconf(4) }
+    set_errno(EINVAL)
+    -1
+}
+/// fork without the program's pthread_atfork functions, and without waiting for a lock: a signal handler may call it.
+@export("blc__Fork") pub fn c__fork() -> i32 needs { Raw } {
+    let r = Raw.sys6(56, 0x1200011, 0, 0, Raw.tp() + T_ALIVE, 0, 0)
+    if r == 0 { fork_locks(2); Raw.st32(Raw.tp() + T_TID, Raw.ald32(Raw.tp() + T_ALIVE)) }
+    ret32(r)
 }
 @export("blc_get_nprocs_conf") pub fn c_get_nprocs_conf() -> i32 needs { Raw } { c_sysconf(83).to_i32() }
 @export("blc_cnd_signal") pub fn c_cnd_signal(c: u64) -> i32 needs { Raw } { c11(c_cond_signal(c)) }

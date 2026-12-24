@@ -178,6 +178,8 @@ extern service Raw {
     fn set_pkru(v: u32) = "blp_set_pkru"
     fn glob_order() -> u64 = "blp_glob_order"
     fn v_curbrk() -> u64 = "blp_curbrk"
+    fn early_from() -> u64 = "blp_early_from"
+    fn early_to() -> u64 = "blp_early_to"
     fn gai_thread() -> u64 = "blp_gai_thread"
     fn records() -> u64 = "blp_records"
     fn v_error_count() -> u64 = "blp_error_count"

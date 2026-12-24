@@ -2,13 +2,8 @@
 namespace libc;
 
 @export("blc_raise") @overflow(wrap) pub fn c_raise(sig: i32) -> i32 needs { Raw } {
-    // block everything in between, so that a handler that forks can't make the ids disagree
-    let all: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]
-    let p = Raw.addr(mut all)
-    let _ = Raw.sys4(14, 0, p, p + 8, 8)
-    let r = ret32(Raw.sys3(234, Raw.sys0(39).to_u64(), tid().to_u64(), sig.to_i64().to_u64()))
-    let _ = Raw.sys4(14, 2, p + 8, 0, 8)
-    r
+    // the thread's number is asked for, not remembered: it may be a copy made by a bare fork
+    ret32(Raw.sys3(234, Raw.sys0(39).to_u64(), Raw.sys0(186).to_u64(), sig.to_i64().to_u64()))
 }
 
 /// C's struct sigaction is the handler, a mask of 128 bytes, the flags and a restorer; the kernel's is
