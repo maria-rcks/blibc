@@ -12,7 +12,7 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
     if cmd == 7 || cmd == 38 { return ret32(cancellable(72, fd, cmd.to_i64().to_u64(), arg, 0, 0, 0)) }
     ret32(Raw.sys3(72, fd, cmd.to_i64().to_u64(), arg))
 }
-@export("blc_syscall6") pub fn c_syscall6(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } { ret(Raw.sys6(n, a, b, c, d, e, f)) }
+@export("blc_syscall6") pub fn c_syscall6(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } { if (n == 317 && a <= 1) || (n == 157 && a == 22) { heap_stays_still() }; ret(Raw.sys6(n, a, b, c, d, e, f)) }
 
 @export("blc_fstatat") pub fn c_fstatat(dir: u64, path: u64, st: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, dir, path, st, flags)) }
 @export("blc_stat") pub fn c_stat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, 0xffffffffffffff9c, path, st, 0)) }

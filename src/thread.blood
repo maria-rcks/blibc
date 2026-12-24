@@ -305,10 +305,14 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
     let more = Raw.ld64(tp + T_MORE_KEYS)
     if more != 0 { let _ = Raw.sys2(11, more, MORE_KEYS_SIZE) }
     if Raw.xchg32(tp + T_STATE, TS_ENDED) == TS_DETACHED && Raw.ld64(tp + T_MAP) != 0 {
-        // nobody will come for the stack. The kernel must not write to it after it is gone
-        if Raw.ld32(tp + T_ROBUST_ON) != 0 { robust_leave(tp); let _ = Raw.sys2(273, 0, 24) }
-        let _ = Raw.sys1(218, 0)
-        Raw.unmap_exit(Raw.ld64(tp + T_MAP), Raw.ld64(tp + T_MAP_SIZE))
+        // Nobody will come for the stack, and the kernel still writes to it when the thread is gone. So the next one that ends this way
+        // takes it down: one stack at most waits for that
+        if Raw.ld32(tp + T_ROBUST_ON) != 0 { robust_leave(tp) }
+        let old = Raw.xchg64(g + G_LEFT, tp)
+        if old != 0 {
+            loop { let v = Raw.ald32(old + T_ALIVE); if v == 0 { break }; let _ = Raw.sys6(202, old + T_ALIVE, 0, v.to_u64(), 0, 0, 0) }
+            let _ = Raw.sys2(11, Raw.ld64(old + T_MAP), Raw.ld64(old + T_MAP_SIZE))
+        }
     }
     while true { let _ = Raw.sys1(60, 0) }
 }
@@ -733,6 +737,8 @@ priv const RANDOM_LOCK: u64 = 712
         Raw.st32(tp + T_LIST_HELD, 0)
         for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_JAIL_LOCK, M_LOCK, POPEN_LOCK, Q_LOCK] { Raw.st32(g + l, 0) }
         Raw.st64(g + Q_WORK, 0)
+        // its thread isn't here, and would never be seen to end
+        Raw.st64(g + G_LEFT, 0)
         if Raw.ld64(g + G_LOADER_OWNER) != tp { Raw.st64(g + G_LOADER_LOCK, 0); Raw.st64(g + G_LOADER_OWNER, 0) }
         if Raw.ld64(g + EXIT_OWNER) != tp { Raw.st32(g + EXIT_LOCK, 0); Raw.st64(g + EXIT_OWNER, 0) }
         // held by a thread that isn't here: what they guard is whole at every moment, or is made anew

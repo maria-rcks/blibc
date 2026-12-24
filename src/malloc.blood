@@ -173,7 +173,7 @@ priv const REGION_MAX: u64 = 1024
 @overflow(wrap) fn region_take(k: u64) -> (u64, u64, bool) needs { Raw } {
     let g = Raw.g()
     let first = Raw.ld64(g + M_FIRST)
-    if first == 0 { Raw.st64(g + M_REST, Raw.heap_rest_at()); Raw.st64(g + M_END, Raw.heap_end_at()); Raw.st64(g + M_QUIET, Raw.call_quietly_at()) }
+    if first == 0 { if Raw.ld64(g + M_QUIET) != 1 { Raw.st64(g + M_REST, Raw.heap_rest_at()); Raw.st64(g + M_QUIET, Raw.call_quietly_at()) }; Raw.st64(g + M_END, Raw.heap_end_at()) }
     // what was used before costs no page faults
     let old = Raw.ld64(g + M_DIRTY) >= k
     loop {
@@ -225,6 +225,9 @@ priv const REGION_MAX: u64 = 1024
     Raw.st64(g + M_DIRTY, Raw.ld64(g + M_DIRTY) - was);
     (Raw.ld64(r + R_BASE) + at * SLAB, r, was == 0)
 }
+/// For a program that limits its own system calls (seccomp): from now on a call that waits is that call alone, without a look at what is free
+/// and without a poll before a read.
+@overflow(wrap) pub fn heap_stays_still() needs { Raw } { let g = Raw.g(); Raw.st64(g + M_REST, 0); Raw.st64(g + M_QUIET, 1) }
 /// Whether so much is free that it is worth a thought before the program waits.
 @inline(always) @overflow(wrap) pub fn heap_is_large() -> bool needs { Raw } {
     let g = Raw.g()

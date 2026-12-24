@@ -12,8 +12,12 @@ for k in g b; do docker run --rm --cap-add SYS_PTRACE --security-opt seccomp=unc
 python3 -I - "$t/g" "$t/b" <<'P'
 import re, sys
 def calls(path):
-    part, made, text = 'start', {}, open(path, errors='replace').read()
+    part, made, text, other = 'start', {}, open(path, errors='replace').read(), set()
     for line in text.split('\n'):
+        # a process that became another program is none of ours any more; the first execve is the program itself
+        pid = line.split(' ')[0]
+        if 'execve(' in line and part != 'start': other.add(pid)
+        if pid in other: continue
         m = re.match(r'\d+\s+(?:<\.\.\. )?(\w+)(?:\(| resumed)', line)
         k = re.search(r'write\(-1, "=(\w+)"', line)
         if k: part = k[1]
@@ -21,7 +25,9 @@ def calls(path):
     if 'exit 0' not in text: sys.exit(f'the program failed: {path}')
     return made
 glibc, ours = calls(sys.argv[1]), calls(sys.argv[2])
-odd = {c: p - {'start'} for c, p in ours.items() if c not in glibc and c != 'clone' and p != {'start'}}
+# memory, output and waiting are allowed everywhere, and so is asking for a file's kind and place where files are. What else a part of the program needs, glibc must need in that part too
+common = set('clone madvise munmap mmap mprotect write futex fcntl getrandom sched_getaffinity exit exit_group rt_sigprocmask newfstatat lseek poll'.split())
+odd = {c: p - glibc.get(c, set()) - {'start'} for c, p in ours.items() if c not in common and p - glibc.get(c, set()) - {'start'}}
 # what glibc asks only at its start, a filter may leave out
 late = {c: p - {'start'} for c, p in ours.items() if glibc.get(c) == {'start'} and p - {'start'}}
 for c, p in {**odd, **late}.items(): print(f'{c}: only ours calls it after the start, for {", ".join(sorted(p))}')

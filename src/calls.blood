@@ -93,7 +93,7 @@ namespace libc;
 @export("blc_munlock") pub fn c_munlock(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys2(150, a0, a1)) }
 @export("blc_mlockall") pub fn c_mlockall(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(151, a0)) }
 @export("blc_munlockall") pub fn c_munlockall() -> i32 needs { Raw } { ret32(Raw.sys0(152)) }
-@export("blc_prctl") pub fn c_prctl(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { ret32(Raw.sys5(157, a0, a1, a2, a3, a4)) }
+@export("blc_prctl") pub fn c_prctl(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i32 needs { Raw } { if a0 == 22 { heap_stays_still() }; ret32(Raw.sys5(157, a0, a1, a2, a3, a4)) }
 @export("blc_setrlimit") pub fn c_setrlimit(a0: u64, a1: u64) -> i32 needs { Raw } { ret32(Raw.sys4(302, 0, a0, a1, 0)) }
 @export("blc_chroot") pub fn c_chroot(a0: u64) -> i32 needs { Raw } { ret32(Raw.sys1(161, a0)) }
 @export("blc_sync") pub fn c_sync() needs { Raw } { let _ = Raw.sys0(162) }
