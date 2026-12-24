@@ -88,6 +88,7 @@ An independent check of c74ce42 found 17 faults, and three more rounds found oth
 - Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
 - In a program linked at a fixed place (`-no-pie`), `dlsym` and opened libraries see another address for a library function than the program itself, so comparing two pointers to that function fails.
 - `strtod` and its family mostly ignore the rounding mode set with `fesetround`, and `printf` always does.
+- `login`, `logout` and `logwtmp` are missing. Debian 13's sshd needs them, so with blibc as the system's C library nobody can log in over SSH.
 - `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory
