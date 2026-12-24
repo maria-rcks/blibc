@@ -6,7 +6,7 @@ blibc's own code was written from standards, public headers and observed behavio
 
 | File | From musl |
 |---|---|
-| `src/math.blood` | `exp`, `log`, `pow`, `sin`, `cos` with the reduction of their arguments, `atan`. `atan2` and the functions in half turns are built on them |
+| `src/math.blood` | `exp`, `log`, `pow`, `sin`, `cos` with the reduction of arguments up to 1.6 million. `atan`, `atan2`, the reduction of larger ones and the functions in half turns are ours |
 | `src/reals.blood` | `log2`, `log10`, and the approximations of `asin` and `acos` |
 | `src/pairs.blood` | `exp2`, and the cores of `exp` and `pow` once more, with their results in two parts. What is built on them is ours |
 | `src/gamma.blood` | the approximations of `erf`, `erfc` and `lgamma`, and `j0`, `j1`, `jn`, `y0`, `y1`, `yn` |
@@ -19,7 +19,7 @@ Three sets of authors stand behind those files:
 
 - `exp`, `exp2`, `log`, `log2`, `pow`, their forms for `float`, and their tables: Copyright (c) 2018, Arm Limited. MIT license.
 - the approximations of `erfl` and `erfcl`, by way of OpenBSD: Copyright (c) 2008 Stephen L. Moshier. Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies. The software is provided "as is" and the author disclaims all warranties with regard to this software including all implied warranties of merchantability and fitness. In no event shall the author be liable for any special, direct, indirect, or consequential damages or any damages whatsoever resulting from loss of use, data or profits, whether in an action of contract, negligence or other tortious action, arising out of or in connection with the use or performance of this software.
-- the others and the digits of 2/π, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
+- the others, from FreeBSD's msun: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
 
 The MIT license:
 

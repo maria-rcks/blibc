@@ -11,10 +11,10 @@ Early work. An independent check found no open fault in 3e7ad00 that would keep 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Start a small program: blibc 190 µs, musl 203 µs, glibc 391 µs. Read a 17 digit number: blibc 22 ns, LLVM 49 ns, glibc 77 ns, musl 204 ns. Search with a regex: blibc 34 µs, glibc 65 µs, musl 306 µs. SQLite, 60,000 rows: glibc 120 ms, blibc 124 ms, musl 170 ms. Heap, 16 busy threads: mimalloc 271 ms, blibc 321 ms, tcmalloc 365 ms, jemalloc 567 ms, glibc 569 ms, musl 5.2 s. Lua, 400,000 tables: blibc 188 ms, glibc 204 ms, musl 223 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Start a small program: blibc 97 µs, musl 105 µs, glibc 199 µs. Read a 17 digit number: blibc 14.5 ns, LLVM 62 ns, glibc 80 ns, musl 156 ns. Search with a regex: blibc 23 µs, glibc 38 µs, musl 376 µs. SQLite, 60,000 rows: glibc 127 ms, blibc 134 ms, musl 181 ms. Heap, 16 busy threads: mimalloc 279 ms, blibc 339 ms, tcmalloc 420 ms, jemalloc 464 ms, glibc 603 ms, musl 6.3 s. Lua, 400,000 tables: glibc 215 ms, blibc 225 ms, musl 273 ms." width="760">
 </picture>
 
-Fastest in 231 of 1,194 tests, tied in 400, behind in 563. Behind mostly in handling text on processors without AVX-512. Measured before the last fixes. [All numbers](docs/table.md)
+Fastest in 383 of 1,195 tests, tied in 389, behind in 423. Behind mostly in handling text on processors without AVX-512. The mathematics was measured before its last changes. [All numbers](docs/table.md)
 
 ## Build
 

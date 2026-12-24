@@ -1,4 +1,4 @@
-/// Mathematics. exp, log, pow, sin, cos, atan and atan2 are translated from musl, where they came from
+/// Mathematics. exp, log, pow, sin and cos are translated from musl, where they came from
 /// Arm and from FreeBSD: see THIRD-PARTY.md for their authors and licenses.
 ///
 /// Whatever asks `fused()` is built twice, by build/twice.py: with fused multiply-add for processors that have

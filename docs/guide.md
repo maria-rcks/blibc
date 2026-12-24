@@ -8,7 +8,7 @@ Today it is above all a static library for x86-64, for programs compiled with gl
 
 ## How much faster
 
-Fastest in 231 of 1,194 tests, tied in 400, behind in 563. Behind mostly in handling text on processors without AVX-512, which is next.
+Fastest in 383 of 1,195 tests, tied in 389, behind in 423. Behind mostly in handling text on processors without AVX-512. The mathematics was measured before its last changes.
 
 In the mathematics of `float` and `double` alone it is fastest in 14 of 154, tied in 76 and behind in 64. Those of `long double` are mostly slower than glibc's, and more exact.
 
