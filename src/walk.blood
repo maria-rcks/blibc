@@ -114,7 +114,7 @@ priv const Y_FRESH: u64 = 88
         let name = r + 19
         if (options & 0x20) == 0 && Raw.ld8(name) == 0x2e && (Raw.ld8(name + 1) == 0 || (Raw.ld8(name + 1) == 0x2e && Raw.ld8(name + 2) == 0)) { continue }
         let e = walk_node(Raw.ld64(p + W_PATH), name, walk_level(p) + 1, p)
-        if e == 0 { break }
+        if e == 0 { walk_free(first); let _ = c_closedir(d); set_errno(ENOMEM); return 0 }
         let kind = Raw.ld8(r + 18)
         // without FTS_NOSTAT, or when it may be a folder, the kernel is asked
         if (options & 8) != 0 && (options & 2) == 0 && kind != 0 && kind != 4 { Raw.st16(e + W_INFO, 11); Raw.st64(e + W_INO, Raw.ld64(r)) } else { Raw.st16(e + W_INFO, walk_look(y, e, false)) }

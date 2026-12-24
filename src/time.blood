@@ -323,7 +323,7 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     if size < 44 || Raw.ld32(f) != 0x66695a54 { return false }
     let h = f
     let unit: u64 = 4
-    if Raw.ld8(f + 4) >= 0x32 {
+    if Raw.ld8(f + 4) != 0 {
         // the first part is for programs with 32-bit time. Each count is below 2^32, so the sums can't wrap
         h = f + 44 + count32(f + 32) * 5 + count32(f + 36) * 6 + count32(f + 40) + count32(f + 28) * 8 + count32(f + 24) + count32(f + 20)
         if h + 44 > f + size || Raw.ld32(h) != 0x66695a54 { return false }

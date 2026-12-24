@@ -196,7 +196,7 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
     let p = Raw.pub_malloc(n + 2)
     let count = Raw.ld64(o.g)
     let offs = Raw.ld64(o.g + 16)
-    let l = if p == 0 { 0 } else { Raw.pub_realloc(Raw.ld64(o.g + 8), (offs + count + 2) * 8) }
+    let l = if p == 0 || offs > TOP / 16 { Raw.pub_free(p); 0 } else { Raw.pub_realloc(Raw.ld64(o.g + 8), (offs + count + 2) * 8) }
     if l == 0 { o.fail = 1; return }
     let _ = copy(p, path, n + 1)
     if mark { Raw.st8(p + n, 0x2f); Raw.st8(p + n + 1, 0) }
@@ -360,7 +360,7 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
     Raw.st32(g + 24, flags.to_u32())
     let o = Globs { g: g, flags: flags, err: err, fail: 0 }
     if (flags & GL_BRACE) == 0 || !glob_braces(mut o, p) { glob_one(mut o, p) }
-    if (flags & GL_DOOFFS) != 0 && Raw.ld64(g + 8) == 0 { Raw.st64(g + 8, Raw.pub_calloc(Raw.ld64(g + 16) + 1, 8)) }
+    if (flags & GL_DOOFFS) != 0 && Raw.ld64(g + 8) == 0 { Raw.st64(g + 8, if Raw.ld64(g + 16) > TOP / 16 { 0 } else { Raw.pub_calloc(Raw.ld64(g + 16) + 1, 8) }); if Raw.ld64(g + 8) == 0 { o.fail = 1 } }
     o.fail
 }
 @export("blc_globfree") @overflow(wrap) pub fn c_globfree(g: u64) needs { Raw } {

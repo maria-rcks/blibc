@@ -524,7 +524,8 @@ priv const REGION_MAX: u64 = 1024
             let one: [u64; 1] = [at]
             give_back(Raw.tp(), Raw.addr_words(mut one), 1)
         } else if r == 1 { let _ = Raw.sys2(11, at, z) }
-        else { let _ = Raw.sys3(10, at, z, 3); region_give(r, at, (z + SLAB - 1) / SLAB) }
+        // if the kernel doesn't open it again, nobody can have it
+        else if Raw.sys3(10, at, z, 3) == 0 { region_give(r, at, (z + SLAB - 1) / SLAB) }
         lock(g + M_JAIL_LOCK)
     }
     unlock(g + M_JAIL_LOCK)
