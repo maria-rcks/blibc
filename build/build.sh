@@ -19,8 +19,8 @@ ls "$w"/bare/*.ll prim/*.ll | xargs -P"$(nproc)" -I{} sh -c '"$1/llvm-as" "$2" -
 python3 build/twice.py "$w/linked.ll" >"$w/all.ll"; "$bin/llvm-as" "$w/all.ll" -o "$w/all.bc"
 # what isn't a public name is private from here on, and falls away if nothing uses it
 sed -nE 's/^@([A-Za-z0-9_]+) = weak .*/\1/p; s/^define weak .*@([A-Za-z0-9_]+)\(.*/\1/p' prim/*.ll >>"$w/bare/public"
-"$bin/opt" -internalize-public-api-file="$w/bare/public" -passes='internalize,globaldce,default<O2>,globaldce' "$w/all.bc" -o "$w/libc.bc"
-cc="$bin/clang -c -O2 -march=x86-64 -fPIC -ffunction-sections -fdata-sections -Wno-override-module"
+"$bin/opt" -vectorize-slp=false -internalize-public-api-file="$w/bare/public" -passes='internalize,globaldce,default<O2>,globaldce' "$w/all.bc" -o "$w/libc.bc"
+cc="$bin/clang -c -O2 -fno-slp-vectorize -march=x86-64 -fPIC -ffunction-sections -fdata-sections -Wno-override-module"
 if [ -z "${QUICK:-}" ]; then $cc "$w/libc.bc" -o "$w/libc.o"; else
   # clang optimizes everything a second time, which a quick build leaves out, and makes the machine code in parts, side by side
   "$bin/llvm-split" -j "$(nproc)" -o "$w/part" "$w/libc.bc"; ls "$w"/part* | xargs -P"$(nproc)" -I{} $cc -Xclang -disable-llvm-passes -x ir {} -o {}.o
