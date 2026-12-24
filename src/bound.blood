@@ -219,7 +219,7 @@ fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
 @export("blc_memset_v3") pub fn memset_whole_v3(d: u64, v: i32, n: u64) -> u64 needs { Raw } { if fill_first(d, v.to_u8(), n) { d } else { fill_v3(d, v.to_u8(), n) } }
 @export("blc_memcmp_v3") @overflow(wrap) pub fn memcmp_whole_v3(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n > 32 { return compare_v3(a, b, n) }
-    if ((a | b) & 4095) <= 4064 {
+    if n != 0 && ((a | b) & 4095) <= 4064 {
         let m = Raw.ne32_if_v3(a, b, n)
         return if m != 0 { differ_at(a, b, 0, m) } else { equal() }
     }

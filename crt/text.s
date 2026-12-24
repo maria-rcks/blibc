@@ -1422,6 +1422,9 @@
 	fn blc_memcmp_v3
 	cmp $32, %rdx
 	ja 1f
+	# without a byte to compare, the addresses may lead nowhere
+	test %edx, %edx
+	je 9f
 	mov %edi, %eax
 	or %esi, %eax
 	and $0xfff, %eax
@@ -1437,6 +1440,8 @@
 	ret
 6:	tzcnt %eax, %ecx
 	differ
+9:	xor %eax, %eax
+	ret
 5:	cmp $16, %edx
 	ja 4f
 	compare_few

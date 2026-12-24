@@ -4,6 +4,8 @@ set -euo pipefail; cd "$(dirname "$0")/.."; t=out/check; mkdir -p $t
 clang -O1 -w -fstack-protector-all -fno-builtin -c check/guard.c -o $t/guard.o
 clang -static -nostdlib -fuse-ld=lld -Wl,-z,relro,-z,now out/lib/crt1.o $t/guard.o out/lib/libc.a -o $t/guard
 $t/guard
+# GNU's linkers make the stack executable if a single object doesn't say that it needs none
+rm -rf $t/objects; mkdir -p $t/objects; (cd $t/objects; ar x ../../lib/libc.a; cp ../../lib/*.o .); for o in $t/objects/*.o; do readelf -SW $o | grep -q GNU-stack || { echo "executable stack: ${o##*/} doesn't rule it out"; exit 1; }; done; echo "stack: no object asks for an executable one"
 # the heap at a new place each time, and the same defences in a program that can move
 [ "$($t/guard heap)" != "$($t/guard heap)" ] && echo "heap address: new each time"
 clang -O1 -w -fPIE -fstack-protector-all -fno-builtin -c check/guard.c -o $t/guard-pie.o

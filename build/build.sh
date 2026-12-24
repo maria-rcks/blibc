@@ -10,7 +10,9 @@ bin=${LLVM:-$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)}
 w=out/w lib=out/lib
 rm -rf "$w" "$lib"; mkdir -p "$w/pkg" "$w/bare" "$w/bc" "$lib"
 cp package.blood src/*.blood "$w/pkg/"
-text=crt/text.s; if [ "${TEXT:-}" = blood ]; then text=/dev/null; else rm "$w/pkg/bound.blood"; fi
+# nothing but the word that nobody needs an executable stack: without it GNU's linkers give the program one
+echo '.section .note.GNU-stack,"",@progbits' >"$w/empty.s"
+text=crt/text.s; if [ "${TEXT:-}" = blood ]; then text=$w/empty.s; else rm "$w/pkg/bound.blood"; fi
 python3 build/roots.py "$w"/pkg/*.blood >"$w/pkg/main.blood"
 (cd "$w/pkg" && BLOOD_CPU=generic blood build main --emit ir -o ../ir) || { echo "blood refused it" >&2; exit 1; }
 python3 build/bare.py "$w/ir" "$w/bare" symbols.txt,symbols-math.txt prim/*.ll
@@ -28,11 +30,11 @@ if [ -z "${QUICK:-}" ]; then $cc "$w/libc.bc" -o "$w/libc.o"; else
 fi
 # the names that lead to a form for this processor, and what they are called inside
 "$bin/llvm-objcopy" $(sed 's/.*/--redefine-sym &=inner_& --redefine-sym chosen_&=&/' "$w/bare/chosen") "$w/libc.o"
-"$bin/clang" -c crt/arch.s -o "$w/arch.o"; "$bin/clang" -c crt/context.s -o "$w/context.o"; "$bin/clang" -c crt/dl.s -o "$w/dl.o"; "$bin/clang" -c -x assembler "$text" -o "$w/text.o"
+"$bin/clang" -c crt/arch.s -o "$w/arch.o"; "$bin/clang" -c crt/context.s -o "$w/context.o"; "$bin/clang" -c crt/dl.s -o "$w/dl.o"; "$bin/clang" -c "$text" -o "$w/text.o"
 "$bin/clang" -c crt/crt1.s -o "$lib/crt1.o"
 cp "$lib/crt1.o" "$lib/Scrt1.o"
 "$bin/clang" -c crt/rcrt1.s -o "$lib/rcrt1.o"
-"$bin/clang" -c -x assembler /dev/null -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
+"$bin/clang" -c "$w/empty.s" -o "$lib/crti.o"; cp "$lib/crti.o" "$lib/crtn.o"
 "$bin/clang" -c -O2 -fPIC -Wno-override-module crt/backtrace.ll -o "$w/backtrace.o"
 "$bin/llvm-ar" rcs "$lib/libc.a" "$w/libc.o" "$w/arch.o" "$w/text.o" "$w/backtrace.o" "$w/context.o" "$w/dl.o"
 for l in m pthread dl rt util resolv crypt; do "$bin/llvm-ar" rcs "$lib/lib$l.a"; done
