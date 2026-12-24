@@ -1354,7 +1354,8 @@ priv const FOUND_SIZE: u64 = 512
 // --- constructors and destructors
 
 /// Whether the address in a list of functions can be called: code of this module, or a function of another one, but then only its
-/// beginning, and only when a relocation asked for it by name. A number that a damaged file shifted can lead there by chance.
+/// beginning, and only when a relocation asked for it by name and added nothing. A number that a damaged file shifted can lead there
+/// by chance.
 @overflow(wrap) fn is_code(m: u64, slot: u64) -> bool needs { Raw } {
     let f = Raw.ld64(slot)
     if segment_holds(m, f, 1, 1, 0) { return true }
@@ -1369,7 +1370,7 @@ priv const FOUND_SIZE: u64 = 512
         let end = if r == 0 { 0 } else { r + want(m, if i == 0 { D_RELASZ } else { D_PLTRELSZ }) / 24 * 24 }
         while r < end {
             let kind = Raw.ld64(r + 8) & 0xffffffff
-            if Raw.ld64(m + M_ADDR) + Raw.ld64(r) == slot && Raw.ld64(r + 8) >> 32 != 0 && (kind == 1 || kind == 6 || kind == 7) { return true }
+            if Raw.ld64(m + M_ADDR) + Raw.ld64(r) == slot && Raw.ld64(r + 8) >> 32 != 0 && (kind == 6 || kind == 7 || (kind == 1 && Raw.ld64(r + 16) == 0)) { return true }
             r += 24
         }
     }
