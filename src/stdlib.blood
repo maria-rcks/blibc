@@ -432,7 +432,8 @@ namespace libc;
 @export("blc_fork") @overflow(wrap) pub fn c_fork() -> i32 needs { Raw } {
     fork_hooks(0)
     fork_locks(0)
-    let r = Raw.sys0(57)
+    // clone as glibc calls it, but for the thread's number, which it asks for: the kernel tells when the child's first thread ends
+    let r = Raw.sys6(56, 0x200011, 0, 0, Raw.tp() + T_ALIVE, 0, 0)
     fork_locks(if r == 0 { 2 } else { 1 })
     fork_hooks(if r == 0 { 2 } else { 1 })
     ret32(r)

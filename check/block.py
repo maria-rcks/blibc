@@ -12,7 +12,7 @@ def at(name):
     return int(n) + (int(sign + k) if k else 0)
 parts = [('G_CPU', 256), ('Z_LOCK', 1024), ('G_ATEXIT', 1024 + 32 * 24), ('G_STACKS', 1792 + 8 * 16), ('M_REST', 1960),
          ('G_SCRATCH', 3072), ('HOOKS', 3072 + 8 + 32 * 24), ('G_MALLOC', at('Q_LOCK')), ('Q_LOCK', 5120), ('G_MODULES', at('G_PLACE_IMAGES') + 8),
-         ('SEMS', 5376 + 56 * 32), ('G_NAMES', 7680), ('G_LOCALES', 7680 + 13 * 8), ('G_UTF8', 7788), ('G_MBSTATE', 8184), ('G_GAI', 8192)]
+         ('SEMS', 5376 + 56 * 32), ('G_NAMES', 7680), ('G_LOCALES', 7680 + 13 * 8), ('G_UTF8', 7788), ('G_MBSTATE', 8176), ('G_STACK_SIZE', 8184), ('G_GAI', 8192)]
 bad = 0
 spans = sorted((at(n), end, n) for n, end in parts)
 for (a, e, n), (b, _, m) in zip(spans, spans[1:]):
@@ -35,7 +35,7 @@ for n in re.findall(r'Raw\.records\(\) \+ (\d+)', text) + re.findall(r'\(if user
 rooms = {
     'G_SCRATCH, 256 bytes': (256, [(0, 26, 'strerror'), (32, 61, 'strsignal'), (64, 120, 'gmtime and localtime'), (128, 208, 'asctime')]),
     'G_NAMES, 512 bytes': (512, [(0, 64, 'ttyname and ptsname'), (64, 80, 'tmpnam'), (128, 384, 'getlogin')]),
-    'G_MBSTATE': (at('G_MBSTATE') and 8184 - at('G_MBSTATE'), [(0, 8, 'mbrtowc'), (8, 16, 'mbrlen'), (16, 24, 'mbsrtowcs'), (24, 32, 'mbrtoc32')]),
+    'G_MBSTATE': (at('G_MBSTATE') and 8176 - at('G_MBSTATE'), [(0, 8, 'mbrtowc'), (8, 16, 'mbrlen'), (16, 24, 'mbsrtowcs'), (24, 32, 'mbrtoc32')]),
     'Raw.locale_text()': (1024, [(0, 12 * (17 + 1 + 11 + 1), 'setlocale'), (768, 844, 'short names'), (904, 1000, 'localeconv')]),
     'Raw.net_room()': (4096, [(0, 32 + 1000, 'getservbyname'), (1056, 1088, 'getprotobyname'), (1104, 1104 + 48 + 2800, 'gethostbyname')]),
     'kept()': (32768, [(at('K_OLD'), at('K_OLD') + 700, 'ecvt'), (at('K_PATTERN'), at('K_PATTERN') + 64, 're_comp'), (at('K_TABLE'), at('K_TABLE') + 64 + 1900, 'getfsent'),

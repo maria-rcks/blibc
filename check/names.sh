@@ -1,7 +1,7 @@
 #!/bin/bash
 # check/names.sh: whether out/lib/libc.so.6 has every name of glibc, under the same version, that the packages in check/names.list import.
 # check/known/names has those that are left out, with the reason. Fails when another one is missing, or when one of them is there by now.
-set -euo pipefail; export LC_ALL=C; cd "$(dirname "$0")/.."; t=out/check/names; rm -rf "$t"; mkdir -p "$t"
+set -euo pipefail; export LC_ALL=C; cd "$(dirname "$0")/.."; t=out/check/asked; rm -rf "$t"; mkdir -p "$t"
 grep -v '^#' check/names.list | awk '{for (i = 2; i <= NF; i++) print $i "@" $1}' | sort -u >"$t/wanted"
 readelf --dyn-syms -W out/lib/libc.so.6 | awk '$7 != "UND" && $8 ~ /@/ {sub("@@", "@", $8); print $8}' | sort -u >"$t/there"
 awk -F'\t' '!/^#/ {n = split($1, a, " "); for (i = 1; i <= n; i++) print a[i]}' check/known/names | sort -u >"$t/known"

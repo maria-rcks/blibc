@@ -86,7 +86,7 @@ namespace libc;
     Raw.st8(out + r.to_u64(), 0)
     let s: [u8; 288] = [0u8; 288]
     let st = Raw.addr(mut s)
-    if Raw.sys2(4, out, st) != 0 || Raw.sys2(5, fd.to_u64(), st + 144) != 0 || Raw.ld64(st) != Raw.ld64(st + 144) || Raw.ld64(st + 8) != Raw.ld64(st + 152) { return 19 }
+    if Raw.sys4(262, 0xffffffffffffff9c, out, st, 0) != 0 || Raw.sys2(5, fd.to_u64(), st + 144) != 0 || Raw.ld64(st) != Raw.ld64(st + 144) || Raw.ld64(st + 8) != Raw.ld64(st + 152) { return 19 }
     0
 }
 @export("blc_ttyname") @overflow(wrap) pub fn c_ttyname(fd: u32) -> u64 needs { Raw } {

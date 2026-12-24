@@ -15,8 +15,8 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
 @export("blc_syscall6") pub fn c_syscall6(n: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 needs { Raw } { ret(Raw.sys6(n, a, b, c, d, e, f)) }
 
 @export("blc_fstatat") pub fn c_fstatat(dir: u64, path: u64, st: u64, flags: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, dir, path, st, flags)) }
-@export("blc_stat") pub fn c_stat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(4, path, st)) }
-@export("blc_lstat") pub fn c_lstat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(6, path, st)) }
+@export("blc_stat") pub fn c_stat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, 0xffffffffffffff9c, path, st, 0)) }
+@export("blc_lstat") pub fn c_lstat(path: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys4(262, 0xffffffffffffff9c, path, st, 0x100)) }
 @export("blc_fstat") pub fn c_fstat(fd: u64, st: u64) -> i32 needs { Raw } { ret32(Raw.sys2(5, fd, st)) }
 // programs built before glibc 2.33 pass the layout's version first
 @export("blc___xstat") pub fn c_xstat(v: u64, path: u64, st: u64) -> i32 needs { Raw } { c_stat(path, st) }
@@ -89,7 +89,21 @@ priv const AT_FDCWD: u64 = 0xffffffffffffff9c
     if time != 0 { Raw.st64(at, Raw.ld64(time)); Raw.st64(at + 8, Raw.ld64(time + 8)) }
     ret32(cancellable(271, fds, n, if time == 0 { 0 } else { at }, mask, 8, 0))
 }
-@export("blc_select") @overflow(wrap) pub fn c_select(n: u64, r: u64, w: u64, x: u64, tv: u64) -> i32 needs { Raw } { ret32(cancellable(23, n, r, w, x, tv, 0)) }
+@export("blc_select") @overflow(wrap) pub fn c_select(n: u64, r: u64, w: u64, x: u64, tv: u64) -> i32 needs { Raw } {
+    // pselect6, which wants billionths and writes what is left
+    let t: [u64; 2] = [0; 2]
+    let p = if tv == 0 { 0 } else { Raw.at_u64(mut t) }
+    if tv != 0 {
+        let s = Raw.ld64(tv).to_i64()
+        let u = Raw.ld64(tv + 8).to_i64()
+        if s < 0 || u < 0 { set_errno(EINVAL); return -1 }
+        Raw.st64(p, Raw.ld64(tv) + Raw.ld64(tv + 8) / 1000000)
+        Raw.st64(p + 8, Raw.ld64(tv + 8) % 1000000 * 1000)
+    }
+    let e = ret32(cancellable(270, n, r, w, x, p, 0))
+    if tv != 0 { Raw.st64(tv, Raw.ld64(p)); Raw.st64(tv + 8, Raw.ld64(p + 8) / 1000) }
+    e
+}
 @export("blc_lockf") @overflow(wrap) pub fn c_lockf(fd: u64, cmd: i32, len: u64) -> i32 needs { Raw } {
     let l: [u8; 32] = [0u8; 32]
     let p = Raw.addr(mut l)

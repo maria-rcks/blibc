@@ -222,8 +222,8 @@ struct Globs { g: u64, flags: i32, err: u64, fail: i32 }
     let s: [u8; 144] = [0u8; 144]
     let st = Raw.addr(mut s)
     let alt = (o.flags & GL_ALTDIR) != 0
-    let r = if alt { Raw.call2(Raw.ld64(o.g + 64), path, st).to_i32().to_i64() } else { Raw.sys2(4, path, st) }
-    if r != 0 { r = if alt { Raw.call2(Raw.ld64(o.g + 56), path, st).to_i32().to_i64() } else { Raw.sys2(6, path, st) }; if r != 0 { return 0 } }
+    let r = if alt { Raw.call2(Raw.ld64(o.g + 64), path, st).to_i32().to_i64() } else { Raw.sys4(262, 0xffffffffffffff9c, path, st, 0) }
+    if r != 0 { r = if alt { Raw.call2(Raw.ld64(o.g + 56), path, st).to_i32().to_i64() } else { Raw.sys4(262, 0xffffffffffffff9c, path, st, 0x100) }; if r != 0 { return 0 } }
     if (Raw.ld32(st + 24) & 0xf000) == 0x4000 { 2 } else { 1 }
 }
 /// `buf` holds the path so far, `n` bytes; `p` is what is left of the pattern.

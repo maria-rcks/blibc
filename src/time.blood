@@ -67,7 +67,7 @@ namespace libc;
 @export("blc_clock_getres") pub fn c_clock_getres(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(229, id, ts)) }
 @export("blc_clock_settime") pub fn c_clock_settime(id: u64, ts: u64) -> i32 needs { Raw } { ret32(Raw.sys2(227, id, ts)) }
 @export("blc_clock_nanosleep") @overflow(wrap) pub fn c_clock_nanosleep(id: u64, flags: u64, req: u64, rem: u64) -> i32 needs { Raw } { (0 - cancellable(230, id, flags, req, rem, 0, 0)).to_i32() }
-@export("blc_nanosleep") pub fn c_nanosleep(req: u64, rem: u64) -> i32 needs { Raw } { ret32(cancellable(35, req, rem, 0, 0, 0, 0)) }
+@export("blc_nanosleep") pub fn c_nanosleep(req: u64, rem: u64) -> i32 needs { Raw } { ret32(cancellable(230, 0, 0, req, rem, 0, 0)) }
 @export("blc_gettimeofday") @overflow(wrap) pub fn c_gettimeofday(tv: u64, zone: u64) -> i32 needs { Raw } {
     if zone != 0 { Raw.st64(zone, 0) }
     if tv != 0 { let _ = clock(0, tv); Raw.st64(tv + 8, Raw.ld64(tv + 8) / 1000) }
@@ -90,14 +90,14 @@ namespace libc;
     let b: [u8; 16] = [0u8; 16]
     let p = Raw.addr(mut b)
     Raw.st64(p, n.to_u64())
-    if ret(cancellable(35, p, p, 0, 0, 0, 0)) < 0 { Raw.ld64(p).to_u32() + (if Raw.ld64(p + 8) >= 500000000 { 1 } else { 0 }) } else { 0 }
+    if ret(cancellable(230, 0, 0, p, p, 0, 0)) < 0 { Raw.ld64(p).to_u32() + (if Raw.ld64(p + 8) >= 500000000 { 1 } else { 0 }) } else { 0 }
 }
 @export("blc_usleep") @overflow(wrap) pub fn c_usleep(n: u32) -> i32 needs { Raw } {
     let b: [u8; 16] = [0u8; 16]
     let p = Raw.addr(mut b)
     Raw.st64(p, (n / 1000000).to_u64())
     Raw.st64(p + 8, (n % 1000000).to_u64() * 1000)
-    ret32(cancellable(35, p, 0, 0, 0, 0, 0))
+    ret32(cancellable(230, 0, 0, p, 0, 0, 0))
 }
 @export("blc_ualarm") @overflow(wrap) pub fn c_ualarm(us: u32, every: u32) -> u32 needs { Raw } {
     let t: [u64; 8] = [(every / 1000000).to_u64(), (every % 1000000).to_u64(), (us / 1000000).to_u64(), (us % 1000000).to_u64(), 0, 0, 0, 0]
@@ -783,7 +783,9 @@ struct Text { p: u64, end: u64 }
     if n < 3 { o.p = before; add_text(mut o, Raw.at("   \0"), 3 - n); add_number(mut o, day, 0, 0) }
     for i in 0u64..3 {
         add_text(mut o, if i == 0 { Raw.at(" \0") } else { Raw.at(":\0") }, 1)
-        add_number(mut o, part(tm, 2 - i), 2, 0x30)
+        // at least two digits, and the sign beside them
+        let v = part(tm, 2 - i)
+        add_number(mut o, v, if v < 0 { 3 } else { 2 }, 0x30)
     }
     add_text(mut o, Raw.at(" \0"), 1)
     add_number(mut o, year, 0, 0)

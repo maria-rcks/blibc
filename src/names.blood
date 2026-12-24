@@ -396,7 +396,7 @@ namespace libc;
     let _ = c_strlcpy(path, Raw.at("/proc/self/fdinfo/\0"), 40)
     let _ = copy(path + 18, q, e - q)
     Raw.st8(path + 18 + (e - q), 0)
-    let f = Raw.sys3(2, path, 0x80000, 0)
+    let f = Raw.sys4(257, 0xffffffffffffff9c, path, 0x80000, 0)
     if f < 0 { set_errno(if f == -2 { EBADF } else { (0 - f).to_i32() }); return -1 }
     let n = Raw.sys3(0, f.to_u64(), b, 890)
     let _ = Raw.sys1(3, f.to_u64())

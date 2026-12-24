@@ -257,7 +257,7 @@ priv const Y_FRESH: u64 = 88
     // physical or logical, and never change the folder
     let y = c_fts_open(Raw.at_u64(mut paths), (if (flags & 1) != 0 { 0x10 } else { 2 }) | 4, 0)
     if y == 0 { c_free(path); return -1 }
-    let home: i32 = if (flags & 4) != 0 { ret32(Raw.sys3(2, Raw.at(".\0"), 0x90000, 0)) } else { -1 }
+    let home: i32 = if (flags & 4) != 0 { ret32(Raw.sys4(257, 0xffffffffffffff9c, Raw.at(".\0"), 0x90000, 0)) } else { -1 }
     let seen: [u64; 3] = [0; 3]
     let sp = Raw.at_u64(mut seen)
     let where: [u64; 1] = [0; 1]
@@ -280,7 +280,7 @@ priv const Y_FRESH: u64 = 88
                 if (flags & 1) == 0 && seen_before(sp, Raw.ld64(e + W_DEV), Raw.ld64(e + W_INO)) { let _ = c_fts_set(y, e, 4); Raw.st16(e + W_NUMBER, 1); continue }
                 if (flags & 8) != 0 { continue }
                 // a folder that can't be read has a kind of its own, and is told once
-                let d = Raw.sys3(2, Raw.ld64(e + W_PATH), 0x90000, 0)
+                let d = Raw.sys4(257, 0xffffffffffffff9c, Raw.ld64(e + W_PATH), 0x90000, 0)
                 if d < 0 { let _ = c_fts_set(y, e, 4); 2 } else { let _ = Raw.sys1(3, d.to_u64()); 1 }
             }
             6 => { if (flags & 8) == 0 || Raw.ld16(e + W_NUMBER) != 0 { continue }; 5 }

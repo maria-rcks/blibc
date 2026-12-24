@@ -642,7 +642,7 @@ priv const W_HELD: u32 = 0x80000000
 }
 @export("blc_thrd_detach") pub fn c_thrd_detach(t: u64) -> i32 needs { Raw } { c11(c_pthread_detach(t)) }
 @export("blc_thrd_yield") pub fn c_thrd_yield() needs { Raw } { let _ = Raw.sys0(24) }
-@export("blc_thrd_sleep") pub fn c_thrd_sleep(t: u64, rem: u64) -> i32 needs { Raw } { let r = cancellable(35, t, rem, 0, 0, 0, 0); if r == 0 { 0 } else if r == -4 { -1 } else { -2 } }
+@export("blc_thrd_sleep") pub fn c_thrd_sleep(t: u64, rem: u64) -> i32 needs { Raw } { let r = cancellable(230, 0, 0, t, rem, 0, 0); if r == 0 { 0 } else if r == -4 { -1 } else { -2 } }
 @export("blc_mtx_init") pub fn c_mtx_init(m: u64, kind: i32) -> i32 needs { Raw } { let _ = c_mutex_init(m, 0); if kind < 0 || kind > 3 { return 2 }; if (kind & 1) != 0 { Raw.st32(m + 16, 1) }; 0 }
 @export("blc_mtx_lock") pub fn c_mtx_lock(m: u64) -> i32 needs { Raw } { c11(c_mutex_lock(m)) }
 @export("blc_mtx_trylock") pub fn c_mtx_trylock(m: u64) -> i32 needs { Raw } { c11(c_mutex_trylock(m)) }

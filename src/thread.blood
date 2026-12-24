@@ -88,22 +88,22 @@ priv const STOPPED: i64 = -0x7fffffffffffffff
         let r = call_cancellable(n, a, b, hp, d, e, f)
         if r != 0 { return r }
         rest_now(1)
-    } else if n == 35 && (Raw.ld64(a) != 0 || Raw.ld64(a + 8) > 500000000) && Raw.ld64(a) < 0x100000000 && Raw.ld64(a + 8) < 1000000000 {
-        // nanosleep: half a second, and then up to the time it was to end
+    } else if n == 230 && a <= 1 && b == 0 && (Raw.ld64(c) != 0 || Raw.ld64(c + 8) > 500000000) && Raw.ld64(c) < 0x100000000 && Raw.ld64(c + 8) < 1000000000 {
+        // clock_nanosleep for a while: half a second, and then up to the time it was to end
         let end: [u64; 2] = [0; 2]
         let ep = Raw.addr_words(mut end)
         let _ = clock(1, ep)
-        let ns = Raw.ld64(ep + 8) + Raw.ld64(a + 8)
-        Raw.st64(ep, Raw.ld64(ep) + Raw.ld64(a) + ns / 1000000000)
+        let ns = Raw.ld64(ep + 8) + Raw.ld64(c + 8)
+        Raw.st64(ep, Raw.ld64(ep) + Raw.ld64(c) + ns / 1000000000)
         Raw.st64(ep + 8, ns % 1000000000)
-        let r = call_cancellable(35, hp, 0, 0, 0, 0, 0)
+        let r = call_cancellable(230, 0, 0, hp, 0, 0, 0)
         if r == 0 { rest_now(1); r = call_cancellable(230, 1, 1, ep, 0, 0, 0) }
-        if r == -4 && b != 0 {
+        if r == -4 && d != 0 {
             let _ = clock(1, hp)
             let left = (Raw.ld64(ep) - Raw.ld64(hp)).to_i64() * 1000000000 + Raw.ld64(ep + 8).to_i64() - Raw.ld64(hp + 8).to_i64()
             if left < 0 { left = 0 }
-            Raw.st64(b, (left / 1000000000).to_u64())
-            Raw.st64(b + 8, (left % 1000000000).to_u64())
+            Raw.st64(d, (left / 1000000000).to_u64())
+            Raw.st64(d + 8, (left % 1000000000).to_u64())
         }
         return r
     } else if n == 202 && d == 0 {
@@ -328,15 +328,23 @@ priv const A_CPUS: u64 = 40
 priv const A_CPUS_SIZE: u64 = 48
 priv const STACK_MIN: u64 = 16384
 
+/// What the kernel is asked but once: how large stacks are, and to tell when the first thread ends. The loader does it at the start, as
+/// glibc does. Programs that allow themselves only some system calls from then on (chrony's seccomp filter) have none of these among them.
+@overflow(wrap) pub fn early_words() needs { Raw } {
+    let tp = Raw.tp()
+    Raw.st64(Raw.g() + G_STACK_SIZE, stack_from_limit())
+    Raw.st32(tp + T_ALIVE, 1)
+    Raw.st32(tp + T_TID, Raw.sys1(218, tp + T_ALIVE).to_u32())
+}
 /// Before the second thread: the first joins the ring, and locks count from here on.
 @overflow(wrap) pub fn first_time() needs { Raw } {
     let g = Raw.g()
     if Raw.ld32(g + G_THREADED) != 0 { return }
     Raw.st64(g + M_STOP, Raw.cancel_now_at())
     let tp = Raw.tp()
-    let _ = tid()
     Raw.st32(tp + T_ALIVE, 1)
-    let _ = Raw.sys1(218, tp + T_ALIVE)
+    if Raw.ld64(g + G_STACK_SIZE) == 0 { early_words() }
+    let _ = tid()
     Raw.st64(tp + T_NEXT, tp)
     Raw.st64(tp + T_PREV, tp)
     Raw.st64(g + G_THREADS, tp)
@@ -345,7 +353,8 @@ priv const STACK_MIN: u64 = 16384
     Raw.st8(Raw.single_threaded(), 0)
     Raw.ast32(g + G_THREADED, 1)
 }
-@overflow(wrap) fn default_stack() -> u64 needs { Raw } {
+@overflow(wrap) fn default_stack() -> u64 needs { Raw } { if Raw.ld64(Raw.g() + G_STACK_SIZE) == 0 { early_words() }; Raw.ld64(Raw.g() + G_STACK_SIZE) }
+@overflow(wrap) fn stack_from_limit() -> u64 needs { Raw } {
     let l: [u8; 16] = [0u8; 16]
     let p = Raw.addr(mut l)
     // a kernel that doesn't say gets the size glibc takes then

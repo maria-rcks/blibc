@@ -156,7 +156,7 @@ pub const FIRST_ROOM: u64 = 16576
     while fd < 3 {
         if Raw.sys3(72, fd, 1, 0) == -9 {
             let name: [u8; 16] = [0x2f, 0x64, 0x65, 0x76, 0x2f, 0x6e, 0x75, 0x6c, 0x6c, 0, 0, 0, 0, 0, 0, 0]
-            if Raw.sys3(2, Raw.addr(mut name), 2, 0) != fd.to_i64() { Raw.pub_abort() }
+            if Raw.sys4(257, 0xffffffffffffff9c, Raw.addr(mut name), 2, 0) != fd.to_i64() { Raw.pub_abort() }
         }
         fd += 1
     }

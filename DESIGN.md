@@ -152,6 +152,9 @@ Every protection below exists in glibc's loader, or goes further than it. `check
 | Programs with borrowed rights (`AT_SECURE`) | `LD_LIBRARY_PATH`, `LD_AUDIT`, `LD_DEBUG` and the others are ignored and removed, with the list glibc removes. `LD_PRELOAD` counts only for names without a slash, found in the system's folders, whose file is set-user-ID itself. `$ORIGIN` counts only when it leads to one of the system's folders |
 | Damaged files | every offset, size and count in a file and in `/etc/ld.so.cache` is checked before it is used, all tables at one place, `check_tables` in `src/loader.blood`, whichever way a library is found: tables must lie in a segment that can be read, what is written in one that can be written, and what is called at the start and the end in code. Relocations may not write over headers, names and hashes that were checked before. 40,000 damaged libraries, every byte of three small ones changed to every other value, and 200 damaged caches don't crash the loader. A damaged address that still leads into the library's own code can't be told from a good one, here or in glibc |
 | Canary and mixed pointers | set from the kernel's random bytes before the first library is touched. Functions to run at the end are stored mixed |
+| The table in memory | nine kinds of places in each file's dynamic section become addresses there, as glibc's loader does it. systemd reads its own table and counts on it |
+| Questions to the kernel | what glibc asks at a program's start is asked then, and afterwards no system call is made that glibc doesn't make: servers such as chrony allow themselves a list of them (`check/kernel.sh`) |
+| One address for a function | in a program at a fixed place its own entry stands for a function everywhere, also for `dlsym` and other libraries |
 | Order | constructors run after those of the libraries they need, destructors the other way round, each once, also when two threads call `dlopen` |
 
 ### In what order

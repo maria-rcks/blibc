@@ -518,6 +518,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     Raw.st64(g + G_PLACE_IMAGES, Raw.place_images_at())
     Raw.st64(g + G_START_LOADED, Raw.start_loaded_at())
     Raw.st64(g + G_THREAD_LEAVES, Raw.thread_leaves_at())
+    early_words()
     run_words(program, D_PREINIT_ARRAY, D_PREINIT_ARRAYSZ)
     start_module(own)
     for i in 1..n { start_module(Raw.ld64(scope + i * 8)) }
@@ -620,7 +621,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     module_joins(m)
     (m, 0, 0)
 }
-@inline(always) fn open_library(path: u64) -> i64 needs { Raw } { Raw.sys3(2, path, 0x80000, 0) }
+@inline(always) fn open_library(path: u64) -> i64 needs { Raw } { Raw.sys4(257, 0xffffffffffffff9c, path, 0x80000, 0) }
 
 /// Each segment in its place, with its own rights. Answers 0, or what is wrong. Every number of the file is checked
 /// against the file's size first.
@@ -1183,10 +1184,21 @@ priv const FOUND_SIZE: u64 = 512
     }
     // what will be called at the start and at the end must be code. Behind this, the lists are read-only
     if !own { check_calls(m, want(m, D_INIT_ARRAY), want(m, D_INIT_ARRAYSZ)); check_calls(m, want(m, D_FINI_ARRAY), want(m, D_FINI_ARRAYSZ)) }
+    move_dynamic(m, base)
     let page = Raw.ld64(Raw.g() + G_PAGE)
     let from = Raw.ld64(m + M_FIXED) & (0 - page)
     let to = (Raw.ld64(m + M_FIXED) + Raw.ld64(m + M_FIXED_SIZE)) & (0 - page)
     if Raw.ld64(m + M_FIXED_SIZE) != 0 && to > from && Raw.sys3(10, from, to - from, 1) < 0 { cannot_start(Raw.ld64(m + M_NAME), Raw.at(": cannot apply additional memory protection after relocation\0"), 0, 0) }
+}
+/// glibc's loader turns these places in the file into addresses, in the table itself, and leaves the others. Programs that read their own
+/// table count on it: systemd looks for its RUNPATH that way.
+@overflow(wrap) fn move_dynamic(m: u64, base: u64) needs { Raw } {
+    if base == 0 { return }
+    let p = Raw.ld64(m + M_LD)
+    for i in 0..Raw.ld64(m + M_LD_COUNT) {
+        let at = p + i * 16 + 8
+        match Raw.ld64(at - 8) { 3 | 4 | 5 | 6 | 7 | 23 | 36 | 0x6ffffef5 | 0x6ffffff0 => { if may_write(m, at) { Raw.st64(at, Raw.ld64(at) + base) } }, _ => {} }
+    }
 }
 @overflow(wrap) fn bind_packed(m: u64, base: u64) needs { Raw } {
     let p = want(m, D_RELR)
