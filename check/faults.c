@@ -79,6 +79,13 @@ static void patterns_broken(void) {
   static const char *p[] = {"*(", "a*(b", "*(a", "**(", "+(", "?(", "!(", "@(a|", "*(*(", "a**(b*", "[", "[[", "[[.", "[[.a", "[[.a.", "[[=", "[[=a", "[[:", "[[:alpha", "[[:alpha:", "[a-", "[a-[.", "[!", "[]", "[!]", "\\", "[\\", "[a\\", "*[", "(", "*(a)(", "*(a)*("}, *t[] = {"", "x", "ab", "a(b", "(", "[", "a", "xyz(", "[[.", "\\", "*(", "a*(b", "[[=", "[[=a", "[[:", "[[.a", "[=", "[a-", "[!"};
   for (int i = 0; i < 32; i++) for (int j = 0; j < 19; j++) { char *a = at_page_end(p[i]), *b = at_page_end(t[j]); printf("%s %s:", p[i], t[j]); for (int f = 0; f < 6; f++) printf(" %d", fnmatch(a, b, f == 0 ? 0 : f == 1 ? FNM_EXTMATCH : f == 2 ? FNM_PATHNAME : f == 3 ? FNM_NOESCAPE : f == 4 ? FNM_EXTMATCH | FNM_PATHNAME | FNM_PERIOD : FNM_CASEFOLD)); puts(""); munmap((void *)((uintptr_t)a & -4096), 4096); munmap((void *)((uintptr_t)b & -4096), 4096); }
 }
+/* numbers that end with the page behind them missing: many zeros, a second point, an exponent without digits, and any other mix of those signs */
+static void numbers_end(void) {
+  static const char *part[] = {"0", "0", "00000000", "0000000000000000", ".", ".", "1", "9", "123456789", "e", "e5", "E-", "-", "+", "x", "0x", "p", "f", "a", " ", "inf", "nan("};
+  for (int i = 0; i < 30000; i++) { char t[260] = ""; int n = 1 + rnd() % 9; while (n--) strcat(t, part[rnd() % 22]);
+    char *a = at_page_end(t), *e; errno = 0; double d = strtod(a, &e); printf("<%s> %a %d %d", t, d, (int)(e - a), errno); errno = 0; float f = strtof(a, &e); printf(" %a %d", f, errno); long double l = strtold(a, &e); printf(" %La %d", l, (int)(e - a));
+    int k = strlen(t); char *m = mmap(0, 8192, 3, MAP_PRIVATE | MAP_ANON, -1, 0); munmap(m + 4096, 4096); wchar_t *w = (wchar_t *)(m + 4096) - k - 1, *we; for (int j = 0; j <= k; j++) w[j] = t[j]; d = wcstod(w, &we); printf(" %a %d\n", d, (int)(we - w)); munmap(m, 4096); munmap((char *)((uintptr_t)a & -4096), 4096); }
+}
 static void braces(void) {
   /* deep, wide and without an end */
   char b[9000]; glob_t g; chdir(dir); static const int n[] = {1, 10, 100, 2000}; for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) { char *p = b; for (int j = 0; j < n[i]; j++) *p++ = '{'; *p++ = 'a'; if (k & 1) *p++ = ',', *p++ = 'b'; for (int j = k & 2 ? 1 : 0; j < n[i]; j++) *p++ = '}'; *p = 0; int r = glob(b, GLOB_BRACE | GLOB_NOCHECK, 0, &g); printf("%d %d: %d %zu %.40s\n", n[i], k, r, r ? 0 : g.gl_pathc, r || !g.gl_pathc ? "" : g.gl_pathv[0]); if (!r) globfree(&g); }
@@ -211,7 +218,7 @@ static void people(void) {
   static const char *net[] = {"10", "10.1", "10.1.2", "10.1.2.3", "10.1.2.3.4", "256", "10.", ".1", "0x7f.1", "017", "", "1 ", "1 x", "1.2x", "300.1"}; for (int i = 0; i < 15; i++) printf("%s %x\n", net[i], inet_network(net[i]));
 }
 
-static const struct { const char *name; void (*f)(void); } cases[] = {{"realloc", realloc_huge}, {"align", align_huge}, {"middle", free_middle}, {"calloc", calloc_locked}, {"sizes", sizes_huge}, {"fnmatch", patterns_broken}, {"braces", braces}, {"random", random_denied}, {"cancel", cancelled}, {"flush", close_and_flush}, {"exit", two_exits}, {"setuid", users_and_threads}, {"popen", pipes_of_others}, {"messages", messages}, {"scanf", long_numbers}, {"wide", wide_text}, {"formats", odd_formats}, {"regex", regex_edges}, {"getopt", complaints}, {"dns", dns_messages}, {"hex", hex_numbers}, {"names", zone_names}, {"damaged", zone_damaged}, {"people", people}};
+static const struct { const char *name; void (*f)(void); } cases[] = {{"realloc", realloc_huge}, {"align", align_huge}, {"middle", free_middle}, {"calloc", calloc_locked}, {"sizes", sizes_huge}, {"fnmatch", patterns_broken}, {"numbers", numbers_end}, {"braces", braces}, {"random", random_denied}, {"cancel", cancelled}, {"flush", close_and_flush}, {"exit", two_exits}, {"setuid", users_and_threads}, {"popen", pipes_of_others}, {"messages", messages}, {"scanf", long_numbers}, {"wide", wide_text}, {"formats", odd_formats}, {"regex", regex_edges}, {"getopt", complaints}, {"dns", dns_messages}, {"hex", hex_numbers}, {"names", zone_names}, {"damaged", zone_damaged}, {"people", people}};
 #define N (int)(sizeof cases / sizeof *cases)
 int main(int c, char **v) {
   static char full[4096]; dir = realpath(v[3], full); pid_t p[N]; char o[N][40]; signal(SIGPIPE, SIG_IGN); setvbuf(stdout, 0, _IOFBF, 1 << 16);

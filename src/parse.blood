@@ -337,7 +337,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
     if many > 19 {
         // zeros in front don't count
         let z = from
-        while Raw.ld8(z) == 0x30 || Raw.ld8(z) == 0x2e { if Raw.ld8(z) == 0x30 { many -= 1 }; z += 1 }
+        while z < p && (Raw.ld8(z) == 0x30 || Raw.ld8(z) == 0x2e) { if Raw.ld8(z) == 0x30 { many -= 1 }; z += 1 }
         if many > 19 {
             // the first 19 digits, and those with one more in the last place: if both have the same
             // nearest double, so has everything between them

@@ -100,6 +100,7 @@ The author's own checks passed on that build too. Without assembly, those were `
 
 - Fixed on December 24, 2026, and present in earlier versions, ab3c304 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check has passed the fixes.
 - Commit 062965a alone has a fault that is fixed since: `exp10f`, and `pow10f`, its other name, stop the program for arguments from -45.15 to -37.93, where the result is smaller than a normal `float`.
+- Commit fcd519e and all before it have a fault that is fixed since: `strtod`, `strtof`, `atof` and `wcstod` read behind the end of a text of more than 19 zeros with a point, a second point and a zero, such as `0.00000000000000000000.0`. The number was wrong, and a program could crash.
 - What `popen` and `posix_spawn` start calls `rt_sigaction` before the new program runs, where glibc's `clone3` does without. A filter that forbids that call ends it.
 - `wordexp` has no `%`, `<<`, `==` or `?:` in `$((...))`, and leaves the `~` in `a=~` as it is.
 - Many detached threads made at once take two to three times as long as on glibc.
