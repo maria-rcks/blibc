@@ -81,10 +81,11 @@ Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused
 
 ### Checked by somebody else
 
-An independent check of c74ce42 found 17 faults, and three more rounds found others, mostly in how damaged library files are loaded. All are fixed, each with a case in `check/`. The fourth round, on 3e7ad00, found nothing more: Debian's programs, 2.2 million loads of damaged libraries, and libraries made for that check alone. Not checked by anybody else yet: programs that run for days, and the test suites of SQLite, OpenSSH and curl.
+An independent check of c74ce42 found 17 faults, and three more rounds found others, mostly in how damaged library files are loaded. All of those are fixed, each with a case in `check/`. The fourth round, on 3e7ad00, found nothing more at first, and later the fault below: Debian's programs, 2.2 million loads of damaged libraries, and libraries made for that check alone. Not checked by anybody else yet: programs that run for days, and the test suites of SQLite, OpenSSH and curl.
 
 ### Known faults
 
+- Fixed on December 24, 2026, and present in earlier versions, d843720 included. With AVX2 but without AVX-512, as in most desktop computers, `memcmp` and `bcmp` of no bytes read 32, so an empty slice in Rust could crash. With AVX2 or AVX-512, `strncmp` could read past its limit where the limit and a page end together. The independent check hasn't passed the fixes yet, so don't use blibc where a login or a secret is at stake.
 - `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory
