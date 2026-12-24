@@ -405,7 +405,7 @@ priv const C_LEAVING: u32 = 0x80000000
         let _ = c_strcpy(q, draft)
         let r: [u8; 8] = [0u8; 8]
         let rp = Raw.addr(mut r)
-        let _ = Raw.sys3(318, rp, 8, 0)
+        random_name(rp, 8)
         let end = put_digits(q + 40, Raw.ld64(rp), 16, false)
         let n = q + 40 - end
         let _ = copy(q + 14, end, n)
