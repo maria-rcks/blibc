@@ -7,7 +7,8 @@ namespace libc;
 @inline(always) @overflow(wrap) fn move_one(d: u64, s: u64, size: u64) needs { Raw } {
     if size == 8 { Raw.st64(d, Raw.ld64(s)) } else if size == 4 { Raw.st32(d, Raw.ld32(s)) } else { let _ = copy(d, s, size) }
 }
-/// Merge sort, as in glibc: equal elements keep their order, and programs came to rely on that.
+/// Merge sort, as in glibc: equal elements keep their order, and programs came to rely on that. Elements of 4 and 8 bytes, and
+/// the addresses of big ones, are merged from both ends at once.
 @export("blc_qsort_r") @overflow(wrap) pub fn c_qsort_r(base: u64, n: u64, size: u64, f: u64, arg: u64) needs { Raw } {
     if n < 2 || size == 0 { return }
     // big elements are sorted by their addresses, and moved once
@@ -15,12 +16,17 @@ namespace libc;
     let unit = if far { 8 } else { size }
     let b: [u8; 1024] = [0u8; 1024]
     let need = if far { n * 16 + size } else { n * size }
+    // what is in order already needs no memory. Anything else is found out soon
+    let run: u64 = 1
+    while run < n && ask(f, base + (run - 1) * size, base + run * size, arg) <= 0 { run += 1 }
+    if run == n { return }
     let room = if need <= 1024 { Raw.addr(mut b) } else { c_malloc(need) }
     if room == 0 { heap_sort(base, n, size, f, arg); return }
-    if !far { merge(base, n, size, room, false, f, arg) } else {
+    if size == 4 { sort_4(base, room, n, false, f, arg) } else if size == 8 { sort_8(base, room, n, false, f, arg) }
+    else if !far { merge(base, n, size, room, f, arg) } else {
         let at = room + n * 8
         for i in 0..n { Raw.st64(at + i * 8, base + i * size) }
-        merge(at, n, 8, room, true, f, arg)
+        sort_far(at, room, n, false, f, arg)
         let one = room + n * 16
         // follow each cycle of the order
         for i in 0..n {
@@ -38,7 +44,6 @@ namespace libc;
             Raw.st64(at + hole * 8, base + hole * size)
         }
     }
-    let _ = unit
     if need > 1024 { c_free(room) }
 }
 @inline(always) @overflow(wrap) fn in_order(a: u64, b: u64, far: bool, f: u64, arg: u64) -> bool needs { Raw } { (if far { ask(f, Raw.ld64(a), Raw.ld64(b), arg) } else { ask(f, a, b, arg) }) <= 0 }
@@ -79,25 +84,133 @@ namespace libc;
     }
     if a < ae { let _ = copy(o, a, ae - a) }
 }
-@overflow(wrap) fn merge_4(p: u64, n: u64, room: u64, f: u64, arg: u64) needs { Raw } {
-    if n <= 3 { sort_three(p, n, 4, room, false, f, arg); return }
-    merge_4(p, n / 2, room, f, arg)
-    merge_4(p + n / 2 * 4, n - n / 2, room, f, arg)
-    merge_halves(p, n, 4, room, false, f, arg)
+@overflow(wrap) fn merge(p: u64, n: u64, size: u64, room: u64, f: u64, arg: u64) needs { Raw } {
+    if n <= 3 { sort_three(p, n, size, room, false, f, arg); return }
+    merge(p, n / 2, size, room, f, arg)
+    merge(p + n / 2 * size, n - n / 2, size, room, f, arg)
+    merge_halves(p, n, size, room, false, f, arg)
 }
-@overflow(wrap) fn merge_8(p: u64, n: u64, room: u64, f: u64, arg: u64) needs { Raw } {
-    if n <= 3 { sort_three(p, n, 8, room, false, f, arg); return }
-    merge_8(p, n / 2, room, f, arg)
-    merge_8(p + n / 2 * 8, n - n / 2, room, f, arg)
-    merge_halves(p, n, 8, room, false, f, arg)
+
+// The same for 4 and 8 bytes. In a merge each comparison waits for the one before, which says where to look. So one merge fills its
+// target from both ends, in two chains that don't wait for each other. The halves lie in one of two places and are merged into the other.
+
+@inline(always) fn unit_at(p: u64, size: u64) -> u64 needs { Raw } { if size == 8 { Raw.ld64(p) } else { Raw.ld32(p).to_u64() } }
+@inline(always) fn put_unit(p: u64, v: u64, size: u64) needs { Raw } { if size == 8 { Raw.st64(p, v) } else { Raw.st32(p, v.to_u32()) } }
+/// Whether the one at `a` belongs behind the one at `b`.
+@inline(always) fn behind(a: u64, b: u64, far: bool, f: u64, arg: u64) -> bool needs { Raw } { !in_order(a, b, far, f, arg) }
+/// Two to four, from `p` to `to`, which may be the same. No branch depends on a comparison, and whatever they say, each element
+/// arrives once.
+@inline(always) @overflow(wrap) fn sort_few(p: u64, to: u64, n: u64, size: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    if n == 1 { put_unit(to, unit_at(p, size), size); return }
+    let x = behind(p, p + size, far, f, arg)
+    let a = either(x, p + size, p)
+    let b = either(x, p, p + size)
+    if n == 2 {
+        let v = unit_at(a, size)
+        let w = unit_at(b, size)
+        put_unit(to, v, size)
+        put_unit(to + size, w, size)
+        return
+    }
+    let c = p + size * 2
+    if n == 3 {
+        let last = !behind(b, c, far, f, arg)
+        let first = behind(a, c, far, f, arg) && !last
+        let u = unit_at(either(first, c, a), size)
+        let v = unit_at(either(last, b, either(first, a, c)), size)
+        let w = unit_at(either(last, c, b), size)
+        put_unit(to, u, size)
+        put_unit(to + size, v, size)
+        put_unit(to + size * 2, w, size)
+        return
+    }
+    let y = behind(c, c + size, far, f, arg)
+    let d = either(y, c, c + size)
+    c = either(y, c + size, c)
+    // the first and the last of all four, and the two in between, the left one of which came first
+    let i = behind(a, c, far, f, arg)
+    let j = behind(b, d, far, f, arg)
+    let l = either(i, a, either(j, c, b))
+    let r = either(j, d, either(i, b, c))
+    let z = behind(l, r, far, f, arg)
+    let t = unit_at(either(i, c, a), size)
+    let u = unit_at(either(z, r, l), size)
+    let v = unit_at(either(z, l, r), size)
+    let w = unit_at(either(j, b, d), size)
+    put_unit(to, t, size)
+    put_unit(to + size, u, size)
+    put_unit(to + size * 2, v, size)
+    put_unit(to + size * 3, w, size)
 }
-@overflow(wrap) fn merge(p: u64, n: u64, size: u64, room: u64, far: bool, f: u64, arg: u64) needs { Raw } {
-    if !far && size == 4 { merge_4(p, n, room, f, arg); return }
-    if !far && size == 8 { merge_8(p, n, room, f, arg); return }
-    if n <= 3 { sort_three(p, n, size, room, far, f, arg); return }
-    merge(p, n / 2, size, room, far, f, arg)
-    merge(p + n / 2 * size, n - n / 2, size, room, far, f, arg)
-    merge_halves(p, n, size, room, far, f, arg)
+/// Merges the halves at `p` into `to`. The second may have one more.
+@inline(always) @overflow(wrap) fn merge_ends(p: u64, to: u64, n: u64, size: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    let h = n / 2
+    let m = p + h * size
+    if n > 8 && in_order(m - size, m, far, f, arg) { let _ = copy(to, p, n * size); return }
+    let a = p
+    let b = m
+    let y = m - size
+    let z = p + (n - 1) * size
+    let o = to
+    let e = to + (n - 1) * size
+    let stop = to + h * size
+    while o != stop {
+        let k = in_order(a, b, far, f, arg)
+        put_unit(o, unit_at(either(k, a, b), size), size)
+        a += either(k, size, 0)
+        b += either(k, 0, size)
+        o += size
+        let l = in_order(y, z, far, f, arg)
+        put_unit(e, unit_at(either(l, z, y), size), size)
+        z -= either(l, size, 0)
+        y -= either(l, 0, size)
+        e -= size
+    }
+    if (n & 1) != 0 {
+        let k = a == y
+        put_unit(o, unit_at(either(k, a, b), size), size)
+        a += either(k, size, 0)
+        b += either(k, 0, size)
+    }
+    // Where one end stopped, the other did too, unless the program's function contradicts itself. Then some would be there twice and
+    // others not at all, so it is done again from one end
+    if a != y + size || b != z + size { merge_plain(p, to, n, size, far, f, arg) }
+}
+@inline(never) @overflow(wrap) fn merge_plain(p: u64, to: u64, n: u64, size: u64, far: bool, f: u64, arg: u64) needs { Raw } {
+    let a = p
+    let m = p + n / 2 * size
+    let b = m
+    let end = p + n * size
+    let o = to
+    while o != to + n * size {
+        let left = b == end || (a != m && in_order(a, b, far, f, arg))
+        put_unit(o, unit_at(either(left, a, b), size), size)
+        a += either(left, size, 0)
+        b += either(left, 0, size)
+        o += size
+    }
+}
+/// Sorts `n` at `p`, which end up there or, if `away`, in `room`.
+@overflow(wrap) fn sort_4(p: u64, room: u64, n: u64, away: bool, f: u64, arg: u64) needs { Raw } {
+    if n <= 4 { sort_few(p, if away { room } else { p }, n, 4, false, f, arg); return }
+    let h = n / 2
+    sort_4(p, room, h, !away, f, arg)
+    sort_4(p + h * 4, room + h * 4, n - h, !away, f, arg)
+    merge_ends(if away { p } else { room }, if away { room } else { p }, n, 4, false, f, arg)
+}
+@overflow(wrap) fn sort_8(p: u64, room: u64, n: u64, away: bool, f: u64, arg: u64) needs { Raw } {
+    if n <= 4 { sort_few(p, if away { room } else { p }, n, 8, false, f, arg); return }
+    let h = n / 2
+    sort_8(p, room, h, !away, f, arg)
+    sort_8(p + h * 8, room + h * 8, n - h, !away, f, arg)
+    merge_ends(if away { p } else { room }, if away { room } else { p }, n, 8, false, f, arg)
+}
+@overflow(wrap) fn sort_far(p: u64, room: u64, n: u64, away: bool, f: u64, arg: u64) needs { Raw } {
+    if n <= 4 { sort_few(p, if away { room } else { p }, n, 8, true, f, arg); return }
+    let h = n / 2
+    sort_far(p, room, h, !away, f, arg)
+    sort_far(p + h * 8, room + h * 8, n - h, !away, f, arg)
+    merge_ends(if away { p } else { room }, if away { room } else { p }, n, 8, true, f, arg)
 }
 @overflow(wrap) fn swap(a: u64, b: u64, size: u64) needs { Raw } {
     for i in 0..size { let t = Raw.ld8(a + i); Raw.st8(a + i, Raw.ld8(b + i)); Raw.st8(b + i, t) }
