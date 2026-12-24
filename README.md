@@ -5,7 +5,7 @@
 
 A C library that Linux programs can use in place of glibc, written in [Blood](https://blood-lang.org). busybox, Lua, SQLite, zstd and redis link with it unchanged.
 
-**Do not rely on it, least of all where a login or a secret is at stake:** [known faults](STATUS.md#known-faults). Never put it in place of a system's own C library.
+Early work. An independent check found no open fault in 3e7ad00 that would keep a login off it: [what was checked, and what wasn't](STATUS.md#checked-by-somebody-else). Never put it in place of a system's own C library.
 
 ## How much faster
 
@@ -14,7 +14,7 @@ A C library that Linux programs can use in place of glibc, written in [Blood](ht
   <img src="docs/numbers-light.svg" alt="Start a small program: blibc 190 µs, musl 203 µs, glibc 391 µs. Read a 17 digit number: blibc 22 ns, LLVM 49 ns, glibc 77 ns, musl 204 ns. Search with a regex: blibc 34 µs, glibc 65 µs, musl 306 µs. SQLite, 60,000 rows: glibc 120 ms, blibc 124 ms, musl 170 ms. Heap, 16 busy threads: mimalloc 271 ms, blibc 321 ms, tcmalloc 365 ms, jemalloc 567 ms, glibc 569 ms, musl 5.2 s. Lua, 400,000 tables: blibc 188 ms, glibc 204 ms, musl 223 ms." width="760">
 </picture>
 
-Fastest in 231 of 1,194 tests, tied in 400, behind in 563. Behind mostly in handling text on processors without AVX-512. [All numbers](docs/table.md)
+Fastest in 231 of 1,194 tests, tied in 400, behind in 563. Behind mostly in handling text on processors without AVX-512. Measured before the last fixes. [All numbers](docs/table.md)
 
 ## Build
 

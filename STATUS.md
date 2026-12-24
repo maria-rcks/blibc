@@ -79,21 +79,13 @@ Where we differ from glibc on purpose:
 
 Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
+### Checked by somebody else
+
+An independent check of c74ce42 found 17 faults, and three more rounds found others, mostly in how damaged library files are loaded. All are fixed, each with a case in `check/`. The fourth round, on 3e7ad00, found nothing more: Debian's programs, 2.2 million loads of damaged libraries, and libraries made for that check alone. Not checked by anybody else yet: programs that run for days, and the test suites of SQLite, OpenSSH and curl.
+
 ### Known faults
 
-An independent check of c74ce42 found these. Each has a fix now, and a case in `check/faults.c`, or for `res_send` in `check/net.sh`. They stay in this list until a second check has confirmed that they are gone. Until then, don't use blibc where a login or a secret is at stake.
-
-- `res_send` writes past its buffer when a query of more than about 530 bytes goes over TCP.
-- `realloc` with a size close to `SIZE_MAX` can succeed, and `posix_memalign` with a huge size crashes.
-- `calloc` can return old data after `mlock`.
-- `arc4random` doesn't notice when the kernel gives it no random bytes.
-- `fnmatch` can loop for ever or read past the end of a broken pattern.
-- `fclose` and `fflush(NULL)` in different threads can wait for each other for ever, and a cancelled thread leaves its stream locked.
-- `popen` passes the pipes of earlier calls on to later children.
-- A damaged time zone file and a very long name for `openlog` crash the program.
-- `sscanf` misreads numbers of more than 1,500 characters, and `strtold` rounds some hexadecimal numbers wrongly.
-- `tm_zone` and `tzname` from before a change of `TZ` become empty.
-- `check/all.sh` shows differences from glibc 2.41 in `patterns`, `seldom`, `texts` and `times` that `check/known` doesn't explain.
+- `dl_iterate_phdr` in one thread while a `dlopen` fails in another can see the library that is just going away.
 
 ### Mistakes with memory
 
