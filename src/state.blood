@@ -125,7 +125,9 @@ pub const T_STACKS: u64 = 0x690
 pub const T_BIG_SEEN: u64 = 0x3890 // malloc: for each of the 24 sizes how many big blocks are kept, and the fewest since the last look (u16)
 pub const T_BIG_TURN: u64 = 0x38f0 // u32: frees since the last look at the clock
 pub const T_BIG_TIME: u64 = 0x38f4 // u32: the last look at the kept blocks, in quarter seconds
-pub const T_SIZE: u64 = 0x3900
+pub const T_HELD: u64 = 0x38f8     // the streams that the library holds for this thread, newest first
+pub const T_LIST_HELD: u64 = 0x3900 // u32: how often it holds the list of streams
+pub const T_SIZE: u64 = 0x3940
 
 /// Whether the processor is known to have AVX-512 in a form that is fast for bytes.
 @inline(always) pub fn v4() -> bool needs { Raw } {

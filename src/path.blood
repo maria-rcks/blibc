@@ -12,7 +12,7 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let r = Raw.addr(mut b)
     let letters = Raw.at("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
     for _ in 0..1000 {
-        let _ = Raw.sys3(318, r, 8, 0)
+        random_name(r, 8)
         let v = Raw.ld64(r)
         for i in 0..6 { Raw.st8(x + i, Raw.ld8(letters + v % 62)); v = v / 62 }
         let e: i64 = if kind == 0 { Raw.sys4(257, HERE, t, (flags & 0xfffffffffffffffc) | 0xc2, 384) } else if kind == 1 { Raw.sys2(83, t, 448) } else { let s = Raw.sys2(6, t, r); if s == -2 { 0 } else if s == 0 { -17 } else { s } }
@@ -256,12 +256,33 @@ priv const HERE: u64 = 0xffffffffffffff9c
         Raw.st8(b + n - 1, 0xff)
         if c_fgets(b, if n > 0x7fffffff { 0x7fffffff } else { n.to_i32() }, f) == 0 { return 0 }
         let k = length(b)
-        if k == n - 1 && Raw.ld8(b + k - 1) != 10 { return -1 }
+        if k == n - 1 && Raw.ld8(b + k - 1) != 10 {
+            // a remark may be as long as it likes
+            let s = b
+            while is_space(Raw.ld8(s)) { s += 1 }
+            if Raw.ld8(s) == 0x23 { rest_of_line(f); continue }
+            return -1
+        }
         if k > 0 && Raw.ld8(b + k - 1) == 10 { k -= 1; Raw.st8(b + k, 0) }
         let s = b
         while is_space(Raw.ld8(s)) { s += 1 }
         if Raw.ld8(s) == 0 || Raw.ld8(s) == 0x23 { continue }
         return k.to_i64()
+    }
+}
+/// Leaves out what `text_line` had no room for, so that it isn't taken for a line of its own.
+@overflow(wrap) fn rest_of_line(f: u64) needs { Raw } { loop { let c = c_fgetc(f); if c < 0 || c == 10 { return } } }
+/// The next line that isn't empty or a remark, however long. The two words at `w` are its text and room for `getline`, and the
+/// caller gives the text back.
+@overflow(wrap) fn whole_line(f: u64, w: u64) -> bool needs { Raw } {
+    loop {
+        let k = c_getline(w, w + 8, f)
+        if k <= 0 { return false }
+        let b = Raw.ld64(w)
+        let end = b + k.to_u64() - 1
+        if Raw.ld8(end) == 10 { Raw.st8(end, 0) }
+        while is_space(Raw.ld8(b)) { b += 1 }
+        if Raw.ld8(b) != 0 && Raw.ld8(b) != 0x23 { return true }
     }
 }
 /// The next field up to `stop`, cut out of the text.
@@ -291,7 +312,11 @@ priv const HERE: u64 = 0xffffffffffffff9c
     s
 }
 @export("blc_getmntent_r") @overflow(wrap) pub fn c_getmntent_r(f: u64, m: u64, b: u64, n: i32) -> u64 needs { Raw } {
-    if text_line(f, b, n.to_u64()) <= 0 { return 0 }
+    if n < 3 { set_errno(ERANGE); return 0 }
+    // a line that is too long is cut, and the next call takes the next line
+    let k = text_line(f, b, n.to_u64())
+    if k == 0 { return 0 }
+    if k < 0 { rest_of_line(f) }
     let p = b
     for i in 0..4 { Raw.st64(m + i * 8, mount_word(mut p)) }
     Raw.st32(m + 32, to_signed(p, 0, 10, false).to_u32())
@@ -334,35 +359,48 @@ priv const HERE: u64 = 0xffffffffffffff9c
 
 // struct passwd: name, password, user, group, real name, home, shell. struct group: name, password, number, members
 
+/// The number of a user or group, which must be the whole field. One that has no room in 32 bits
+/// makes the line no entry: 4294967296 isn't root.
+@overflow(wrap) fn id_number(s: u64, to: u64) -> bool needs { Raw } {
+    let stop: [u64; 1] = [0]
+    let e = Raw.at_u64(mut stop)
+    let was = errno()
+    let v = to_unsigned(s, e, 10, false)
+    set_errno(was)
+    if Raw.ld64(e) == s || Raw.ld8(Raw.ld64(e)) != 0 || v > 0xffffffff { return false }
+    Raw.st32(to, v.to_u32())
+    true
+}
 /// Takes a line apart. Answers false when it isn't an entry.
-@overflow(wrap) fn user_line(b: u64, u: u64) -> bool needs { Raw } {
+@overflow(wrap) fn user_line(b0: u64, u: u64) -> bool needs { Raw } {
+    let b = b0
+    while is_space(Raw.ld8(b)) { b += 1 }
     let p = b
     Raw.st64(u, cut(mut p, 0x3a))
     if Raw.ld8(p) == 0 || Raw.ld8(b) == 0x2b || Raw.ld8(b) == 0x2d { return false }
     Raw.st64(u + 8, cut(mut p, 0x3a))
     let id = cut(mut p, 0x3a)
     let gid = cut(mut p, 0x3a)
-    if !is_digit(Raw.ld8(id)) || !is_digit(Raw.ld8(gid)) { return false }
-    Raw.st32(u + 16, to_unsigned(id, 0, 10, false).to_u32())
-    Raw.st32(u + 20, to_unsigned(gid, 0, 10, false).to_u32())
+    if !id_number(id, u + 16) || !id_number(gid, u + 20) { return false }
     Raw.st64(u + 24, cut(mut p, 0x3a))
     Raw.st64(u + 32, cut(mut p, 0x3a))
     Raw.st64(u + 40, p)
     true
 }
-@overflow(wrap) fn group_line(b: u64, g: u64, room: u64, end: u64) -> i32 needs { Raw } {
+@overflow(wrap) fn group_line(b0: u64, g: u64, room: u64, end: u64) -> i32 needs { Raw } {
+    let b = b0
+    while is_space(Raw.ld8(b)) { b += 1 }
     let p = b
     Raw.st64(g, cut(mut p, 0x3a))
     if Raw.ld8(p) == 0 || Raw.ld8(b) == 0x2b || Raw.ld8(b) == 0x2d { return -1 }
     Raw.st64(g + 8, cut(mut p, 0x3a))
     let id = cut(mut p, 0x3a)
-    if !is_digit(Raw.ld8(id)) { return -1 }
-    Raw.st32(g + 16, to_unsigned(id, 0, 10, false).to_u32())
+    if !id_number(id, g + 16) { return -1 }
     let l = (room + 7) & 0xfffffffffffffff8
     Raw.st64(g + 24, l)
     loop {
         if l + 8 > end { return ERANGE }
-        while Raw.ld8(p) == 0x2c || Raw.ld8(p) == 32 { p += 1 }
+        while Raw.ld8(p) == 0x2c || is_space(Raw.ld8(p)) { p += 1 }
         if Raw.ld8(p) == 0 { Raw.st64(l, 0); return 0 }
         Raw.st64(l, cut(mut p, 0x2c))
         l += 8
@@ -371,7 +409,7 @@ priv const HERE: u64 = 0xffffffffffffff9c
 /// The entry with this name, or number when the name is 0; `next` takes whatever comes next from `f`.
 @overflow(wrap) fn look_up(users: bool, f0: u64, name: u64, id: u32, next_one: bool, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
     Raw.st64(out, 0)
-    let f = if f0 != 0 { f0 } else { c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("re\0")) }
+    let f = if f0 != 0 { f0 } else { c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("rce\0")) }
     if f == 0 { let x = errno(); return if x == ENOENT { 0 } else { x } }
     let r: i32 = 0
     loop {
@@ -422,14 +460,14 @@ priv const HERE: u64 = 0xffffffffffffff9c
 @export("blc_fgetgrent") pub fn c_fgetgrent(f: u64) -> u64 needs { Raw } { look_static(false, f, 0, 0, true) }
 @overflow(wrap) fn list_next(users: bool) -> u64 needs { Raw } {
     let p = Raw.records() + (if users { 152 } else { 280 })
-    if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("re\0"))) }
+    if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("rce\0"))) }
     if Raw.ld64(p) == 0 { 0 } else { look_static(users, Raw.ld64(p), 0, 0, true) }
 }
 /// The same into the program's own room.
 @overflow(wrap) fn people_step(users: bool, e: u64, b: u64, n: u64, out: u64) -> i32 needs { Raw } {
     Raw.st64(out, 0)
     let p = Raw.records() + (if users { 152 } else { 280 })
-    if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("re\0"))) }
+    if Raw.ld64(p) == 0 { Raw.st64(p, c_fopen(if users { Raw.at("/etc/passwd\0") } else { Raw.at("/etc/group\0") }, Raw.at("rce\0"))) }
     if Raw.ld64(p) == 0 { return ENOENT }
     look_up(users, Raw.ld64(p), 0, 0, true, e, b, n, out)
 }
@@ -442,13 +480,17 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let room = Raw.ld32(count).to_i32()
     let n: i32 = 1
     if room > 0 { Raw.st32(out, group) }
-    let f = c_fopen(Raw.at("/etc/group\0"), Raw.at("re\0"))
+    let f = c_fopen(Raw.at("/etc/group\0"), Raw.at("rce\0"))
     if f != 0 {
-        let size: u64 = 65536
+        let size: u64 = 4096
         let b = Raw.pub_malloc(size)
         let s: [u8; 48] = [0u8; 48]
         let e = Raw.addr(mut s)
-        while b != 0 && look_up(false, f, 0, 0, true, e, b, size, e + 40) == 0 && Raw.ld64(e + 40) != 0 {
+        while b != 0 {
+            let r = look_up(false, f, 0, 0, true, e, b, size, e + 40)
+            // a group with many members: the line comes again, with more room
+            if r == ERANGE { size = size * 2; let q = Raw.pub_realloc(b, size); if q == 0 { break }; b = q; continue }
+            if r != 0 || Raw.ld64(e + 40) == 0 { break }
             if Raw.ld32(e + 16) == group { continue }
             let m = Raw.ld64(e + 24)
             while Raw.ld64(m) != 0 { if c_strcmp(Raw.ld64(m), user) == 0 { if n < room { Raw.st32(out + n.to_u64() * 4, Raw.ld32(e + 16)) }; n += 1; break }; m += 8 }
@@ -460,12 +502,19 @@ priv const HERE: u64 = 0xffffffffffffff9c
     if n > room { -1 } else { n }
 }
 @export("blc_initgroups") pub fn c_initgroups(user: u64, group: u32) -> i32 needs { Raw } {
-    let b: [u8; 4096] = [0u8; 4096]
-    let p = Raw.addr(mut b)
-    let c: [u8; 4] = [0, 4, 0, 0]
-    let cp = Raw.addr(mut c)
-    let n = c_getgrouplist(user, group, p, cp)
-    c_setgroups(if n < 0 { 1024 } else { n.to_u64() }, p)
+    // the kernel takes up to 65536
+    let c: [u64; 1] = [64]
+    let cp = Raw.at_u64(mut c)
+    loop {
+        let room = Raw.ld32(cp).to_u64()
+        let p = Raw.pub_malloc(room * 4)
+        if p == 0 { return -1 }
+        let n = c_getgrouplist(user, group, p, cp)
+        if n < 0 && room < 65536 { Raw.pub_free(p); if Raw.ld32(cp) > 65536 { Raw.st32(cp, 65536) }; continue }
+        let r = c_setgroups(if n < 0 { room } else { n.to_u64() }, p)
+        Raw.pub_free(p)
+        return r
+    }
 }
 /// One text of a user's entry, by name or by number when the name is 0: 0 the name, 32 the home. It goes to the caller's room,
 /// because the program may still hold what getpwnam gave it. ERANGE when it doesn't fit, ENOENT when there is no such user.
@@ -488,7 +537,7 @@ priv const HERE: u64 = 0xffffffffffffff9c
 @export("blc_getusershell") @overflow(wrap) pub fn c_getusershell() -> u64 needs { Raw } {
     let p = Raw.records() + 320
     if Raw.ld64(p) == 0 {
-        Raw.st64(p, c_fopen(Raw.at("/etc/shells\0"), Raw.at("re\0")))
+        Raw.st64(p, c_fopen(Raw.at("/etc/shells\0"), Raw.at("rce\0")))
         if Raw.ld64(p) == 0 { return 0 }
     }
     loop { let n = c_getdelim(p + 8, p + 16, 10, Raw.ld64(p)); if n <= 0 { return 0 }; let l = Raw.ld64(p + 8); if Raw.ld8(l) == 0x2f { if Raw.ld8(l + n.to_u64() - 1) == 10 { Raw.st8(l + n.to_u64() - 1, 0) }; return l } }

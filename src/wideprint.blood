@@ -53,8 +53,8 @@ namespace libc;
         if Raw.ld8(p) == 0x25 { wide_say(mut o, fmt + (p - b) * 4, 1); p += 1; continue }
         let s = parse_spec(p)
         if s.pos != 0 && table == 0 {
-            table = c_malloc(2048)
-            if table == 0 || !number_args(b, va, table) { set_errno(EINVAL); r = -1; break }
+            table = number_args(b, va)
+            if table == 0 { r = -1; break }
             a.table = table
         }
         if s.conv == 0 || s.len > 100 { set_errno(EINVAL); r = -1; break }
@@ -85,6 +85,8 @@ namespace libc;
             let e = Raw.addr(mut t)
             let form = e + 24
             let l = if s.pos == 0 { length_at(start) } else { length_at(find_or_end(start, 0x24) + 1) }
+            // a length has two letters at most, and the room below is for no more than a few
+            if p - l > 8 { set_errno(EINVAL); r = -1; break }
             let _ = copy(form + 64, l, p - l)
             Raw.st8(form + 64 + (p - l), 0)
             spell(form, flags, width, prec, form + 64)
@@ -120,7 +122,8 @@ namespace libc;
 /// Unlike snprintf this one fails when the text doesn't fit.
 @export("blc_vswprintf") @overflow(wrap) pub fn c_vswprintf(p: u64, size: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
     if size == 0 { return -1 }
-    let end = p + (size - 1) * 4
+    let most = (std.u64.MAX - p) / 4
+    let end = p + (if size - 1 < most { size - 1 } else { most }) * 4
     let o = Out { f: 0, p: p, end: end, total: 0, bad: false }
     let r = wide_format(mut o, fmt, va)
     Raw.st32(o.p, 0)

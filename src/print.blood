@@ -120,28 +120,35 @@ struct Spec { flags: u32, width: i64, prec: i64, size: u32, conv: u8, pos: u64, 
 @inline(always) fn is_float(c: u8) -> bool { let l = c | 32; l >= 0x65 && l <= 0x67 || l == 0x61 }
 
 /// A format that numbers its arguments is read twice: first to learn their kinds, in order.
-@overflow(wrap) fn number_args(fmt: u64, va: u64, table: u64) -> bool needs { Raw } {
-    let kinds: [u8; 128] = [0u8; 128]
+/// Answers with a table of 16 bytes for each argument, which the caller gives back, or 0 with an error number.
+@overflow(wrap) fn number_args(fmt: u64, va: u64) -> u64 needs { Raw } {
     let max: u64 = 0
-    let p = fmt
-    loop {
-        p = find_or_end(p, 0x25)
-        if Raw.ld8(p) == 0 { break }
-        let s = parse_spec(p + 1)
-        p += 1 + s.len
-        if s.conv == 0x25 || s.conv == 0x6d { continue }
-        if s.pos == 0 || s.pos > 127 || s.wpos > 127 || s.ppos > 127 { return false }
-        kinds[s.pos] = if is_float(s.conv) { if s.size == 5 { 3 } else { 2 } } else { 1 }
-        if s.wpos != 0 { kinds[s.wpos] = 1 }
-        if s.ppos != 0 { kinds[s.ppos] = 1 }
-        for n in [s.pos, s.wpos, s.ppos] { if n > max { max = n } }
+    let table: u64 = 0
+    // the first round counts them, the second notes their kinds, in the first byte of each row
+    for round in 0..2 {
+        let p = fmt
+        loop {
+            p = find_or_end(p, 0x25)
+            if Raw.ld8(p) == 0 { break }
+            let s = parse_spec(p + 1)
+            p += 1 + s.len
+            if s.conv == 0x25 || s.conv == 0x6d { continue }
+            // every one has a number, or none
+            if s.pos == 0 || s.pos > 4096 || s.wpos > 4096 || s.ppos > 4096 || (s.width == -2 && s.wpos == 0) || (s.prec == -2 && s.ppos == 0) { c_free(table); set_errno(EINVAL); return 0 }
+            if round == 0 { for n in [s.pos, s.wpos, s.ppos] { if n > max { max = n } }; continue }
+            Raw.st8(table + (s.pos - 1) * 16, if is_float(s.conv) { if s.size == 5 { 3 } else { 2 } } else { 1 })
+            if s.wpos != 0 { Raw.st8(table + (s.wpos - 1) * 16, 1) }
+            if s.ppos != 0 { Raw.st8(table + (s.ppos - 1) * 16, 1) }
+        }
+        if round == 0 { table = c_calloc(max + 1, 16); if table == 0 { return 0 } }
     }
-    for i in 1..=max {
-        let t = table + (i - 1) * 16
-        if kinds[i] == 3 { let (a, b) = va_long_double(va); Raw.st64(t, a); Raw.st64(t + 8, b) }
-        else { Raw.st64(t, if kinds[i] == 2 { va_double(va) } else { va_word(va) }) }
+    for i in 0..max {
+        let t = table + i * 16
+        let kind = Raw.ld8(t)
+        if kind == 3 { let (a, b) = va_long_double(va); Raw.st64(t, a); Raw.st64(t + 8, b) }
+        else { Raw.st64(t, if kind == 2 { va_double(va) } else { va_word(va) }) }
     }
-    true
+    table
 }
 
 /// Writes `v` before `end`, and answers where it starts.
@@ -459,8 +466,8 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
         }
         let s = parse_spec(p)
         if s.pos != 0 && table == 0 {
-            table = c_malloc(2048)
-            if table == 0 || !number_args(fmt, va, table) { c_free(table); set_errno(EINVAL); return -1 }
+            table = number_args(fmt, va)
+            if table == 0 { return -1 }
             a.table = table
         }
         if s.conv == 0 { set_errno(EINVAL); o.bad = true; break }
@@ -506,8 +513,9 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
             let wp = Raw.addr(mut w)
             Raw.st32(wp, arg_word(mut a, s.pos).to_u32())
             let b: [u8; 4] = [0u8; 4]
-            let n = put_utf8(Raw.addr(mut b), Raw.ld32(wp))
-            field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.addr(mut b), n)
+            let n = put_char(Raw.addr(mut b), Raw.ld32(wp))
+            if n < 0 { o.bad = true; break }
+            field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.addr(mut b), n.to_u64())
         } else {
             // not a conversion: glibc shows it as it was written
             say(mut o, q, p - q)
@@ -530,15 +538,17 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
     4
 }
 @overflow(wrap) fn print_wide(mut o: Out, flags: u32, width: i64, prec: i64, at: u64) needs { Raw } {
-    if at == 0 { field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.at("(null)\0"), 6); return }
+    if at == 0 { field(mut o, flags & (L_ZERO ^ 0xffffffff), width, 0, 0, 0, Raw.at("(null)\0"), if prec < 0 || prec >= 6 { 6 } else { 0 }); return }
     let b: [u8; 4] = [0u8; 4]
     let bp = Raw.addr(mut b)
     let n: u64 = 0
     let i = at
     while Raw.ld32(i) != 0 {
-        let k = put_utf8(bp, Raw.ld32(i))
-        if prec >= 0 && (n + k).to_i64() > prec { break }
-        n += k
+        if prec >= 0 && n.to_i64() >= prec { break }
+        let k = put_char(bp, Raw.ld32(i))
+        if k < 0 { o.bad = true; return }
+        if prec >= 0 && n.to_i64() + k > prec { break }
+        n += k.to_u64()
         i += 4
     }
     let gap = width - n.to_i64()
@@ -551,22 +561,12 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
 @export("blc_vfprintf") @overflow(wrap) pub fn c_vfprintf(f: u64, fmt: u64, va: u64) -> i32 needs { Raw } {
     hold(f)
     let r: i32 = 0
-    if (Raw.ld32(f + F_MODE) & (FM_NONE | FM_COOKIE)) == FM_NONE && (Raw.ld32(f + F_MODE) & FM_WRITE) != 0 {
-        // a stream without a buffer borrows one, so that a message is one write
+    if (Raw.ld32(f + F_MODE) & FM_NONE) != 0 {
         let b: [u8; 1024] = [0u8; 1024]
-        let p = Raw.addr(mut b)
-        let _ = flush(f)
-        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_NONE ^ 0xffffffff)) | FM_WRITING)
-        Raw.st64(f + F_BUF, p)
-        Raw.st64(f + F_BUF_END, p + 1024)
-        Raw.st64(f + F_WBASE, p)
-        Raw.st64(f + F_WPTR, p)
-        Raw.st64(f + F_WEND, p)
+        let lent = lend(f, Raw.addr(mut b), 1024)
         let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
         r = format(mut o, fmt, va)
-        if flush(f) < 0 { r = -1 }
-        Raw.st32(f + F_MODE, (Raw.ld32(f + F_MODE) & (FM_WRITING ^ 0xffffffff)) | FM_NONE)
-        for w in [F_BUF, F_BUF_END, F_WBASE, F_WPTR, F_WEND] { Raw.st64(f + w, 0) }
+        if lent && lend_end(f) < 0 { r = -1 }
     } else {
         let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
         r = format(mut o, fmt, va)
@@ -622,11 +622,14 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
 
 @export("blc_perror") @overflow(wrap) pub fn c_perror(s: u64) needs { Raw } {
     let t = c_strerror(errno())
+    let f = Raw.ld64(Raw.v_stderr())
     let b: [u8; 512] = [0u8; 512]
-    let p = Raw.addr(mut b)
-    let o = Out { f: 0, p: p, end: p + 511, total: 0, bad: false }
+    hold(f)
+    let lent = lend(f, Raw.addr(mut b), 512)
+    let o = Out { f: f, p: 0, end: 0, total: 0, bad: false }
     if s != 0 && Raw.ld8(s) != 0 { say(mut o, s, length(s)); pad(mut o, 0x3a, 1); pad(mut o, 0x20, 1) }
     say(mut o, t, length(t))
     pad(mut o, 10, 1)
-    let _ = c_fwrite(p, 1, o.p - p, Raw.ld64(Raw.v_stderr()))
+    if lent { let _ = lend_end(f) }
+    release(f)
 }

@@ -20,16 +20,17 @@ namespace libc;
 @overflow(wrap) fn text_word(t: u64, p: u64, n: u64) -> bool needs { Raw } { text_add(t, p, n) && text_add(t, Raw.at("\0"), 1) }
 /// Whether /etc/nsswitch.conf leaves netgroups to files: it does when it has no word on them. Debian's says nis.
 @overflow(wrap) fn netgroups_in_files() -> bool needs { Raw } {
-    let f = c_fopen(Raw.at("/etc/nsswitch.conf\0"), Raw.at("re\0"))
+    let f = c_fopen(Raw.at("/etc/nsswitch.conf\0"), Raw.at("rce\0"))
     if f == 0 { return true }
-    let t: [u8; 512] = [0u8; 512]
-    let b = Raw.addr(mut t)
+    let line: [u64; 2] = [0; 2]
+    let lp = Raw.at_u64(mut line)
     let r = true
-    while text_line(f, b, 512) > 0 {
-        let p = b
+    while whole_line(f, lp) {
+        let p = Raw.ld64(lp)
         while is_space(Raw.ld8(p)) { p += 1 }
         if compare_text(p, Raw.at("netgroup:"), 9) == 0 { r = c_strstr(p, Raw.at("files\0")) != 0 }
     }
+    Raw.pub_free(Raw.ld64(lp))
     let _ = c_fclose(f)
     r
 }
@@ -47,7 +48,7 @@ namespace libc;
 }
 /// The triples of the first line that begins with this name go to `list`, the groups it names to `names`.
 @overflow(wrap) fn netgroup_line(name: u64, list: u64, names: u64) -> bool needs { Raw } {
-    let f = c_fopen(Raw.at("/etc/netgroup\0"), Raw.at("re\0"))
+    let f = c_fopen(Raw.at("/etc/netgroup\0"), Raw.at("rce\0"))
     if f == 0 { return false }
     let w: [u64; 5] = [0; 5]
     let line = Raw.at_u64(mut w)
@@ -94,7 +95,8 @@ namespace libc;
         }
     }
     let _ = c_fclose(f)
-    c_free(Raw.ld64(line))
+    // `getline` takes its memory from the program's malloc
+    Raw.pub_free(Raw.ld64(line))
     c_free(Raw.ld64(whole))
     found
 }
@@ -119,7 +121,7 @@ namespace libc;
             let seen = false
             while p < end { if p != next && Raw.ld8(p) == 0x64 && c_strcmp(p + 1, next + 1) == 0 { seen = true }; p += length(p) + 1 }
             if seen { continue }
-            let name = c_strdup(next + 1)
+            let name = own_copy(next + 1)
             if name == 0 { break }
             let was = netgroup_line(name, list, names)
             if first { found = was; first = false }

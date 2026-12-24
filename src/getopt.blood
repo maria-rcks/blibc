@@ -7,13 +7,13 @@ priv const LAST: u64 = 12          // u32: ... to here were skipped, and belong 
 
 /// "PROGRAM: ..." on standard error, in one piece.
 @overflow(wrap) fn complain(argv: u64, a: u64, b: u64, c: u64, d: u64) needs { Raw } {
+    let f = Raw.ld64(Raw.v_stderr())
     let t: [u8; 512] = [0u8; 512]
-    let p = Raw.addr(mut t)
-    let _ = c_strlcpy(p, Raw.ld64(argv), 200)
-    let _ = c_strlcat(p, Raw.at(": \0"), 512)
-    for s in [a, b, c, d] { if s != 0 { let _ = c_strlcat(p, s, 511) } }
-    let _ = c_strlcat(p, Raw.at("\n\0"), 512)
-    let _ = c_fputs(p, Raw.ld64(Raw.v_stderr()))
+    hold(f)
+    let lent = lend(f, Raw.addr(mut t), 512)
+    for s in [Raw.ld64(argv), Raw.at(": \0"), a, b, c, d, Raw.at("\n\0")] { if s != 0 { let _ = c_fputs(s, f) } }
+    if lent { let _ = lend_end(f) }
+    release(f)
 }
 /// Puts the skipped words behind the options that came after them.
 @overflow(wrap) fn exchange(argv: u64, g: u64) needs { Raw } {
@@ -162,18 +162,20 @@ priv const LAST: u64 = 12          // u32: ... to here were skipped, and belong 
     }
     if several && !exact {
         if !quiet {
+            let f = Raw.ld64(Raw.v_stderr())
             let t: [u8; 1024] = [0u8; 1024]
-            let p = Raw.addr(mut t)
-            let _ = c_strlcpy(p, Raw.ld64(argv), 200)
-            for s in [Raw.at(": option '\0"), dash, name, Raw.at("' is ambiguous; possibilities:\0")] { let _ = c_strlcat(p, s, 1000) }
+            hold(f)
+            let lent = lend(f, Raw.addr(mut t), 1024)
+            for s in [Raw.ld64(argv), Raw.at(": option '\0"), dash, name, Raw.at("' is ambiguous; possibilities:\0")] { let _ = c_fputs(s, f) }
             i = 0
             while Raw.ld64(longs + i * 32) != 0 {
                 let o = Raw.ld64(longs + i * 32)
-                if compare_text(o, name, k) == 0 { for s in [Raw.at(" '\0"), dash, o, Raw.at("'\0")] { let _ = c_strlcat(p, s, 1000) } }
+                if compare_text(o, name, k) == 0 { for s in [Raw.at(" '\0"), dash, o, Raw.at("'\0")] { let _ = c_fputs(s, f) } }
                 i += 1
             }
-            let _ = c_strlcat(p, Raw.at("\n\0"), 1024)
-            let _ = c_fputs(p, Raw.ld64(Raw.v_stderr()))
+            let _ = c_fputc(10, f)
+            if lent { let _ = lend_end(f) }
+            release(f)
         }
         Raw.st64(g + NEXT, 0)
         Raw.st32(ind, Raw.ld32(ind) + 1)

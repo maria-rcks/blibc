@@ -17,4 +17,5 @@ export t r LIMIT known; seq "$k" | xargs -P"$(nproc)" -I{} sh -c 'mkdir -p $t/a/
   [ -z "$new" ] && [ $gone = $have ] && echo "known $have" || echo "seed {} differs: $(diff -a $t/a/{} $t/b/{} | head -4 | cut -c1-300)"' >"$t/result"
 same=$(grep -c '^same' "$t/result" || true) near=$(grep -c '^known' "$t/result" || true)
 echo "$n: $same of $k equal$([ "$near" = 0 ] || echo ", $near more but for differences in check/known/$n"), $(cat "$t"/a/[0-9]* | wc -l) lines"; grep -vE '^(same|known)' "$t/result" | head -${LINES_MAX:-30} || true
+ref=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2); [ $((same + near)) = "$k" ] || [ "$(printf '%s\n' "$ref" 2.41 | sort -V | head -1)" = 2.41 ] || echo "$n: compared with glibc $ref. The answers here are those of 2.41, which knows newer letters and lets a second exit wait: Debian 13 has it"
 [ $((same + near)) = "$k" ]

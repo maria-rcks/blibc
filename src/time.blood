@@ -160,12 +160,11 @@ namespace libc;
 
 pub const Z_LOCK: u64 = 256
 priv const Z_READY: u64 = 264
-priv const Z_FILE: u64 = 272       // the mapped file, or 0
-priv const Z_SIZE: u64 = 280
+priv const Z_FILE: u64 = 272       // the file, read into memory of ours, or 0
+priv const Z_KIND_TEXT: u64 = 280  // the name of each of its kinds: pointers to texts of Z_TEXTS
 priv const Z_TIMES: u64 = 288      // its second part: 8-byte change times, their kinds, the kinds, the names
 priv const Z_COUNT: u64 = 296
 priv const Z_KINDS: u64 = 304
-priv const Z_NAMES: u64 = 312
 priv const Z_KIND_COUNT: u64 = 320
 priv const Z_RULE: u64 = 328       // 1 when there is a rule for the times after the last change
 priv const Z_STD: u64 = 336
@@ -173,30 +172,44 @@ priv const Z_DST: u64 = 344
 priv const Z_HAS_DST: u64 = 352
 priv const Z_FROM: u64 = 360       // when summer time starts and ends: kind, month, week, day, seconds
 priv const Z_TO: u64 = 400
-priv const Z_STD_NAME: u64 = 440
-priv const Z_DST_NAME: u64 = 480
-priv const Z_TEXT: u64 = 520       // the value of TZ this was read for, to 984
+priv const Z_STD_NAME: u64 = 440   // pointers to texts of Z_TEXTS
+priv const Z_DST_NAME: u64 = 448
+priv const Z_TEXT: u64 = 456       // a copy of the value of TZ this was read for
+priv const Z_UNKNOWN: u64 = 480    // 1 when TZ names no zone
+priv const Z_US: u64 = 472         // 1 when a rule names a summer time and doesn't say when it is
+priv const Z_TEXTS: u64 = 464      // every name a zone ever had here. `tm_zone` and `tzname` of a program point to them, so they stay
 priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two names, seconds west, whether there is summer time
 
 @overflow(wrap) fn be32(p: u64) -> i64 needs { Raw } { std.u32.swap_bytes(Raw.ld32(p)).to_i32().to_i64() }
 @overflow(wrap) fn be64(p: u64) -> i64 needs { Raw } { std.u64.swap_bytes(Raw.ld64(p)).to_i64() }
 
-/// Copies a zone's short name, "EST" or "<-03>". Answers where the text goes on, or 0.
-@overflow(wrap) fn zone_name(s: u64, to: u64) -> u64 needs { Raw } {
-    let p = s
-    let n: u64 = 0
-    if Raw.ld8(p) == 0x3c {
-        p += 1
-        while Raw.ld8(p) != 0x3e { if Raw.ld8(p) == 0 { return 0 }; if n < 38 { Raw.st8(to + n, Raw.ld8(p)); n += 1 }; p += 1 }
-        p += 1
-    } else {
-        while (Raw.ld8(p) | 32).wrapping_sub(0x61) < 26 { if n < 38 { Raw.st8(to + n, Raw.ld8(p)); n += 1 }; p += 1 }
-    }
-    Raw.st8(to + n, 0)
-    if n < 3 { 0 } else { p }
+@overflow(wrap) fn count32(p: u64) -> u64 needs { Raw } { std.u32.swap_bytes(Raw.ld32(p)).to_u64() }
+
+/// The text of `n` bytes at `p` in memory that is never given back, once for each text.
+@overflow(wrap) fn zone_text(p: u64, n: u64) -> u64 needs { Raw } {
+    let list = Raw.g() + Z_TEXTS
+    let e = Raw.ld64(list)
+    while e != 0 { if compare_text(e + 8, p, n) == 0 && Raw.ld8(e + 8 + n) == 0 { return e + 8 }; e = Raw.ld64(e) }
+    e = c_malloc(n + 9)
+    if e == 0 { return Raw.at("\0") }
+    let _ = copy(e + 8, p, n)
+    Raw.st8(e + 8 + n, 0)
+    Raw.st64(e, Raw.ld64(list))
+    Raw.st64(list, e)
+    e + 8
 }
-/// [+-]hh[:mm[:ss]] as seconds.
-@overflow(wrap) fn zone_time(mut p: u64) -> i64 needs { Raw } {
+/// Reads a zone's short name, "EST" or "<-03>", and puts it in the word at `to`. Answers where the text goes on, or 0.
+@overflow(wrap) fn zone_name(s: u64, to: u64) -> u64 needs { Raw } {
+    let quoted = Raw.ld8(s) == 0x3c
+    let from = if quoted { s + 1 } else { s }
+    let p = from
+    loop { let c = Raw.ld8(p); if (c | 32).wrapping_sub(0x61) < 26 || (quoted && (is_digit(c) || c == 0x2b || c == 0x2d)) { p += 1 } else { break } }
+    if p - from < 3 || (quoted && Raw.ld8(p) != 0x3e) { return 0 }
+    Raw.st64(to, zone_text(from, p - from))
+    if quoted { p + 1 } else { p }
+}
+/// [+-]hh[:mm[:ss]] as seconds. What is over the limit counts as the limit.
+@overflow(wrap) fn zone_time(mut p: u64, hours: i64) -> i64 needs { Raw } {
     let neg = Raw.ld8(p) == 0x2d
     if neg || Raw.ld8(p) == 0x2b { p += 1 }
     let v: i64 = 0
@@ -204,7 +217,8 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     while unit > 0 {
         let n: i64 = 0
         while is_digit(Raw.ld8(p)) { if n < 1000 { n = n * 10 + (Raw.ld8(p) - 0x30).to_i64() }; p += 1 }
-        v += n * unit
+        let most = if unit == 3600 { hours } else { 59 }
+        v += (if n > most { most } else { n }) * unit
         if Raw.ld8(p) != 0x3a { break }
         p += 1
         unit = if unit == 3600 { 60 } else if unit == 60 { 1 } else { 0 }
@@ -236,7 +250,7 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
         Raw.st64(to + 24, zone_number(mut p).to_u64())
     }
     Raw.st64(to + 32, 7200)
-    if Raw.ld8(p) == 0x2f { p += 1; Raw.st64(to + 32, zone_time(mut p).to_u64()) }
+    if Raw.ld8(p) == 0x2f { p += 1; Raw.st64(to + 32, zone_time(mut p, 167).to_u64()) }
     true
 }
 /// Reads a rule such as "CET-1CEST,M3.5.0,M10.5.0/3".
@@ -246,18 +260,21 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     if p == 0 { return false }
     let c = Raw.ld8(p)
     if !is_digit(c) && c != 0x2d && c != 0x2b { return false }
-    let off = 0 - zone_time(mut p)
+    let off = 0 - zone_time(mut p, 24)
     Raw.st64(g + Z_STD, off.to_u64())
     Raw.st64(g + Z_HAS_DST, 0)
+    Raw.st64(g + Z_US, 0)
     Raw.st64(g + Z_RULE, 1)
     if Raw.ld8(p) == 0 || Raw.ld8(p) == 10 { return true }
     p = zone_name(p, g + Z_DST_NAME)
     if p == 0 { return true }
     let summer = off + 3600
-    if Raw.ld8(p) != 0x2c && Raw.ld8(p) != 0 && Raw.ld8(p) != 10 { summer = 0 - zone_time(mut p) }
+    if Raw.ld8(p) != 0x2c && Raw.ld8(p) != 0 && Raw.ld8(p) != 10 { summer = 0 - zone_time(mut p, 24) }
     Raw.st64(g + Z_DST, summer.to_u64())
     Raw.st64(g + Z_HAS_DST, 1)
-    if Raw.ld8(p) != 0x2c { p = Raw.at(",M3.2.0,M11.1.0\0") }
+    let bare = Raw.ld8(p) != 0x2c || Raw.ld8(p + 1) == 0
+    Raw.st64(g + Z_US, if bare { 1 } else { 0 })
+    if bare { p = Raw.at(",M3.2.0,M11.1.0\0") }
     if !zone_date(mut p, g + Z_FROM) || !zone_date(mut p, g + Z_TO) { Raw.st64(g + Z_HAS_DST, 0) }
     true
 }
@@ -284,80 +301,138 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
 
 /// Reads a compiled zone file (RFC 9636). Anything that doesn't add up makes it no zone at all.
 @overflow(wrap) fn zone_file(path: u64) -> bool needs { Raw } {
-    let g = Raw.g()
     let fd = Raw.sys4(257, 0xffffffffffffff9c, path, 0x80000, 0)
     if fd < 0 { return false }
     let st: [u8; 144] = [0u8; 144]
     let sp = Raw.addr(mut st)
     let r = Raw.sys2(5, fd.to_u64(), sp)
     let size = Raw.ld64(sp + 48)
-    let ok = r == 0 && (Raw.ld32(sp + 24) & 0xf000) == 0x8000 && size > 44 && size < 0x1000000
-    let m: i64 = if ok { Raw.sys6(9, 0, size, 1, 2, fd.to_u64(), 0) } else { -1 }
+    let f = if r == 0 && (Raw.ld32(sp + 24) & 0xf000) == 0x8000 && size > 44 && size < 0x1000000 { c_malloc(size + 1) } else { 0 }
+    // read and not mapped: another program may cut the file short at any time
+    let got: u64 = 0
+    while f != 0 && got < size { let k = Raw.sys3(0, fd.to_u64(), f + got, size - got); if k == -4 { continue }; if k <= 0 { break }; got += k.to_u64() }
     let _ = Raw.sys1(3, fd.to_u64())
-    if m < 0 && m > -4096 { return false }
-    let f = m.to_u64()
+    if f == 0 { return false }
+    Raw.st8(f + got, 0)
+    if zone_parse(f, got) { return true }
+    c_free(f)
+    false
+}
+@overflow(wrap) fn zone_parse(f: u64, size: u64) -> bool needs { Raw } {
+    let g = Raw.g()
+    if size < 44 || Raw.ld32(f) != 0x66695a54 { return false }
     let h = f
-    let wide = Raw.ld8(f + 4) >= 0x32
-    let good = Raw.ld32(f) == 0x66695a54
     let unit: u64 = 4
-    if good && wide {
-        // the first part is for programs with 32-bit time; skip it
-        let skip = 44 + be32(f + 32).to_u64() * 5 + be32(f + 36).to_u64() * 6 + be32(f + 40).to_u64() + be32(f + 28).to_u64() * 8 + be32(f + 24).to_u64() + be32(f + 20).to_u64()
-        if skip + 44 > size { good = false } else { h = f + skip }
+    if Raw.ld8(f + 4) != 0 {
+        // the first part is for programs with 32-bit time. Each count is below 2^32, so the sums can't wrap
+        h = f + 44 + count32(f + 32) * 5 + count32(f + 36) * 6 + count32(f + 40) + count32(f + 28) * 8 + count32(f + 24) + count32(f + 20)
+        if h + 44 > f + size || Raw.ld32(h) != 0x66695a54 { return false }
         unit = 8
     }
-    // files that only have 32-bit times are read as having none: no system has made them since 2005
-    if !good || !wide { let _ = Raw.sys2(11, f, size); return false }
-    let times = be32(h + 32).to_u64()
-    let kinds = be32(h + 36).to_u64()
-    let chars = be32(h + 40).to_u64()
-    let end = h + 44 + times * (unit + 1) + kinds * 6 + chars + be32(h + 28).to_u64() * (unit + 4) + be32(h + 24).to_u64() + be32(h + 20).to_u64()
-    if times > 100000 || kinds == 0 || kinds > 256 || chars > 10000 || end > f + size { let _ = Raw.sys2(11, f, size); return false }
+    let times = count32(h + 32)
+    let kinds = count32(h + 36)
+    let chars = count32(h + 40)
+    let walls = count32(h + 24)
+    let ut = count32(h + 20)
+    let changes = h + 44
+    let rows = changes + times * (unit + 1)
+    let names = rows + kinds * 6
+    let end = names + chars + count32(h + 28) * (unit + 4) + walls + ut
+    if times > 100000 || kinds == 0 || kinds > 256 || chars > 10000 || end > f + size { return false }
+    // behind the newer part there is a rule, if only an empty one
+    if walls > kinds || ut > kinds || (unit == 8 && end == f + size) { return false }
+    for i in 0..times { if Raw.ld8(changes + times * unit + i).to_u64() >= kinds { return false } }
+    for i in 0..kinds { if Raw.ld8(rows + i * 6 + 4) > 1 || Raw.ld8(rows + i * 6 + 5).to_u64() > chars { return false } }
+    let list = c_malloc(kinds * 8 + times * 9)
+    if list == 0 { return false }
+    if unit == 4 {
+        // times of 32 bits become as long as the others
+        let wide = list + kinds * 8
+        for i in 0..times { Raw.st64(wide + i * 8, std.u64.swap_bytes(be32(changes + i * 4).to_u64())) }
+        let _ = copy(wide + times * 8, changes + times * 4, times)
+        changes = wide
+    }
+    for i in 0..kinds { let at = Raw.ld8(rows + i * 6 + 5).to_u64(); Raw.st64(list + i * 8, zone_text(names + at, c_strnlen(names + at, chars - at))) }
     Raw.st64(g + Z_FILE, f)
-    Raw.st64(g + Z_SIZE, size)
-    Raw.st64(g + Z_TIMES, h + 44)
+    Raw.st64(g + Z_TIMES, changes)
     Raw.st64(g + Z_COUNT, times)
-    Raw.st64(g + Z_KINDS, h + 44 + times * 9)
+    Raw.st64(g + Z_KINDS, rows)
     Raw.st64(g + Z_KIND_COUNT, kinds)
-    Raw.st64(g + Z_NAMES, h + 44 + times * 9 + kinds * 6)
+    Raw.st64(g + Z_KIND_TEXT, list)
     Raw.st64(g + Z_RULE, 0)
     // the rule for later years stands between two line ends
-    if end + 2 < f + size && Raw.ld8(end) == 10 && find(end + 1, 10, f + size - end - 1) != 0 { let _ = zone_rule(end + 1) }
+    if unit == 8 && end + 2 < f + size && Raw.ld8(end) == 10 && find(end + 1, 10, f + size - end - 1) != 0 { let _ = zone_rule(end + 1) }
     true
 }
 
+/// "EST5EDT" alone doesn't say when summer time is. Then it is on the dates it had in New York: the file `posixrules` has them for the
+/// past, and the rule that such a zone gets for the years after it. Each change comes when the zone's own clocks say what New York's did.
+@overflow(wrap) fn zone_dates(s: u64) needs { Raw } {
+    let g = Raw.g()
+    let winter = Raw.ld64(g + Z_STD).to_i64()
+    let dst = Raw.ld64(g + Z_DST).to_i64()
+    let winter_name = Raw.ld64(g + Z_STD_NAME)
+    let dst_name = Raw.ld64(g + Z_DST_NAME)
+    if zone_file(Raw.at("/usr/share/zoneinfo/posixrules\0")) {
+        let n = Raw.ld64(g + Z_COUNT)
+        let times = Raw.ld64(g + Z_TIMES)
+        let rows = Raw.ld64(g + Z_KINDS)
+        let before: u64 = 0
+        for i in 0..n {
+            let there = be32(rows + before * 6)
+            let here = if Raw.ld8(rows + before * 6 + 4) != 0 { dst } else { winter }
+            Raw.st64(times + i * 8, std.u64.swap_bytes((be64(times + i * 8) + there - here).to_u64()))
+            before = Raw.ld8(times + n * 8 + i).to_u64()
+        }
+        for i in 0..Raw.ld64(g + Z_KIND_COUNT) {
+            let summer = Raw.ld8(rows + i * 6 + 4) != 0
+            Raw.st32(rows + i * 6, std.u32.swap_bytes((if summer { dst } else { winter }).to_u32()))
+            Raw.st64(Raw.ld64(g + Z_KIND_TEXT) + i * 8, if summer { dst_name } else { winter_name })
+        }
+    }
+    // the file has brought New York's own rule
+    let _ = zone_rule(s)
+}
 /// Reads the zone again when TZ has changed. The lock is held.
 @overflow(wrap) fn zone_load() needs { Raw } {
     let g = Raw.g()
     let tz = c_getenv(Raw.at("TZ\0"))
     let text = if tz == 0 { Raw.at("\x01\0") } else { tz }
-    if Raw.ld32(g + Z_READY) != 0 && compare_text(text, g + Z_TEXT, 460) == 0 { return }
+    let known = Raw.ld64(g + Z_TEXT)
+    if Raw.ld32(g + Z_READY) != 0 && known != 0 && c_strcmp(text, known) == 0 { return }
     Raw.st64(g + Z_ANSWER, 0)
+    Raw.st64(g + Z_UNKNOWN, 0)
     Raw.st32(g + Z_READY, 1)
-    let _ = c_strlcpy(g + Z_TEXT, text, 460)
-    if Raw.ld64(g + Z_FILE) != 0 { let _ = Raw.sys2(11, Raw.ld64(g + Z_FILE), Raw.ld64(g + Z_SIZE)); Raw.st64(g + Z_FILE, 0) }
+    c_free(known)
+    Raw.st64(g + Z_TEXT, own_copy(text))
+    if Raw.ld64(g + Z_FILE) != 0 { c_free(Raw.ld64(g + Z_FILE)); c_free(Raw.ld64(g + Z_KIND_TEXT)); Raw.st64(g + Z_FILE, 0) }
     Raw.st64(g + Z_RULE, 0)
     let ok = false
     if tz == 0 { ok = zone_file(Raw.at("/etc/localtime\0")) } else {
         let s = if Raw.ld8(tz) == 0x3a { tz + 1 } else { tz }
         let secure = Raw.ld32(g + G_SECURE) != 0
         let n = length(s)
-        if n != 0 && n < 400 && !(secure && (Raw.ld8(s) == 0x2f || c_strstr(s, Raw.at("..\0")) != 0)) {
-            if Raw.ld8(s) == 0x2f { ok = zone_file(s) } else {
-                let b: [u8; 448] = [0u8; 448]
-                let p = Raw.addr(mut b)
-                let _ = copy(p, Raw.at("/usr/share/zoneinfo/"), 20)
-                let _ = copy(p + 20, s, n + 1)
-                ok = zone_file(p)
+        if n != 0 && !(secure && (Raw.ld8(s) == 0x2f || c_strstr(s, Raw.at("..\0")) != 0)) {
+            if Raw.ld8(s) == 0x2f { ok = zone_file(s) } else if n < 4096 {
+                let p = c_malloc(n + 21)
+                if p != 0 {
+                    let _ = copy(p, Raw.at("/usr/share/zoneinfo/"), 20)
+                    let _ = copy(p + 20, s, n + 1)
+                    ok = zone_file(p)
+                    c_free(p)
+                }
             }
-            if !ok { ok = zone_rule(s) }
+            if !ok { ok = zone_rule(s); if ok && Raw.ld64(g + Z_US) != 0 { zone_dates(s) } }
         }
     }
     if !ok {
+        let name: [u64; 1] = [0]
+        let np = Raw.at_u64(mut name)
+        let part = if tz == 0 { 0 } else { zone_name(if Raw.ld8(tz) == 0x3a { tz + 1 } else { tz }, np) }
         let _ = zone_rule(Raw.at("UTC0\0"))
-        // a zone nobody knows is UTC without a name
+        // a zone nobody knows is UTC, under what looks like a name in TZ, or without one
         // and an empty TZ is the zone "Universal", by name if there is no such file
-        if tz != 0 { let _ = c_strcpy(g + Z_STD_NAME, if Raw.ld8(tz) == 0 { Raw.at("Universal\0") } else { Raw.at("\0") }) }
+        if tz != 0 { Raw.st64(g + Z_STD_NAME, if part != 0 { Raw.ld64(np) } else if Raw.ld8(tz) == 0 { Raw.at("Universal\0") } else { Raw.at("\0") }); Raw.st64(g + Z_UNKNOWN, 1) }
     }
 }
 
@@ -376,10 +451,10 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
         }
         if kind >= Raw.ld64(g + Z_KIND_COUNT) { kind = 0 }
         let k = Raw.ld64(g + Z_KINDS) + kind * 6
-        return (be32(k), Raw.ld8(k + 4).to_i32(), Raw.ld64(g + Z_NAMES) + Raw.ld8(k + 5).to_u64())
+        return (be32(k), Raw.ld8(k + 4).to_i32(), Raw.ld64(Raw.ld64(g + Z_KIND_TEXT) + kind * 8))
     }
     let std = Raw.ld64(g + Z_STD).to_i64()
-    if Raw.ld64(g + Z_HAS_DST) == 0 { return (std, 0, g + Z_STD_NAME) }
+    if Raw.ld64(g + Z_HAS_DST) == 0 { return (std, 0, Raw.ld64(g + Z_STD_NAME)) }
     let dst = Raw.ld64(g + Z_DST).to_i64()
     let b: [u8; 56] = [0u8; 56]
     let tm = Raw.addr(mut b)
@@ -388,7 +463,7 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     let from = rule_time(g + Z_FROM, y) - std
     let to = rule_time(g + Z_TO, y) - dst
     let summer = if from < to { t >= from && t < to } else { t >= from || t < to }
-    if summer { (dst, 1, g + Z_DST_NAME) } else { (std, 0, g + Z_STD_NAME) }
+    if summer { (dst, 1, Raw.ld64(g + Z_DST_NAME)) } else { (std, 0, Raw.ld64(g + Z_STD_NAME)) }
 }
 @overflow(wrap) fn local(t: i64, tm: u64) -> u64 needs { Raw } {
     let (off, summer, name) = zone_at(t)
@@ -396,9 +471,36 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     Raw.st32(tm + 32, summer.to_u32())
     Raw.st64(tm + 40, off.to_u64())
     Raw.st64(tm + 48, name)
-    // `tzname` follows the last time that was converted
-    Raw.st64(Raw.zone_vars() + (if summer != 0 { 8 } else { 0 }), name)
+    zone_tell(t, summer != 0, name)
     tm
+}
+/// `tzname` follows the last time that was converted: the name it had, and that of the next other kind of time, summer or not. After the
+/// last change in the file, and in a zone without one, it is what the rule says, and so are `timezone` and `daylight`.
+@overflow(wrap) fn zone_tell(t: i64, summer: bool, name: u64) needs { Raw } {
+    let g = Raw.g()
+    let v = Raw.zone_vars()
+    let n = if Raw.ld64(g + Z_FILE) == 0 { 0 } else { Raw.ld64(g + Z_COUNT) }
+    let times = Raw.ld64(g + Z_TIMES)
+    if Raw.ld64(g + Z_UNKNOWN) != 0 { return }
+    if Raw.ld64(g + Z_RULE) != 0 && (n == 0 || t >= be64(times + (n - 1) * 8)) {
+        let two = Raw.ld64(g + Z_HAS_DST) != 0
+        Raw.st64(v, Raw.ld64(g + Z_STD_NAME))
+        Raw.st64(v + 8, Raw.ld64(g + (if two { Z_DST_NAME } else { Z_STD_NAME })))
+        Raw.st64(v + 16, 0 - Raw.ld64(g + Z_STD))
+        Raw.st32(v + 24, if two { 1 } else { 0 })
+        return
+    }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi { let m = (lo + hi) / 2; if be64(times + m * 8) <= t { lo = m + 1 } else { hi = m } }
+    let other = name
+    while lo < n {
+        let k = Raw.ld8(times + n * 8 + lo).to_u64()
+        if (Raw.ld8(Raw.ld64(g + Z_KINDS) + k * 6 + 4) != 0) != summer { other = Raw.ld64(Raw.ld64(g + Z_KIND_TEXT) + k * 8); break }
+        lo += 1
+    }
+    Raw.st64(v, if summer { other } else { name })
+    Raw.st64(v + 8, if summer { name } else { other })
 }
 @export("blc_gmtime_r") @overflow(wrap) pub fn c_gmtime_r(t: u64, tm: u64) -> u64 needs { Raw } {
     if !split(Raw.ld64(t).to_i64(), 0, tm) { return 0 }
@@ -471,8 +573,8 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
     if Raw.ld64(g + Z_ANSWER) != 0 { give_zone(g + Z_ANSWER, v); unlock(g + Z_LOCK); return }
     // the last standard time and the last summer time that the zone has ever had
     let std = Raw.ld64(g + Z_STD).to_i64()
-    let names = g + Z_STD_NAME
-    let summer = if Raw.ld64(g + Z_HAS_DST) != 0 { g + Z_DST_NAME } else { 0 }
+    let names = Raw.ld64(g + Z_STD_NAME)
+    let summer = if Raw.ld64(g + Z_HAS_DST) != 0 { Raw.ld64(g + Z_DST_NAME) } else { 0 }
     if Raw.ld64(g + Z_FILE) != 0 {
         let n = Raw.ld64(g + Z_COUNT)
         names = 0
@@ -483,13 +585,13 @@ priv const Z_ANSWER: u64 = 984     // what tzset gives the program for it: two n
             let kind = Raw.ld8(Raw.ld64(g + Z_TIMES) + n * 8 + i).to_u64()
             if kind >= Raw.ld64(g + Z_KIND_COUNT) { continue }
             let k = Raw.ld64(g + Z_KINDS) + kind * 6
-            let name = Raw.ld64(g + Z_NAMES) + Raw.ld8(k + 5).to_u64()
+            let name = Raw.ld64(Raw.ld64(g + Z_KIND_TEXT) + kind * 8)
             if Raw.ld8(k + 4) != 0 { if summer == 0 { summer = name } } else if names == 0 { names = name; std = be32(k) }
         }
-        if names == 0 { names = Raw.ld64(g + Z_NAMES) + Raw.ld8(Raw.ld64(g + Z_KINDS) + 5).to_u64(); std = be32(Raw.ld64(g + Z_KINDS)) }
+        if names == 0 { names = Raw.ld64(Raw.ld64(g + Z_KIND_TEXT)); std = be32(Raw.ld64(g + Z_KINDS)) }
     }
     Raw.st64(g + Z_ANSWER, names)
-    Raw.st64(g + Z_ANSWER + 8, if summer != 0 { summer } else if Raw.ld8(g + Z_TEXT) == 0 { Raw.at("\0") } else { names })
+    Raw.st64(g + Z_ANSWER + 8, if summer != 0 { summer } else if Raw.ld64(g + Z_UNKNOWN) != 0 { Raw.at("\0") } else { names })
     Raw.st64(g + Z_ANSWER + 16, (0 - std).to_u64())
     Raw.st64(g + Z_ANSWER + 24, if summer != 0 { 1 } else { 0 })
     give_zone(g + Z_ANSWER, v)

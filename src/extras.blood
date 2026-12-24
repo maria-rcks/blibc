@@ -30,7 +30,7 @@ namespace libc;
 @export("blc_sbrk") @overflow(wrap) pub fn c_sbrk(by: i64) -> u64 needs { Raw } { let old = Raw.sys1(12, 0).to_u64(); if by == 0 { return old }; let to = old + by.to_u64(); if (by > 0) != (to > old) || Raw.sys1(12, to).to_u64() != to { set_errno(ENOMEM); return std.u64.MAX }; old }
 @export("blc_get_current_dir_name") pub fn c_get_current_dir_name() -> u64 needs { Raw } { c_getcwd(0, 0) }
 @export("blc_canonicalize_file_name") pub fn c_canonicalize_file_name(name: u64) -> u64 needs { Raw } { c_realpath(name, 0) }
-@export("blc_arc4random_buf") @overflow(wrap) pub fn c_arc4random_buf(to: u64, n: u64) needs { Raw } { let i: u64 = 0; while i < n { let r = Raw.sys3(318, to + i, n - i, 0); if r > 0 { i += r.to_u64() } else if r != -4 { die("arc4random: no random bytes\n") } } }
+@export("blc_arc4random_buf") @overflow(wrap) pub fn c_arc4random_buf(to: u64, n: u64) needs { Raw } { if !random_bytes(to, n) { die("arc4random: no random bytes\n") } }
 @export("blc_arc4random_uniform") @overflow(wrap) pub fn c_arc4random_uniform(limit: u32) -> u32 needs { Raw } { if limit < 2 { return 0 }; let low = (0 - limit) % limit; loop { let v = c_arc4random(); if v >= low { return v % limit } } }
 /// Programs ask to know what they may expect: it is the release whose names and versions this library has.
 @export("blc_gnu_get_libc_version") pub fn c_gnu_get_libc_version() -> u64 needs { Raw } { Raw.at("2.44\0") }
