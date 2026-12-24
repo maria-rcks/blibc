@@ -79,6 +79,7 @@ pub const G_NAMES: u64 = 7168      // ttyname, ptsname and other names, to 7680
 pub const G_LOCALES: u64 = 7680    // the name of each of 13 categories
 pub const G_UTF8: u64 = 7784       // u32: text is UTF-8
 pub const G_MBSTATE: u64 = 7792    // the states of functions that are given none, 32 bytes
+pub const G_GAI: u64 = 8184        // u32: how often a request of getaddrinfo_a has ended
 
 pub const CPU_READY: u64 = 1
 pub const CPU_V3: u64 = 2

@@ -174,6 +174,8 @@ priv const INF: u64 = 0x7ff0000000000000
     }
     let (l, ltail) = log_parts(ix)
     // and y times it, in two parts as well
+    // to the power of 1 it is the number itself, which rounding could make one larger than the largest
+    if iy == 0x3ff0000000000000 && topx >= 0x7fe { return x }
     if fused() { let e = y * l; return exp_core(e, y * ltail + std.f64.fma(y, l, 0.0 - e), bias) }
     let yhi = real(iy & 0xfffffffff8000000)
     let ylo = y - yhi

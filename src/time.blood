@@ -615,8 +615,11 @@ struct Text { p: u64, end: u64 }
     let end = Raw.addr(mut b) + 48
     let q = put_digits(end, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false)
     if v == 0 { q -= 1; Raw.st8(q, 0x30) }
-    if with != 0 { while end - q < width && end - q < 40 { q -= 1; Raw.st8(q, with) } }
-    if v < 0 { q -= 1; Raw.st8(q, 0x2d) }
+    // the sign counts as one of them, and stands before zeros but behind spaces
+    if v < 0 && with == 32 { q -= 1; Raw.st8(q, 0x2d) }
+    let most = if v < 0 && with != 32 && width != 0 { width - 1 } else { width }
+    if with != 0 { while end - q < most && end - q < 40 { q -= 1; Raw.st8(q, with) } }
+    if v < 0 && with != 32 { q -= 1; Raw.st8(q, 0x2d) }
     add_text(mut o, q, end - q)
 }
 /// The ISO week and its year.
@@ -669,8 +672,8 @@ struct Text { p: u64, end: u64 }
         let blank: u8 = if fill_with == 1 { 32 } else { fill_with }
         let start = o.p
         let year = part(tm, 5) + 1900
-        let h12 = part(tm, 2) % 12
-        if h12 == 0 { h12 = 12 }
+        let h12 = part(tm, 2)
+        if h12 > 12 { h12 -= 12 } else if h12 == 0 { h12 = 12 }
         let text: u64 = 0
         let sub: u64 = 0
         let w2: u64 = if sized { width } else { 2 }

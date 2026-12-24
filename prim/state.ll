@@ -189,3 +189,12 @@ define i64 @blp_argp_version() alwaysinline nounwind { ret i64 ptrtoint (ptr @ar
 define i64 @blp_argp_hook() alwaysinline nounwind { ret i64 ptrtoint (ptr @argp_program_version_hook to i64) }
 define i64 @blp_argp_bugs() alwaysinline nounwind { ret i64 ptrtoint (ptr @argp_program_bug_address to i64) }
 define i64 @blp_argp_status() alwaysinline nounwind { ret i64 ptrtoint (ptr @argp_err_exit_status to i64) }
+; the end of the kernel's old kind of heap, for programs that watch it
+@__curbrk = weak global ptr null, align 8
+define i64 @blp_curbrk() alwaysinline nounwind { ret i64 ptrtoint (ptr @__curbrk to i64) }
+; restartable sequences: this library registers none, and a size of 0 says so
+@__rseq_offset = weak constant i64 0, align 8
+@__rseq_size = weak constant i32 0, align 4
+@__rseq_flags = weak constant i32 0, align 4
+declare i64 @blc_gai_thread(i64)
+define i64 @blp_gai_thread() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_gai_thread to i64) }

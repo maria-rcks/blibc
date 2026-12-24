@@ -63,6 +63,9 @@ On a virtual machine, AMD EPYC, 16 cores. `check/all.sh` and the rows that say s
 | Complex numbers, all three types (`check/cplx.sh`): 60,552 special answers beside glibc's, 14,400 random numbers for each function against MPC | special answers as glibc, but for 52 where glibc's are less exact. `double`: `cexp`, `csin`, `ccosh` and the like are wrong by 1.9 units in the last place at most (glibc 2.6), `ctan` and `ctanh` by 4.4 (4.9), `clog`, `csqrt` and the arc functions by 1.1 (4.0) |
 | The mathematics once more, built by an LLVM made eager to do both sides of a branch (`check/order.sh`) | the same values and exception flags, with LLVM 18, 19 and 20. Before this check 2,166 special values depended on LLVM's choices, and 48 on its version |
 | `_Float128`, `jnl` and `ynl` (`check/quads.sh`): 141,384 special values in four rounding modes beside glibc, and random numbers against MPFR and MPC | every one of 32,385 random answers is rounded as it should be. glibc rounds 8,072 of them wrongly. Two to six times as fast as glibc for most functions, slower for `sqrtf128`, `erfcf128`, `lroundf128`, `jnl` and `ynl` |
+| The names of glibc that 4,162 packages of Debian 13 import, with their versions (`check/names.sh`) | 1,783 of 1,796 are there, the others are in `check/known/names` with who needs them |
+| `wordexp`, `getaddrinfo_a`, the old number and random functions, `ungetc` 500 times, dates out of range and others (`check/needed.c`) | the same as on glibc. Where glibc leaves POSIX's rules for `wordexp`, ours follow them |
+| Debian 13's sshd (`check/sshd.sh`): logins by key and by password, a wrong one, exit codes, a terminal, sftp, scp, 20 at once, and the records in utmp and wtmp | the same as on glibc |
 | Libraries at run time (`check/dl.sh`): names, errors, variables in 300 threads, exceptions through libraries | the same as on glibc |
 
 Where we differ from glibc on purpose:
@@ -77,7 +80,7 @@ Where we differ from glibc on purpose:
 - `fgetpwent` and `fgetgrent` leave out the lines for NIS, which begin with `+` or `-`, as `getpwnam` does in both libraries.
 - Ranges such as `[à-ï]` go by character number in every locale. In en_US.UTF-8, glibc goes by its sorting table.
 
-Known limits: priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
+Known limits: `swscanf` counts bytes and not characters in widths and `%n`, which differs beyond ASCII. priority ceilings for mutexes (`PTHREAD_PRIO_PROTECT`) are refused. 32 `pthread_atfork` sets, 56 named semaphores open at once, 48 addresses for one name. `mlockall` also counts the memory that the heap has reserved and not used, up to 64 MiB at a time, so it can fail where the limit for locked memory is low. `/etc/localtime` is read once. Rounding modes other than the default are ignored when printing and reading. `%n` works in a format that can be written to. Cancelling a thread doesn't run the destructors of C++ objects.
 
 ### Checked by somebody else
 

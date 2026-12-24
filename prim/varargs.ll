@@ -423,3 +423,34 @@ define weak fp128 @strtof128(i64 %s, i64 %e) nounwind {
 }
 @strtof128_l = weak alias fp128 (i64, i64), ptr @strtof128
 @__strtof128_internal = weak alias fp128 (i64, i64), ptr @strtof128
+declare i32 @blc_vswscanf(i64, i64, i64)
+declare i32 @blc___isoc23_vswscanf(i64, i64, i64)
+define weak i32 @swscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vswscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc99_swscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc_vswscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+define weak i32 @__isoc23_swscanf(i64 %a0, i64 %a1, ...) nounwind {
+  %l = alloca %va, align 8
+  call void @llvm.va_start(ptr %l)
+  %v = ptrtoint ptr %l to i64
+  %r = call i32 @blc___isoc23_vswscanf(i64 %a0, i64 %a1, i64 %v)
+  ret i32 %r
+}
+declare void @blc_wcstold_to(i64, i64, i64)
+define weak x86_fp80 @wcstold(i64 %s, i64 %e) nounwind {
+  %b = alloca x86_fp80, align 16
+  %v = ptrtoint ptr %b to i64
+  call void @blc_wcstold_to(i64 %s, i64 %e, i64 %v)
+  %r = load x86_fp80, ptr %b, align 16
+  ret x86_fp80 %r
+}

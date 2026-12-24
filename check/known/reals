@@ -2,7 +2,6 @@
 errno (asinh|atanh|log10p1f|asinpif|atanpif|exp2m1f|powf|powrf|pownf|compoundnf|sinpif|tanpif|erff|logp1f|log1pf|j1f|exp10m1f|log2p1f|rootnf)	glibc sets ERANGE for some small results and not for others; here a result of 0 does, a small one doesn't
 errno (lgamma|lgammaf|lgamma_r|lgammaf_r|tgammaf?|rootnf?|y1f?|exp10f)	an overflow that rounds to the largest number, or an underflow to the smallest, in the directed modes: glibc's functions disagree with each other
 exact lgammaf?_r	the sign at -1.8e308, where gamma has no sign
-(value|errno|flags) (powf?|powrf?|pownf?|compoundnf?)	the largest number to the power 1, rounded up: one unit higher is infinity
 (value|errno|flags) (atan2|atan2f|atan2pi|atan2pif|atan2pil)	the smallest numbers rounded toward 0 or outward: glibc is one unit off, checked with MPFR
 value (j0|j1|y0|y1)f?	near a zero: every library is off by many units there. Ours are msun's, as musl's are, and for float rounded from double
 errno significand[fl]?	inf, 0 and NaN have no error number that means anything

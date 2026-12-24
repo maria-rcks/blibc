@@ -177,6 +177,8 @@ extern service Raw {
     fn pkru() -> u32 = "blp_pkru"
     fn set_pkru(v: u32) = "blp_set_pkru"
     fn glob_order() -> u64 = "blp_glob_order"
+    fn v_curbrk() -> u64 = "blp_curbrk"
+    fn gai_thread() -> u64 = "blp_gai_thread"
     fn records() -> u64 = "blp_records"
     fn v_error_count() -> u64 = "blp_error_count"
     fn net_room() -> u64 = "blp_net_room"

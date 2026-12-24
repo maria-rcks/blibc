@@ -266,6 +266,11 @@ struct Read { kind: u32, neg: bool, m: u64, e: i32, more: bool, half: u32, end: 
     else if rest > half || (rest == half && (r.more || (kept & 1) != 0)) { kept += 1 }
     (kept, r.e + drop, r.more || rest != 0)
 }
+/// Whether a number that became the smallest normal one would lie below it with all its bits and no lowest exponent.
+@overflow(wrap) fn too_fine(r: Read, bits: i32, low: i32, way: u32) -> bool {
+    let (m, e, _) = round_to(r, bits, -100000, way)
+    e < low && !(e == low - 1 && bits < 64 && m == 1u64 << bits.to_u64())
+}
 /// How the program has set numbers to be rounded: 0 to the nearest, 1 down, 2 up, 3 toward zero.
 @inline(always) pub fn rounding_now() -> u32 needs { Raw } { (Raw.mxcsr() >> 13) & 3 }
 /// The same as a `way` for a number with this sign.
@@ -280,6 +285,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
     if m == 0x20000000000000 { m = 0x10000000000000; e += 1 }
     if e > 971 { set_errno(ERANGE); return sign | (if way == 1 { 0x7fefffffffffffff } else { 0x7ff0000000000000 }) }
     if m < 0x10000000000000 { if lost { set_errno(ERANGE) }; return sign | m }
+    if m == 0x10000000000000 && e == -1074 && lost && too_fine(r, 53, -1074, way) { set_errno(ERANGE) }
     sign | (m & 0xfffffffffffff) | ((e + 1075).to_u64() << 52)
 }
 @overflow(wrap) fn float_bits(r: Read) -> u32 needs { Raw } {
@@ -292,6 +298,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
     if m == 0x1000000 { m = 0x800000; e += 1 }
     if e > 104 { set_errno(ERANGE); return sign | (if way == 1 { 0x7f7fffff } else { 0x7f800000 }) }
     if m < 0x800000 { if lost { set_errno(ERANGE) }; return sign | m.to_u32() }
+    if m == 0x800000 && e == -149 && lost && too_fine(r, 24, -149, way) { set_errno(ERANGE) }
     sign | (m.to_u32() & 0x7fffff) | ((e + 150).to_u32() << 23)
 }
 
@@ -343,7 +350,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
             let b = nearest_double(w, q)
             let above = nearest_double(w + 1, q)
             if b == std.u64.MAX || above == std.u64.MAX { return (0, 0) }
-            if b == above { return (b | sign, end) }
+            if b == above && b != 0x10000000000000 { return (b | sign, end) }
             if !on_a_tie(w, q) { return (0, 0) }
             // those 19 lie exactly between two doubles: any other digit but zeros decides
             while is_digit(Raw.ld8(z)) || (Raw.ld8(z) == 0x2e && z < p) { if Raw.ld8(z) != 0x30 && Raw.ld8(z) != 0x2e { return (above | sign, end) }; z += 1 }
@@ -361,7 +368,8 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
         return ((if q < 0 { f / t } else { f * t }).to_bits() | sign, end)
     }
     let b = nearest_double(w, q)
-    if b == std.u64.MAX { (0, 0) } else { (b | sign, end) }
+    // the smallest normal number may come from one below it, which counts as an error
+    if b == std.u64.MAX || b == 0x10000000000000 { (0, 0) } else { (b | sign, end) }
 }
 /// Whether w * 10^q lies exactly between two doubles. For other q than these it can't, because 5^q has too many bits.
 @overflow(wrap) fn on_a_tie(w0: u64, q: i64) -> bool needs { Raw } {
@@ -440,7 +448,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
         else {
             m = v
             se = if (v >> 63) != 0 { (e + 16446).to_u32() } else { 0 }
-            if se == 0 && lost { set_errno(ERANGE) }
+            if lost && (se == 0 || (v == 1u64 << 63 && e == -16445 && too_fine(r, 64, -16445, way))) { set_errno(ERANGE) }
         }
     }
     Raw.st64(to, m)

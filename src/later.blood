@@ -1,0 +1,77 @@
+/// Looking up names while the program does something else: getaddrinfo_a, with a thread for each call that doesn't wait.
+/// A request: name 0, service 8, hints 16, result 24, state 32 (i32: -100 while it runs).
+namespace libc;
+
+priv const GAI_RUNS: u32 = 0xffffff9c
+@overflow(wrap) fn gai_one(r: u64) needs { Raw } {
+    let to: [u64; 1] = [0]
+    let o = Raw.at_u64(mut to)
+    let e = c_getaddrinfo(Raw.ld64(r), Raw.ld64(r + 8), Raw.ld64(r + 16), o)
+    Raw.st64(r + 24, if e == 0 { Raw.ld64(o) } else { 0 })
+    Raw.ast32(r + 32, e.to_u32())
+    // whoever waits for any of them waits here
+    let at = Raw.g() + G_GAI
+    let _ = Raw.add32(at, 1)
+    wake(at, 0x7fffffff, 0)
+}
+/// Tells the program as it asked: not at all, by a signal, or by a thread.
+@overflow(wrap) fn gai_tell(how: u32, sig: u32, value: u64, f: u64, attr: u64) needs { Raw } {
+    if how == 0 { let _ = c_sigqueue(Raw.sys0(39).to_u64(), sig, value) }
+    else if how == 2 { let t: [u64; 1] = [0]; let p = Raw.at_u64(mut t); if c_pthread_create(p, attr, f, value) == 0 { let _ = c_pthread_detach(Raw.ld64(p)) } }
+}
+/// The thread: how many, what to tell in five words, and the requests.
+@export("blc_gai_thread") @overflow(wrap) pub fn c_gai_thread(job: u64) -> u64 needs { Raw } {
+    for i in 0..Raw.ld64(job) { let r = Raw.ld64(job + 48 + i * 8); if r != 0 { gai_one(r) } }
+    gai_tell(Raw.ld64(job + 8).to_u32(), Raw.ld64(job + 16).to_u32(), Raw.ld64(job + 24), Raw.ld64(job + 32), Raw.ld64(job + 40))
+    c_free(job)
+    0
+}
+@export("blc_getaddrinfo_a") @overflow(wrap) pub fn c_getaddrinfo_a(mode: i32, list: u64, n: i32, tell: u64) -> i32 needs { Raw } {
+    if (mode != 0 && mode != 1) || n < 0 { set_errno(EINVAL); return -11 }
+    let k = n.to_u64()
+    if mode == 0 { for i in 0..k { let r = Raw.ld64(list + i * 8); if r != 0 { gai_one(r) } }; return 0 }
+    let job = c_calloc(1, 48 + k * 8)
+    if job == 0 { return -10 }
+    Raw.st64(job, k)
+    Raw.st64(job + 8, 1)
+    if tell != 0 { Raw.st64(job + 8, Raw.ld32(tell + 12).to_u64()); Raw.st64(job + 16, Raw.ld32(tell + 8).to_u64()); Raw.st64(job + 24, Raw.ld64(tell)); Raw.st64(job + 32, Raw.ld64(tell + 16)); Raw.st64(job + 40, Raw.ld64(tell + 24)) }
+    for i in 0..k { let r = Raw.ld64(list + i * 8); Raw.st64(job + 48 + i * 8, r); if r != 0 { Raw.ast32(r + 32, GAI_RUNS) } }
+    // the program's signals are not for this thread
+    let all: [u64; 32] = [std.u64.MAX; 32]
+    let s = Raw.at_u64(mut all)
+    let _ = c_pthread_sigmask(0, s, s + 128)
+    let t: [u64; 1] = [0]
+    let p = Raw.at_u64(mut t)
+    let e = c_pthread_create(p, 0, Raw.gai_thread(), job)
+    let _ = c_pthread_sigmask(2, s + 128, 0)
+    if e != 0 {
+        for i in 0..k { let r = Raw.ld64(list + i * 8); if r != 0 { Raw.ast32(r + 32, 0xfffffff5) } }
+        c_free(job)
+        return -3
+    }
+    let _ = c_pthread_detach(Raw.ld64(p))
+    0
+}
+@export("blc_gai_error") pub fn c_gai_error(r: u64) -> i32 needs { Raw } { Raw.ald32(r + 32).to_i32() }
+/// Nothing that runs can be stopped.
+@export("blc_gai_cancel") pub fn c_gai_cancel(r: u64) -> i32 needs { Raw } { if r != 0 && Raw.ald32(r + 32) == GAI_RUNS { -102 } else { -103 } }
+@export("blc_gai_suspend") @overflow(wrap) pub fn c_gai_suspend(list: u64, n: i32, time: u64) -> i32 needs { Raw } {
+    let at = Raw.g() + G_GAI
+    let end: [u64; 2] = [0; 2]
+    let e = Raw.at_u64(mut end)
+    if time != 0 {
+        let _ = clock(1, e)
+        let ns = Raw.ld64(e + 8) + Raw.ld64(time + 8)
+        Raw.st64(e, Raw.ld64(e) + Raw.ld64(time) + ns / 1000000000)
+        Raw.st64(e + 8, ns % 1000000000)
+    }
+    loop {
+        let seen = Raw.ald32(at)
+        let some = false
+        for i in 0..(if n < 0 { 0 } else { n.to_u64() }) { let r = Raw.ld64(list + i * 8); if r != 0 { some = true; if Raw.ald32(r + 32) != GAI_RUNS { return 0 } } }
+        if !some { return -103 }
+        let r = wait_on(at, seen, 0, 1, if time == 0 { 0 } else { e })
+        if r == -110 { return -3 }
+        if r == -4 { return -104 }
+    }
+}

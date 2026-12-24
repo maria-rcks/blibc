@@ -544,8 +544,26 @@ priv const HERE: u64 = 0xffffffffffffff9c
 }
 @export("blc_endusershell") @overflow(wrap) pub fn c_endusershell() needs { Raw } { let p = Raw.records() + 320; if Raw.ld64(p) != 0 { let _ = c_fclose(Raw.ld64(p)); Raw.st64(p, 0) } }
 
-// --- who is logged in: records of 384 bytes in /run/utmp
+// --- who is logged in: records of 384 bytes in /run/utmp, and in /var/log/wtmp one more for each login and logout
+//
+// type 0 (u16), process 4, terminal 8 (32 bytes), short name 40 (4), user 44 (32), host 76 (256), session 336, seconds 340, millionths 344,
+// address 348. Behind Raw.records(): 352 the open file and 1 more, 360 its name, 368 the place in it, which
+// is not the kernel's because a forked process would share that, 376 whether the record at 4608 is the one before that place.
 
+/// The kernel's lock on a whole file, which other programs take too: `kind` 0 to read, 1 to write, 2 to give it back. Nobody waits longer
+/// than ten seconds.
+@overflow(wrap) fn utmp_lock(fd: i64, kind: u64) -> bool needs { Raw } {
+    let b: [u64; 4] = [kind, 0, 0, 0]
+    let t: [u64; 2] = [0, 10000000]
+    for _ in 0..1000 {
+        let r = Raw.sys3(72, fd.to_u64(), 6, Raw.at_u64(mut b))
+        if r == 0 { return true }
+        if r != -11 && r != -13 && r != -4 { let _ = ret(r); return false }
+        let _ = Raw.sys2(35, Raw.at_u64(mut t), 0)
+    }
+    set_errno(EAGAIN)
+    false
+}
 @overflow(wrap) fn utmp_open() -> i64 needs { Raw } {
     let p = Raw.records() + 352
     if Raw.ld64(p) == 0 {
@@ -554,35 +572,153 @@ priv const HERE: u64 = 0xffffffffffffff9c
         if fd < 0 { fd = Raw.sys4(257, HERE, name, 0x80000, 0) }
         if fd < 0 { return ret(fd) }
         Raw.st64(p, fd.to_u64() + 1)
+        Raw.st64(p + 16, 0)
+        Raw.st64(p + 24, 0)
     }
     (Raw.ld64(p) - 1).to_i64()
 }
-@export("blc_setutxent") pub fn c_setutxent() needs { Raw } { let fd = utmp_open(); if fd >= 0 { let _ = Raw.sys3(8, fd.to_u64(), 0, 0) } }
-@export("blc_endutxent") @overflow(wrap) pub fn c_endutxent() needs { Raw } { let p = Raw.records() + 352; if Raw.ld64(p) != 0 { let _ = Raw.sys1(3, Raw.ld64(p) - 1); Raw.st64(p, 0) } }
-@export("blc_getutxent") @overflow(wrap) pub fn c_getutxent() -> u64 needs { Raw } { let fd = utmp_open(); let b = Raw.records() + 4608; if fd < 0 || Raw.sys3(0, fd.to_u64(), b, 384) != 384 { 0 } else { b } }
-@export("blc_getutxid") @overflow(wrap) pub fn c_getutxid(u: u64) -> u64 needs { Raw } {
-    let t = Raw.ld16(u)
-    loop {
-        let e = c_getutxent()
-        if e == 0 { set_errno(ESRCH); return 0 }
-        let k = Raw.ld16(e)
-        if t >= 1 && t <= 4 { if k == t { return e } } else if k >= 5 && k <= 8 && Raw.ld32(e + 40) == Raw.ld32(u + 40) { return e }
-    }
+/// The next record, without a lock.
+@overflow(wrap) fn utmp_next(fd: i64) -> u64 needs { Raw } {
+    let b = Raw.records() + 4608
+    let p = Raw.records() + 368
+    let whole = Raw.sys4(17, fd.to_u64(), b, 384, Raw.ld64(p)) == 384
+    if whole { Raw.st64(p, Raw.ld64(p) + 384) }
+    Raw.st64(p + 8, if whole { 1 } else { 0 })
+    if whole { b } else { 0 }
 }
-@export("blc_getutxline") @overflow(wrap) pub fn c_getutxline(u: u64) -> u64 needs { Raw } { loop { let e = c_getutxent(); if e == 0 { set_errno(ESRCH); return 0 }; if (Raw.ld16(e) == 6 || Raw.ld16(e) == 7) && compare_text(e + 8, u + 8, 32) == 0 { return e } } }
-@export("blc_pututxline") @overflow(wrap) pub fn c_pututxline(u: u64) -> u64 needs { Raw } {
+/// Whether `e` is the record for `u`: a process by its short name, or by its terminal if one of the two has none.
+@overflow(wrap) fn utmp_same(e: u64, u: u64) -> bool needs { Raw } {
+    let t = Raw.ld16(u)
+    let k = Raw.ld16(e)
+    if t >= 1 && t <= 4 { return k == t }
+    if t < 5 || t > 8 || k < 5 || k > 8 { return false }
+    if Raw.ld8(e + 40) != 0 && Raw.ld8(u + 40) != 0 { compare_text(e + 40, u + 40, 4) == 0 } else { compare_text(e + 8, u + 8, 32) == 0 }
+}
+/// The next record for `u`, by its terminal alone if `line`.
+@overflow(wrap) fn utmp_find(u: u64, line: bool) -> u64 needs { Raw } {
     let fd = utmp_open()
-    if fd < 0 { return 0 }
-    c_setutxent()
-    let _ = Raw.sys2(73, fd.to_u64(), 2)
-    let e = c_getutxid(u)
-    let _ = if e != 0 { Raw.sys3(8, fd.to_u64(), std.u64.MAX - 383, 1) } else { Raw.sys3(8, fd.to_u64(), 0, 2) }
-    let r = ret(Raw.sys3(1, fd.to_u64(), u, 384))
-    let _ = Raw.sys2(73, fd.to_u64(), 8)
-    if r == 384 { u } else { 0 }
+    if fd < 0 || !utmp_lock(fd, 0) { return 0 }
+    let e: u64 = 0
+    loop {
+        e = utmp_next(fd)
+        if e == 0 { break }
+        if if line { (Raw.ld16(e) == 6 || Raw.ld16(e) == 7) && compare_text(e + 8, u + 8, 32) == 0 } else { utmp_same(e, u) } { break }
+    }
+    let _ = utmp_lock(fd, 2)
+    if e == 0 { set_errno(ESRCH) }
+    e
+}
+@export("blc_setutxent") pub fn c_setutxent() needs { Raw } { let fd = utmp_open(); if fd >= 0 { Raw.st64(Raw.records() + 368, 0); Raw.st64(Raw.records() + 376, 0) } }
+@export("blc_endutxent") @overflow(wrap) pub fn c_endutxent() needs { Raw } { let p = Raw.records() + 352; if Raw.ld64(p) != 0 { let _ = Raw.sys1(3, Raw.ld64(p) - 1); Raw.st64(p, 0) } }
+@export("blc_getutxent") pub fn c_getutxent() -> u64 needs { Raw } {
+    let fd = utmp_open()
+    if fd < 0 || !utmp_lock(fd, 0) { return 0 }
+    let e = utmp_next(fd)
+    let _ = utmp_lock(fd, 2)
+    e
+}
+@export("blc_getutxid") pub fn c_getutxid(u: u64) -> u64 needs { Raw } { utmp_find(u, false) }
+@export("blc_getutxline") pub fn c_getutxline(u: u64) -> u64 needs { Raw } { utmp_find(u, true) }
+fn utmp_give(e: u64, to: u64, out: u64) -> i32 needs { Raw } { if e != 0 { let _ = copy(to, e, 384) }; Raw.st64(out, if e != 0 { to } else { 0 }); if e != 0 { 0 } else { -1 } }
+@export("blc_getutent_r") pub fn c_getutent_r(to: u64, out: u64) -> i32 needs { Raw } { utmp_give(c_getutxent(), to, out) }
+@export("blc_getutid_r") pub fn c_getutid_r(u: u64, to: u64, out: u64) -> i32 needs { Raw } { utmp_give(c_getutxid(u), to, out) }
+@export("blc_getutline_r") pub fn c_getutline_r(u: u64, to: u64, out: u64) -> i32 needs { Raw } { utmp_give(c_getutxline(u), to, out) }
+/// Writes a record at the end, and answers with the place behind it, or 0. What somebody left there unfinished is written over, and what doesn't fit is taken back.
+@overflow(wrap) fn utmp_append(fd: i64, u: u64) -> u64 needs { Raw } {
+    let end = Raw.sys3(8, fd.to_u64(), 0, 2)
+    if end < 0 { let _ = ret(end); return 0 }
+    let at = end.to_u64() / 384 * 384
+    let r = Raw.sys4(18, fd.to_u64(), u, 384, at)
+    if r == 384 { return at + 384 }
+    let _ = Raw.sys2(77, fd.to_u64(), at)
+    if r < 0 { let _ = ret(r) } else { set_errno(28) }
+    0
+}
+/// Over the record that was just read if it is the one, or over the next one that is, or at the end.
+@export("blc_pututxline") @overflow(wrap) pub fn c_pututxline(u0: u64) -> u64 needs { Raw } {
+    // it may be the very record that was read last
+    let mine: [u8; 384] = [0u8; 384]
+    let u = Raw.addr(mut mine)
+    let _ = copy(u, u0, 384)
+    let fd = utmp_open()
+    if fd < 0 || !utmp_lock(fd, 1) { return 0 }
+    let p = Raw.records() + 368
+    let e = if Raw.ld64(p + 8) != 0 { Raw.records() + 4608 } else { utmp_next(fd) }
+    while e != 0 && !utmp_same(e, u) { e = utmp_next(fd) }
+    let done = false
+    if e == 0 {
+        let at = utmp_append(fd, u)
+        done = at != 0
+        if done { Raw.st64(p, at) }
+        Raw.st64(p + 8, 0)
+    } else {
+        done = ret(Raw.sys4(18, fd.to_u64(), u, 384, Raw.ld64(p) - 384)) == 384
+        // and it stays the current one, as it is now
+        let _ = copy(Raw.records() + 4608, u, 384)
+    }
+    let _ = utmp_lock(fd, 2)
+    if done { u0 } else { 0 }
 }
 @export("blc_utmpxname") @overflow(wrap) pub fn c_utmpxname(name: u64) -> i32 needs { Raw } { c_endutxent(); let p = c_strdup(name); if p == 0 { return -1 }; Raw.st64(Raw.records() + 360, p); 0 }
-@export("blc_updwtmpx") pub fn c_updwtmpx(path: u64, u: u64) needs { Raw } { let fd = Raw.sys4(257, HERE, path, 0x80401, 0); if fd >= 0 { let _ = Raw.sys3(1, fd.to_u64(), u, 384); let _ = Raw.sys1(3, fd.to_u64()) } }
+@export("blc_updwtmpx") pub fn c_updwtmpx(path: u64, u: u64) needs { Raw } {
+    let fd = ret(Raw.sys4(257, HERE, path, 0x80001, 0))
+    if fd < 0 { return }
+    if utmp_lock(fd, 1) { let _ = utmp_append(fd, u); let _ = utmp_lock(fd, 2) }
+    let _ = Raw.sys1(3, fd.to_u64())
+}
+@overflow(wrap) fn utmp_now(u: u64) needs { Raw } {
+    let t: [u64; 2] = [0; 2]
+    let p = Raw.at_u64(mut t)
+    let _ = clock(0, p)
+    Raw.st32(u + 340, Raw.ld64(p).to_u32())
+    Raw.st32(u + 344, (Raw.ld64(p + 8) / 1000).to_u32())
+}
+/// Notes in both files that somebody is there, on the terminal of the first three files that has one. Without any it is `???`, and in wtmp alone.
+@export("blc_login") @overflow(wrap) pub fn c_login(from: u64) needs { Raw } {
+    let mine: [u8; 384] = [0u8; 384]
+    let u = Raw.addr(mut mine)
+    let _ = copy(u, from, 384)
+    Raw.st16(u, 7)
+    Raw.st32(u + 4, Raw.sys0(39).to_u32())
+    let name: [u8; 4128] = [0u8; 4128]
+    let n = Raw.addr(mut name)
+    let found = false
+    for fd in 0u32..3 { if !found && c_ttyname_r(fd, n, 4128) == 0 { found = true } }
+    if !found { let _ = c_strcpy(n, Raw.at("???\0")) }
+    let _ = c_strncpy(u + 8, if compare_text(n, Raw.at("/dev/\0"), 5) == 0 { n + 5 } else { n }, 32)
+    if found { c_setutxent(); let _ = c_pututxline(u); c_endutxent() }
+    c_updwtmpx(Raw.at("/var/log/wtmp\0"), u)
+}
+/// Notes in utmp that nobody is on this terminal any more. 1 if there was somebody.
+@export("blc_logout") @overflow(wrap) pub fn c_logout(line: u64) -> i32 needs { Raw } {
+    let mine: [u8; 384] = [0u8; 384]
+    let u = Raw.addr(mut mine)
+    let _ = c_strncpy(u + 8, line, 32)
+    let done = false
+    c_setutxent()
+    let e = c_getutxline(u)
+    if e != 0 {
+        let _ = copy(u, e, 384)
+        Raw.st16(u, 8)
+        let _ = fill(u + 44, 0, 288)
+        utmp_now(u)
+        done = c_pututxline(u) != 0
+    }
+    c_endutxent()
+    if done { 1 } else { 0 }
+}
+/// One record in wtmp: a login, or a logout if there is no name.
+@export("blc_logwtmp") @overflow(wrap) pub fn c_logwtmp(line: u64, name: u64, host: u64) needs { Raw } {
+    let mine: [u8; 384] = [0u8; 384]
+    let u = Raw.addr(mut mine)
+    Raw.st16(u, if Raw.ld8(name) != 0 { 7 } else { 8 })
+    Raw.st32(u + 4, Raw.sys0(39).to_u32())
+    let _ = c_strncpy(u + 8, line, 32)
+    let _ = c_strncpy(u + 44, name, 32)
+    let _ = c_strncpy(u + 76, host, 256)
+    utmp_now(u)
+    c_updwtmpx(Raw.at("/var/log/wtmp\0"), u)
+}
 /// The user the kernel knows this session belongs to.
 @export("blc_getlogin_r") @overflow(wrap) pub fn c_getlogin_r(out: u64, n: u64) -> i32 needs { Raw } {
     let b: [u8; 24] = [0u8; 24]

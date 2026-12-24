@@ -1,0 +1,6 @@
+# Names of glibc that a package in check/names.list imports and that blibc leaves out: NAME@VERSION..., then why.
+_ZGVbN2v_cos@GLIBC_2.22 _ZGVbN2v_exp@GLIBC_2.22 _ZGVbN2v_sin@GLIBC_2.22 _ZGVbN2vv_atan2@GLIBC_2.35 _ZGVbN2vv_pow@GLIBC_2.22 _ZGVbN4v_expf@GLIBC_2.22 _ZGVbN4v_log10f@GLIBC_2.35 _ZGVbN4v_sinf@GLIBC_2.22 _ZGVbN4vv_powf@GLIBC_2.22	mathematics on several numbers at once, in libmvec.so.1, a file of its own that blibc does not replace. For libgvc6, libmodplug1, libsoundtouch1, libpathplan4, swh-plugins and audacious-plugins
+getdate_r@GLIBC_2.2.5	dates by the templates of a file that DATEMSK names. For libopts25 alone
+rcmd@GLIBC_2.2.5	a command on another machine by the old rsh. For genisoimage and wodim, which can write to a remote tape
+strfmon_l@GLIBC_2.3	amounts of money as a locale writes them. For libboost-locale alone
+__x86_get_cpuid_feature_leaf@GLIBC_2.33	glibc's own table of what the processor can do. For isa-support alone

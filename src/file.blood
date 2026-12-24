@@ -373,7 +373,7 @@ pub fn lend_end(f: u64) -> i32 needs { Raw } { let r = flush(f); lent_back(f); r
 @inline(never) fn get_held(f: u64) -> i32 needs { Raw } { hold(f); let r = get(f); release(f); r }
 @export("blc_getchar") pub fn c_getchar() -> i32 needs { Raw } { c_fgetc(Raw.ld64(Raw.v_stdin())) }
 @export("blc_getchar_unlocked") pub fn c_getchar_unlocked() -> i32 needs { Raw } { c_getc_unlocked(Raw.ld64(Raw.v_stdin())) }
-/// Puts one byte back. There is room for it: a byte was read from here, or the buffer is empty.
+/// Puts one byte back, as many times as the program likes: when the buffer is full of them, a larger one takes its place.
 @overflow(wrap) pub fn unget(c: i32, f: u64) -> i32 needs { Raw } {
     if c == -1 { return -1 }
     if (mode_of(f) & FM_READING) == 0 {
@@ -391,8 +391,20 @@ pub fn lend_end(f: u64) -> i32 needs { Raw } { let r = flush(f); lent_back(f); r
     if p == b {
         let n = Raw.ld64(f + F_REND) - p
         let e = Raw.ld64(f + F_BUF_END)
-        if n >= e - b { return -1 }
-        let _ = copy(e - n, p, n)
+        if n >= e - b {
+            // text in memory has no more room than the text
+            if (mode_of(f) & FM_MEM) != 0 { return -1 }
+            let size = if n < 64 { 128 } else { n * 2 }
+            let more = Raw.pub_malloc(size)
+            if more == 0 { return -1 }
+            e = more + size
+            let _ = copy(e - n, p, n)
+            if (mode_of(f) & FM_OWN) != 0 { Raw.pub_free(b) }
+            mode_set(f, FM_OWN, 0)
+            Raw.st64(f + F_BUF, more)
+            Raw.st64(f + F_BUF_END, e)
+            Raw.st64(f + F_RBASE, more)
+        } else { let _ = copy(e - n, p, n) }
         Raw.st64(f + F_REND, e)
         p = e - n
     }

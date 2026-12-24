@@ -75,7 +75,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
     }
     let (s, p) = power_parts(Raw.from32(x) * PER_TEN)
     let r = (s + s * p).to_f32()
-    if size32(r) < 0x00800000 { set_errno(ERANGE) }
+    if size32(r) - 0x00800000 >= 0x7f000000 { set_errno(ERANGE) }
     r
 }
 @export("blc_tanhf") pub fn c_tanhf(x: f32) -> f32 needs { Raw } {

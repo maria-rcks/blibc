@@ -1,0 +1,446 @@
+/// wordexp: a line taken apart as the shell would, from POSIX's description. Only a command between `$(` and `)` or two `` ` `` reaches a
+/// real shell, so with WRDE_NOCMD nothing in the line can start a program.
+namespace libc;
+
+priv const WX_OFFS: u32 = 1
+priv const WX_APPEND: u32 = 2
+priv const WX_NOCMD: u32 = 4
+priv const WX_REUSE: u32 = 8
+priv const WX_SHOWERR: u32 = 16
+priv const WX_UNDEF: u32 = 32
+
+// the finished words; the one that is being put together, with a `\` before what glob must not see as its own; and whether there is one
+struct Words { list: u64, count: u64, room: u64, cur: u64, n: u64, most: u64, some: bool, globs: bool, flags: u32, err: i32 }
+
+/// In memory from the program's own malloc: programs keep words and free them one by one.
+@overflow(wrap) fn wx_copy(s: u64) -> u64 needs { Raw } { let n = length(s) + 1; let p = Raw.pub_malloc(n); if p != 0 { let _ = copy(p, s, n) }; p }
+@overflow(wrap) fn wx_byte(mut w: Words, c: u8) needs { Raw } {
+    if w.n + 1 >= w.most {
+        let more = if w.most == 0 { 64 } else { w.most * 2 }
+        let p = Raw.pub_realloc(w.cur, more)
+        if p == 0 { w.err = 1; return }
+        w.cur = p
+        w.most = more
+    }
+    Raw.st8(w.cur + w.n, c)
+    w.n += 1
+}
+@inline(always) fn wx_special(c: u8) -> bool { c == 0x2a || c == 0x3f || c == 0x5b || c == 0x5c }
+/// One character of the word: quoted ones stand for themselves.
+fn wx_put(mut w: Words, c: u8, quoted: bool) needs { Raw } {
+    w.some = true
+    if wx_special(c) { if quoted || c == 0x5c { wx_byte(mut w, 0x5c) } else { w.globs = true } }
+    wx_byte(mut w, c)
+}
+@overflow(wrap) fn wx_keep(mut w: Words, s: u64) needs { Raw } {
+    if s == 0 { w.err = 1; return }
+    if w.count + 2 > w.room {
+        let more = w.room * 2 + 16
+        let p = Raw.pub_realloc(w.list, more * 8)
+        if p == 0 { Raw.pub_free(s); w.err = 1; return }
+        w.list = p
+        w.room = more
+    }
+    Raw.st64(w.list + w.count * 8, s)
+    w.count += 1
+}
+/// Ends the word, if there is one: files that fit it, or the word itself.
+@overflow(wrap) fn wx_end(mut w: Words) needs { Raw } {
+    if !w.some || w.err != 0 { return }
+    wx_byte(mut w, 0)
+    if w.err != 0 { return }
+    let done = false
+    if w.globs {
+        let room: [u64; 16] = [0; 16]
+        let g = Raw.at_u64(mut room)
+        let r = c_glob(w.cur, 0, 0, g)
+        if r == 0 {
+            for i in 0..Raw.ld64(g) { wx_keep(mut w, wx_copy(Raw.ld64(Raw.ld64(g + 8) + i * 8))) }
+            done = Raw.ld64(g) != 0
+        } else if r == 1 { w.err = 1 }
+        c_globfree(g)
+    }
+    if !done && w.err == 0 {
+        let from = w.cur
+        let to = w.cur
+        while Raw.ld8(from) != 0 { if Raw.ld8(from) == 0x5c { from += 1 }; Raw.st8(to, Raw.ld8(from)); from += 1; to += 1 }
+        Raw.st8(to, 0)
+        wx_keep(mut w, wx_copy(w.cur))
+    }
+    w.n = 0
+    w.some = false
+    w.globs = false
+}
+/// What a variable or a command gave: as it is between quotes, else cut into words at the characters of IFS.
+@overflow(wrap) fn wx_value(mut w: Words, v: u64, quoted: bool) needs { Raw } {
+    if quoted { w.some = true }
+    let ifs = c_getenv(Raw.at("IFS\0"))
+    if ifs == 0 { ifs = Raw.at(" \t\n\0") }
+    let p = v
+    while Raw.ld8(p) != 0 && w.err == 0 {
+        let c = Raw.ld8(p)
+        p += 1
+        // as in glibc, signs of glob that come from there are only characters
+        if quoted || Raw.ld8(find_or_end(ifs, c)) == 0 { wx_put(mut w, c, true) }
+        else if is_space(c) { wx_end(mut w) }
+        else { w.some = true; wx_end(mut w) }
+    }
+}
+/// Where the bracket that is open at `p` closes, or 0. Quotes and further brackets inside are passed over.
+@overflow(wrap) fn wx_close(p0: u64, end: u64, open: u8, close: u8) -> u64 needs { Raw } {
+    let p = p0
+    let deep: u64 = 0
+    while p < end {
+        let c = Raw.ld8(p)
+        if c == 0x5c { p += 2; continue }
+        if c == 0x27 { p += 1; while p < end && Raw.ld8(p) != 0x27 { p += 1 }; if p >= end { return 0 } }
+        else if c == 0x22 { p += 1; while p < end && Raw.ld8(p) != 0x22 { if Raw.ld8(p) == 0x5c { p += 1 }; p += 1 }; if p >= end { return 0 } }
+        else if c == open { deep += 1 }
+        else if c == close { if deep == 0 { return p }; deep -= 1 }
+        p += 1
+    }
+    0
+}
+@inline(always) fn wx_letter(c: u8, first: bool) -> bool { c == 0x5f || (c | 32).wrapping_sub(0x61) < 26 || (!first && is_digit(c)) }
+/// The end of a variable's name that begins at `p`: a digit or `#`, `@`, `*`, `?`, `$`, `!`, `-` is one alone.
+@overflow(wrap) fn wx_name(p: u64, end: u64) -> u64 needs { Raw } {
+    let q = p
+    while q < end && wx_letter(Raw.ld8(q), q == p) { q += 1 }
+    q
+}
+@overflow(wrap) fn wx_variable(from: u64, n: u64) -> u64 needs { Raw } {
+    let e = env_slot(from, n)
+    if e == 0 { 0 } else { Raw.ld64(e) + n + 1 }
+}
+/// The output of a command, without the ends of lines at its end.
+@overflow(wrap) fn wx_command(mut w: Words, from: u64, n: u64, ticks: bool, quoted: bool) needs { Raw } {
+    if (w.flags & WX_NOCMD) != 0 { w.err = 4; return }
+    let quiet = Raw.at("exec 2>/dev/null\n\0")
+    let k = if (w.flags & WX_SHOWERR) != 0 { 0 } else { length(quiet) }
+    let line = c_malloc(k + n + 1)
+    if line == 0 { w.err = 1; return }
+    let _ = copy(line, quiet, k)
+    let to = line + k
+    let i: u64 = 0
+    while i < n {
+        // between two `, a \ may stand before another one, a $ and a \
+        if ticks && Raw.ld8(from + i) == 0x5c && i + 1 < n && (Raw.ld8(from + i + 1) == 0x60 || Raw.ld8(from + i + 1) == 0x24 || Raw.ld8(from + i + 1) == 0x5c) { i += 1 }
+        Raw.st8(to, Raw.ld8(from + i))
+        to += 1
+        i += 1
+    }
+    Raw.st8(to, 0)
+    let f = c_popen(line, Raw.at("re\0"))
+    c_free(line)
+    if f == 0 { w.err = 1; return }
+    let text: u64 = 0
+    let have: u64 = 0
+    let room: u64 = 0
+    loop {
+        if have + 1025 > room {
+            room = room * 2 + 4096
+            let q = c_realloc(text, room)
+            if q == 0 { w.err = 1; break }
+            text = q
+        }
+        let r = c_fread(text + have, 1, 1024, f)
+        if r == 0 { break }
+        have += r
+    }
+    let _ = c_pclose(f)
+    if w.err == 0 {
+        while have > 0 && Raw.ld8(text + have - 1) == 10 { have -= 1 }
+        Raw.st8(text + have, 0)
+        wx_value(mut w, text, quoted)
+    }
+    c_free(text)
+}
+// --- sums: + - * / and brackets, as glibc's
+
+@overflow(wrap) fn wx_blank(mut p: u64) needs { Raw } { while is_space(Raw.ld8(p)) { p += 1 } }
+@overflow(wrap) fn wx_term(mut p: u64, mut bad: bool, deep: u32) -> i64 needs { Raw } {
+    wx_blank(mut p)
+    let c = Raw.ld8(p)
+    if deep > 200 { bad = true; return 0 }
+    if c == 0x2d { p += 1; return 0 - wx_term(mut p, mut bad, deep + 1) }
+    if c == 0x2b { p += 1; return wx_term(mut p, mut bad, deep + 1) }
+    if c == 0x28 {
+        p += 1
+        let v = wx_sum(mut p, mut bad, deep + 1)
+        wx_blank(mut p)
+        if Raw.ld8(p) != 0x29 { bad = true; return 0 }
+        p += 1
+        return v
+    }
+    if !is_digit(c) { bad = true; return 0 }
+    let stop: [u64; 1] = [0]
+    let e = Raw.at_u64(mut stop)
+    let v = to_signed(p, e, 0, false)
+    p = Raw.ld64(e)
+    v
+}
+@overflow(wrap) fn wx_product(mut p: u64, mut bad: bool, deep: u32) -> i64 needs { Raw } {
+    let v = wx_term(mut p, mut bad, deep)
+    loop {
+        wx_blank(mut p)
+        let c = Raw.ld8(p)
+        if bad || (c != 0x2a && c != 0x2f) { return v }
+        p += 1
+        let u = wx_term(mut p, mut bad, deep)
+        if c == 0x2a { v = v * u } else if u == 0 || (u == -1 && v == 0 - v) { bad = true } else { v = v / u }
+    }
+}
+@overflow(wrap) fn wx_sum(mut p: u64, mut bad: bool, deep: u32) -> i64 needs { Raw } {
+    let v = wx_product(mut p, mut bad, deep)
+    loop {
+        wx_blank(mut p)
+        let c = Raw.ld8(p)
+        if bad || (c != 0x2b && c != 0x2d) { return v }
+        p += 1
+        let u = wx_product(mut p, mut bad, deep)
+        v = if c == 0x2b { v + u } else { v - u }
+    }
+}
+/// A part of the line as one text of its own, with everything in it put in place but nothing cut or looked up as files. 0 after an error.
+@overflow(wrap) fn wx_inner(mut w: Words, from: u64, end: u64, deep: u32, pattern: bool) -> u64 needs { Raw } {
+    let v = Words { list: 0, count: 0, room: 0, cur: 0, n: 0, most: 0, some: false, globs: false, flags: w.flags, err: 0 }
+    wx_parse(mut v, from, end, true, deep + 1, pattern)
+    wx_byte(mut v, 0)
+    if v.err != 0 { w.err = v.err; Raw.pub_free(v.cur); return 0 }
+    if !pattern {
+        let a = v.cur
+        let b = v.cur
+        while Raw.ld8(a) != 0 { if Raw.ld8(a) == 0x5c { a += 1 }; Raw.st8(b, Raw.ld8(a)); a += 1; b += 1 }
+        Raw.st8(b, 0)
+    }
+    v.cur
+}
+/// `${...}`, whose inside is from `p` to `end`.
+@overflow(wrap) fn wx_braces(mut w: Words, p0: u64, end: u64, quoted: bool, deep: u32) needs { Raw } {
+    let p = p0
+    let count = Raw.ld8(p) == 0x23 && p + 1 < end
+    if count { p += 1 }
+    let q = wx_name(p, end)
+    if q == p { w.err = 5; return }
+    let v = wx_variable(p, q - p)
+    if count {
+        if q != end { w.err = 5; return }
+        let b: [u8; 24] = [0u8; 24]
+        let e = Raw.addr(mut b) + 23
+        let n = if v == 0 { 0 } else { length(v) }
+        let t = if n == 0 { Raw.st8(e - 1, 0x30); e - 1 } else { put_digits(e, n, 10, false) }
+        wx_value(mut w, t, true)
+        return
+    }
+    if q == end { if v != 0 { wx_value(mut w, v, quoted) } else if (w.flags & WX_UNDEF) != 0 { w.err = 3 } else if quoted { w.some = true }; return }
+    let how = Raw.ld8(q)
+    let empty = how == 0x3a
+    if empty { q += 1; if q == end { w.err = 5; return }; how = Raw.ld8(q) }
+    q += 1
+    let none = v == 0 || (empty && Raw.ld8(v) == 0)
+    if how == 0x2d || how == 0x3d || how == 0x3f || how == 0x2b {
+        if how == 0x2b { if !none { wx_parse(mut w, q, end, quoted, deep + 1, false) } else if quoted { w.some = true }; return }
+        if !none { wx_value(mut w, v, quoted); return }
+        if how == 0x2d { wx_parse(mut w, q, end, quoted, deep + 1, false); if quoted { w.some = true }; return }
+        let t = wx_inner(mut w, q, end, deep, false)
+        if t == 0 { return }
+        if how == 0x3f {
+            if (w.flags & WX_SHOWERR) != 0 { let f = Raw.ld64(Raw.v_stderr()); let _ = c_fputs(if Raw.ld8(t) == 0 { Raw.at("parameter null or not set\0") } else { t }, f); let _ = c_fputc(10, f) }
+            w.err = 3
+        } else {
+            let name = c_malloc(q - p + 1)
+            if name == 0 { w.err = 1 } else {
+                let n = wx_name(p, end) - p
+                let _ = copy(name, p, n)
+                Raw.st8(name + n, 0)
+                let _ = c_setenv(name, t, 1)
+                c_free(name)
+                wx_value(mut w, t, quoted)
+            }
+        }
+        Raw.pub_free(t)
+        return
+    }
+    if (how != 0x23 && how != 0x25) || empty { w.err = 5; return }
+    // the shortest or, with two signs, the longest piece at the start or the end that fits is left out
+    let long = q < end && Raw.ld8(q) == how
+    if long { q += 1 }
+    if v == 0 { if (w.flags & WX_UNDEF) != 0 { w.err = 3 }; return }
+    let t = wx_inner(mut w, q, end, deep, true)
+    if t == 0 { return }
+    let n = length(v)
+    let s = wx_copy(v)
+    if s == 0 { w.err = 1; Raw.pub_free(t); return }
+    let from: u64 = 0
+    for i in 0..=n {
+        let k = if (how == 0x23) == long { n - i } else { i }
+        if how == 0x23 {
+            let c = Raw.ld8(s + k)
+            Raw.st8(s + k, 0)
+            let fits = c_fnmatch(t, s, 0) == 0
+            Raw.st8(s + k, c)
+            if fits { from = k; break }
+        } else if c_fnmatch(t, s + (if long { i } else { n - i }), 0) == 0 { Raw.st8(s + (if long { i } else { n - i }), 0); break }
+    }
+    wx_value(mut w, s + from, quoted)
+    Raw.pub_free(s)
+    Raw.pub_free(t)
+}
+/// What begins with a `$` at `p`. Answers where it ends.
+@overflow(wrap) fn wx_dollar(mut w: Words, p: u64, end: u64, quoted: bool, deep: u32) -> u64 needs { Raw } {
+    let c = if p + 1 < end { Raw.ld8(p + 1) } else { 0 }
+    if c == 0x7b {
+        let q = wx_close(p + 2, end, 0x7b, 0x7d)
+        if q == 0 { w.err = 5; return end }
+        wx_braces(mut w, p + 2, q, quoted, deep)
+        return q + 1
+    }
+    if c == 0x28 {
+        let q = wx_close(p + 2, end, 0x28, 0x29)
+        if q == 0 { w.err = 5; return end }
+        if Raw.ld8(p + 2) == 0x28 && Raw.ld8(q - 1) == 0x29 && wx_close(p + 3, end, 0x28, 0x29) == q - 1 {
+            let t = wx_inner(mut w, p + 3, q - 1, deep, false)
+            if t == 0 { return end }
+            let i = t
+            let bad = false
+            wx_blank(mut i)
+            let v = if Raw.ld8(i) == 0 { 0 } else { wx_sum(mut i, mut bad, 0) }
+            wx_blank(mut i)
+            if bad || Raw.ld8(i) != 0 { w.err = 5 } else {
+                let b: [u8; 32] = [0u8; 32]
+                let e = Raw.addr(mut b) + 31
+                let s = if v == 0 { Raw.st8(e - 1, 0x30); e - 1 } else { put_digits(e, (if v < 0 { 0 - v } else { v }).to_u64(), 10, false) }
+                if v < 0 { s -= 1; Raw.st8(s, 0x2d) }
+                wx_value(mut w, s, true)
+            }
+            Raw.pub_free(t)
+            return q + 1
+        }
+        wx_command(mut w, p + 2, q - p - 2, false, quoted)
+        return q + 1
+    }
+    let q = wx_name(p + 1, end)
+    if q == p + 1 {
+        if is_digit(c) { return p + 2 }
+        wx_put(mut w, 0x24, true)
+        return p + 1
+    }
+    let v = wx_variable(p + 1, q - p - 1)
+    if v != 0 { wx_value(mut w, v, quoted) } else if (w.flags & WX_UNDEF) != 0 { w.err = 3 }
+    q
+}
+/// `~` or `~name` at the start of a word. Answers where it ends, or `p` if it is only a sign.
+@overflow(wrap) fn wx_home(mut w: Words, p: u64, end: u64) -> u64 needs { Raw } {
+    let q = p + 1
+    while q < end && Raw.ld8(q) != 0x2f && !is_space(Raw.ld8(q)) { if !wx_letter(Raw.ld8(q), false) && Raw.ld8(q) != 0x2d && Raw.ld8(q) != 0x2e { return p }; q += 1 }
+    let home = if q == p + 1 { c_getenv(Raw.at("HOME\0")) } else { 0 }
+    let room: [u64; 8] = [0; 8]
+    let e = Raw.at_u64(mut room)
+    let text: u64 = 0
+    if home == 0 {
+        text = c_malloc(16384)
+        if text == 0 { w.err = 1; return end }
+        let name: [u8; 256] = [0u8; 256]
+        let n = Raw.addr(mut name)
+        if q - p > 255 { c_free(text); return p }
+        let _ = copy(n, p + 1, q - p - 1)
+        let found: [u64; 1] = [0]
+        let o = Raw.at_u64(mut found)
+        let _ = if q == p + 1 { c_getpwuid_r(Raw.sys0(102).to_u32(), e, text, 16384, o) } else { c_getpwnam_r(n, e, text, 16384, o) }
+        if Raw.ld64(o) != 0 { home = Raw.ld64(e + 32) }
+    }
+    if home != 0 { wx_value(mut w, home, true) }
+    c_free(text)
+    if home == 0 { p } else { q }
+}
+/// The line from `p` to `end`. `whole`: it stands between double quotes, or is a part that isn't cut into words. `pattern`: signs of
+/// fnmatch in it keep their meaning.
+@overflow(wrap) fn wx_parse(mut w: Words, p0: u64, end: u64, whole: bool, deep: u32, pattern: bool) needs { Raw } {
+    if deep > 100 { w.err = 5; return }
+    let p = p0
+    while p < end && w.err == 0 {
+        let c = Raw.ld8(p)
+        if c == 0x24 { p = wx_dollar(mut w, p, end, whole && !pattern, deep); continue }
+        if c == 0x60 {
+            let q = p + 1
+            while q < end && Raw.ld8(q) != 0x60 { if Raw.ld8(q) == 0x5c { q += 1 }; q += 1 }
+            if q >= end { w.err = 5; return }
+            wx_command(mut w, p + 1, q - p - 1, true, whole)
+            p = q + 1
+            continue
+        }
+        if c == 0x5c {
+            if p + 1 >= end { w.err = 5; return }
+            let d = Raw.ld8(p + 1)
+            p += 2
+            if d == 10 { continue }
+            if whole && !pattern && d != 0x24 && d != 0x60 && d != 0x22 && d != 0x5c && deep != 0 { wx_put(mut w, 0x5c, true) }
+            wx_put(mut w, d, true)
+            continue
+        }
+        if c == 0x22 {
+            let q = p + 1
+            while q < end && Raw.ld8(q) != 0x22 {
+                if Raw.ld8(q) == 0x5c { q += 1 }
+                else if Raw.ld8(q) == 0x24 && (Raw.ld8(q + 1) == 0x7b || Raw.ld8(q + 1) == 0x28) { let b = Raw.ld8(q + 1); let k = wx_close(q + 2, end, b, if b == 0x7b { 0x7d } else { 0x29 }); if k == 0 { w.err = 5; return }; q = k }
+                q += 1
+            }
+            if q >= end { w.err = 5; return }
+            w.some = true
+            wx_parse(mut w, p + 1, q, true, deep + 1, false)
+            p = q + 1
+            continue
+        }
+        if c == 0x27 && (!whole || pattern) {
+            p += 1
+            w.some = true
+            while p < end && Raw.ld8(p) != 0x27 { wx_put(mut w, Raw.ld8(p), true); p += 1 }
+            if p >= end { w.err = 5; return }
+            p += 1
+            continue
+        }
+        if !whole {
+            if c == 32 || c == 9 { wx_end(mut w); p += 1; continue }
+            if c == 10 || c == 0x7c || c == 0x26 || c == 0x3b || c == 0x3c || c == 0x3e || c == 0x28 || c == 0x29 || c == 0x7b || c == 0x7d { w.err = 2; return }
+            if c == 0x7e && !w.some { let q = wx_home(mut w, p, end); if q != p { p = q; continue } }
+        }
+        if pattern { if wx_special(c) { wx_byte(mut w, c) } else { wx_put(mut w, c, false) } } else { wx_put(mut w, c, whole) }
+        p += 1
+    }
+}
+/// The result: how many words, where they are, and how many empty places come first.
+@export("blc_wordexp") @overflow(wrap) pub fn c_wordexp(s: u64, out: u64, flags: u32) -> i32 needs { Raw } {
+    if (flags & WX_REUSE) != 0 { c_wordfree(out) }
+    let skip = if (flags & WX_OFFS) != 0 { Raw.ld64(out + 16) } else { 0 }
+    let before = if (flags & WX_APPEND) != 0 && Raw.ld64(out + 8) != 0 { Raw.ld64(out) } else { 0 }
+    let w = Words { list: 0, count: 0, room: 0, cur: 0, n: 0, most: 0, some: false, globs: false, flags: flags, err: 0 }
+    wx_parse(mut w, s, s + length(s), false, 0, false)
+    wx_end(mut w)
+    Raw.pub_free(w.cur)
+    if skip >= 1u64 << 59 { w.err = 1 }
+    let old = if before != 0 || ((flags & WX_APPEND) != 0) { Raw.ld64(out + 8) } else { 0 }
+    let list = if w.err != 0 { 0 } else { Raw.pub_realloc(old, (skip + before + w.count + 1) * 8) }
+    if list == 0 {
+        // everything stays as it was
+        for i in 0..w.count { Raw.pub_free(Raw.ld64(w.list + i * 8)) }
+        Raw.pub_free(w.list)
+        if (flags & WX_APPEND) == 0 { Raw.st64(out, 0); Raw.st64(out + 8, 0) }
+        return if w.err != 0 { w.err } else { 1 }
+    }
+    if before == 0 { let _ = fill(list, 0, skip * 8) }
+    let _ = copy(list + (skip + before) * 8, w.list, w.count * 8)
+    Raw.st64(list + (skip + before + w.count) * 8, 0)
+    Raw.pub_free(w.list)
+    Raw.st64(out, before + w.count)
+    Raw.st64(out + 8, list)
+    if (flags & WX_OFFS) == 0 { Raw.st64(out + 16, 0) }
+    0
+}
+@export("blc_wordfree") @overflow(wrap) pub fn c_wordfree(out: u64) needs { Raw } {
+    let list = Raw.ld64(out + 8)
+    if list == 0 { return }
+    for i in 0..Raw.ld64(out) { Raw.pub_free(Raw.ld64(list + (Raw.ld64(out + 16) + i) * 8)) }
+    Raw.pub_free(list)
+    Raw.st64(out, 0)
+    Raw.st64(out + 8, 0)
+}

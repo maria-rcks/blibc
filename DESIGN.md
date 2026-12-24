@@ -118,9 +118,9 @@ Steps 1 to 4 below are built: `src/loader.blood` and `src/dl.blood`. The rest is
 
 ### What Debian's programs ask for
 
-Counted from the symbol tables of the programs and libraries of 632 packages of Debian 13 that use glibc and don't belong to it, among them bash, git, perl, python3, node, gcc, clang, systemd, PostgreSQL and ffmpeg:
+Counted from the symbol tables of the programs and libraries of 4,162 packages of Debian 13 that use glibc and don't belong to it: the most installed ones, and the usual servers. `check/names.list` has the names, and `check/names.sh` compares them with the library:
 
-- **They import 1,529 names of glibc.** blibc has all of them. The last 34 were `_Float128` mathematics and two Bessel functions of `long double`, for Fortran's library.
+- **They import 1,787 names of glibc, and with their versions 1,796.** blibc has 1,783 of these. Of the 13 others, nine are in `libmvec`, a file of its own that blibc doesn't replace. The other four are `getdate_r`, `rcmd`, `strfmon_l` and `__x86_get_cpuid_feature_leaf`, each for one or two packages: `check/known/names` says which. What glibc has beyond that, such as Sun's RPC and most of its old names, nobody of them asks for.
 - **None of them uses a private name.** What is marked `GLIBC_PRIVATE` is imported by glibc's own files only: `libm`, `libresolv`, `libnss_*`, `libnsl`, the modules of `iconv`, `getent` and the like. They all come with glibc and are replaced with it, so its inner structures (`_rtld_global` and its relatives) need no imitation.
 - **They look at versions.** A program names the file and the version of what it wants, up to `GLIBC_2.41`, the newest of Debian 13.
 - **They ask for eight files:** `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`, `libutil.so.1`, `libresolv.so.2` and `libanl.so.1`, and for `/lib64/ld-linux-x86-64.so.2`.

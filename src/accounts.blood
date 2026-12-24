@@ -2,7 +2,7 @@
 /// asking for a password. From shadow(3), getpass(3), putpwent(3) and the headers <shadow.h> and <gshadow.h>.
 namespace libc;
 
-// One piece of memory for results that a function keeps to itself, made at first use: 16 KB from the kernel
+// One piece of memory for results that a function keeps to itself, made at first use: 32 KB from the kernel
 priv const K_SHADOW: u64 = 0       // the open file, then an entry of 72 bytes, then where its text is and how much room it has
 priv const K_GROUPS: u64 = 1200    // the open file, then an entry of 32 bytes, then the same for its text and lists
 priv const K_PASSWORD: u64 = 4000
@@ -11,15 +11,18 @@ pub const K_RESOLVER: u64 = 8200
 pub const K_RPC: u64 = 8800
 pub const K_NET: u64 = 10848
 pub const K_NETGROUP: u64 = 14080   // the triples of setnetgrent, how many bytes, how much room, how far they are read
+pub const K_OLD: u64 = 16384       // src/needed.blood: digits, words for an error
+pub const K_PATTERN: u64 = 17152   // re_comp's
+pub const K_TABLE: u64 = 17216     // /etc/fstab: the open file, an entry of 48 bytes, and its text
 @overflow(wrap) pub fn kept() -> u64 needs { Raw } {
     let at = Raw.g() + G_KEPT
     let p = Raw.ald64(at)
     if p != 0 { return p }
-    let r = Raw.sys6(9, 0, 16384, 3, 0x22, std.u64.MAX, 0)
+    let r = Raw.sys6(9, 0, 32768, 3, 0x22, std.u64.MAX, 0)
     if r < 0 && r > -4096 { c_abort() }
     lock(Raw.g() + G_ATEXIT_LOCK)
     p = Raw.ld64(at)
-    if p == 0 { p = r.to_u64(); Raw.ast64(at, p) } else { let _ = Raw.sys2(11, r.to_u64(), 16384) }
+    if p == 0 { p = r.to_u64(); Raw.ast64(at, p) } else { let _ = Raw.sys2(11, r.to_u64(), 32768) }
     unlock(Raw.g() + G_ATEXIT_LOCK)
     p
 }

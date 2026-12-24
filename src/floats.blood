@@ -21,6 +21,8 @@ namespace libc;
         if size32(x) >= 0x7f800000 { return at_ends32(x, 0.0) }
         if x > 88.72283172607422 { return too_big32(false) }
         if x < -103.97207641601562 { return too_small32(false) }
+        // glibc calls what is under the smallest number an error, though it rounds to one
+        if x < -103.27892303466797 { set_errno(ERANGE) }
     }
     power_32nds(Raw.from32(x) * 46.16624130844683, 0).to_f32()
 }
@@ -29,6 +31,7 @@ namespace libc;
         if size32(x) >= 0x7f800000 { return at_ends32(x, 0.0) }
         if x > 0.0 { return too_big32(false) }
         if x <= -150.0 { return too_small32(false) }
+        if x < -149.0 { set_errno(ERANGE) }
     }
     power_32nds(Raw.from32(x) * 32.0, 0).to_f32()
 }
@@ -86,8 +89,10 @@ namespace libc;
     let log = (0.288457581109214 * r + -0.36092606229713164) * (r2 * r2) + ((0.480898481472577 * r + -0.7213474675006291) * r2 + (1.4426950408774342 * r + (l + k)))
     let z = Raw.from32(y) * log
     if size_bits(z) >= 0x405f800000000000 {
+        if iy == 0x3f800000 { return x }
         if z > 127.99999995700433 { return too_big32(sign != 0) }
         if z <= -150.0 { return too_small32(sign != 0) }
+        if z < -149.0 { set_errno(ERANGE) }
     }
     power_32nds(z * 32.0, sign).to_f32()
 }
