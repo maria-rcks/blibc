@@ -358,8 +358,8 @@ priv const INF: u64 = 0x7ff0000000000000
 }
 /// atan2 and atan2pi, with their answers for 0, infinity and NaN in units of `quarter`, a quarter of a turn's half.
 @inline(always) @overflow(wrap) fn angle(y: f64, x: f64, per_pi: bool) -> f64 needs { Raw } {
-    // both from 2^-400 to 2^400
-    if size_bits(y) - 0x26f0000000000000 >= 0x3200000000000000 || size_bits(x) - 0x26f0000000000000 >= 0x3200000000000000 { return angle_rare(y, x, per_pi) }
+    // both from 2^-200 to 2^200, so that the square of the quotient is a normal number and raises no flag
+    if size_bits(y) - 0x3370000000000000 >= 0x1900000000000000 || size_bits(x) - 0x3370000000000000 >= 0x1900000000000000 { return angle_rare(y, x, per_pi) }
     let (h, l) = arc_of(real(size_bits(y)), real(size_bits(x)), sign_bit(x) != 0)
     let r = h + l
     if per_pi { let (a, b) = quick_sum(h, l); let (p, e) = pair_mul(a, b, PER_PI, PER_PI_LOW); r = p + e }
