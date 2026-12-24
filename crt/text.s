@@ -787,9 +787,9 @@
 	or %esi, %eax
 	pxor %xmm5, %xmm5
 	and $0xfff, %eax
-	cmp $0xfc0, %eax
+	cmp $0xff0, %eax
 	ja 5f
-	movdqu (%rdi), %xmm0
+3:	movdqu (%rdi), %xmm0
 	movdqu (%rsi), %xmm1
 	pcmpeqb %xmm0, %xmm1
 	pminub %xmm0, %xmm1
@@ -803,7 +803,9 @@
 	sub %edx, %eax
 	ret
 	.p2align 4
-1:	.irp i, 16, 32, 48
+1:	cmp $0xfc0, %eax
+	ja 2f
+	.irp i, 16, 32, 48
 	movdqu \i(%rdi), %xmm0
 	movdqu \i(%rsi), %xmm1
 	pcmpeqb %xmm0, %xmm1
@@ -824,20 +826,18 @@
 	sub %edx, %eax
 	ret
 	.endr
-	# near the end of a page: one look, or byte by byte to a multiple of 16
-5:	cmp $0xff0, %eax
-	ja 5f
-	movdqu (%rdi), %xmm0
-	movdqu (%rsi), %xmm1
-	pcmpeqb %xmm0, %xmm1
-	pminub %xmm0, %xmm1
-	pcmpeqb %xmm5, %xmm1
-	pmovmskb %xmm1, %ecx
-	sub %rdi, %rsi
-	test %ecx, %ecx
-	jne 9f
+2:	sub %rdi, %rsi
 	add $16, %rdi
 	jmp 6f
+	# one of the two may be near the end of its page: both on their own
+5:	mov %edi, %edx
+	mov %esi, %ecx
+	and $0xfff, %edx
+	and $0xfff, %ecx
+	cmp $0xff0, %edx
+	ja 5f
+	cmp $0xff0, %ecx
+	jbe 3b
 5:	sub %rdi, %rsi
 7:	movzbl (%rdi), %eax
 	movzbl (%rdi,%rsi), %edx
@@ -937,9 +937,9 @@
 	or %esi, %eax
 	vpxor %xmm5, %xmm5, %xmm5
 	and $0xfff, %eax
-	cmp $0xf80, %eax
+	cmp $0xfe0, %eax
 	ja 5f
-	vmovdqu (%rdi), %ymm0
+3:	vmovdqu (%rdi), %ymm0
 	vpcmpeqb (%rsi), %ymm0, %ymm1
 	vpminub %ymm0, %ymm1, %ymm1
 	vpcmpeqb %ymm5, %ymm1, %ymm1
@@ -953,7 +953,9 @@
 	sub %edx, %eax
 	ret
 	.p2align 4
-1:	.irp i, 32, 64, 96
+1:	cmp $0xf80, %eax
+	ja 2f
+	.irp i, 32, 64, 96
 	vmovdqu \i(%rdi), %ymm0
 	vpcmpeqb \i(%rsi), %ymm0, %ymm1
 	vpminub %ymm0, %ymm1, %ymm1
@@ -974,19 +976,19 @@
 	sub %edx, %eax
 	ret
 	.endr
-5:	cmp $0xfe0, %eax
-	ja 5f
-	vmovdqu (%rdi), %ymm0
-	vpcmpeqb (%rsi), %ymm0, %ymm1
-	vpminub %ymm0, %ymm1, %ymm1
-	vpcmpeqb %ymm5, %ymm1, %ymm1
-	vpmovmskb %ymm1, %ecx
-	sub %rdi, %rsi
-	test %ecx, %ecx
-	jne 9f
+2:	sub %rdi, %rsi
 	add $32, %rdi
 	and $-32, %rdi
 	jmp 4f
+	# one of the two may be near the end of its page: both on their own
+5:	mov %edi, %edx
+	mov %esi, %ecx
+	and $0xfff, %edx
+	and $0xfff, %ecx
+	cmp $0xfe0, %edx
+	ja 5f
+	cmp $0xfe0, %ecx
+	jbe 3b
 5:	sub %rdi, %rsi
 7:	movzbl (%rdi), %eax
 	movzbl (%rdi,%rsi), %edx
@@ -1080,9 +1082,9 @@
 	mov %edi, %eax
 	or %esi, %eax
 	and $0xfff, %eax
-	cmp $0xf00, %eax
+	cmp $0xfe0, %eax
 	ja 5f
-	vmovdqu64 (%rdi), %ymm16
+3:	vmovdqu64 (%rdi), %ymm16
 	vptestmb %ymm16, %ymm16, %k1
 	vpcmpeqb (%rsi), %ymm16, %k0{%k1}
 	kmovd %k0, %ecx
@@ -1094,7 +1096,9 @@
 	sub %edx, %eax
 	ret
 	.p2align 4
-1:	.irp i, 32, 96, 160
+1:	cmp $0xf00, %eax
+	ja 6f
+	.irp i, 32, 96, 160
 	vmovdqu64 \i(%rdi), %zmm16
 	vptestmb %zmm16, %zmm16, %k1
 	vpcmpeqb \i(%rsi), %zmm16, %k0{%k1}
@@ -1139,20 +1143,6 @@
 	sub %edx, %eax
 	ret
 	.endr
-	# near the end of a page: a first look at 32 bytes if they lie on it
-5:	cmp $0xfe0, %eax
-	ja 5f
-	vmovdqu64 (%rdi), %ymm16
-	vptestmb %ymm16, %ymm16, %k1
-	vpcmpeqb (%rsi), %ymm16, %k0{%k1}
-	kmovd %k0, %ecx
-	add $1, %ecx
-	je 6f
-	tzcnt %ecx, %ecx
-	movzbl (%rdi,%rcx), %eax
-	movzbl (%rsi,%rcx), %edx
-	sub %edx, %eax
-	ret
 	# on in steps of 32 to a multiple of 64, as far as both lie on their pages
 6:	sub %rdi, %rsi
 	add $32, %rdi
@@ -1171,6 +1161,15 @@
 	jne 9f
 	add $32, %rdi
 	jmp 4f
+	# one of the two may be near the end of its page: both on their own
+5:	mov %edi, %edx
+	mov %esi, %ecx
+	and $0xfff, %edx
+	and $0xfff, %ecx
+	cmp $0xfe0, %edx
+	ja 5f
+	cmp $0xfe0, %ecx
+	jbe 3b
 5:	sub %rdi, %rsi
 7:	movzbl (%rdi), %eax
 	movzbl (%rdi,%rsi), %edx
