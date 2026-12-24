@@ -1919,19 +1919,19 @@
 	vmovdqu %xmm0, (%rdi)
 	vmovdqu %xmm1, -16(%rdi,%rdx)
 	ret
-	# up to 128 registers of 32 bytes, which are faster here than half as many of 64: fewer writes go over a cache line
-2:	vmovdqu64 (%rsi), %ymm16
+2:	cmp $64, %rdx
+	ja 3f
+	vmovdqu64 (%rsi), %ymm16
 	vmovdqu64 -32(%rsi,%rdx), %ymm17
-	cmp $64, %rdx
-	jbe 3f
-	vmovdqu64 32(%rsi), %ymm18
-	vmovdqu64 -64(%rsi,%rdx), %ymm19
-	cmp $128, %rdx
-	ja 4f
-	vmovdqu64 %ymm18, 32(%rdi)
-	vmovdqu64 %ymm19, -64(%rdi,%rdx)
-3:	vmovdqu64 %ymm16, (%rdi)
+	vmovdqu64 %ymm16, (%rdi)
 	vmovdqu64 %ymm17, -32(%rdi,%rdx)
+	ret
+3:	cmp $128, %rdx
+	ja 4f
+	vmovdqu64 (%rsi), %zmm16
+	vmovdqu64 -64(%rsi,%rdx), %zmm17
+	vmovdqu64 %zmm16, (%rdi)
+	vmovdqu64 %zmm17, -64(%rdi,%rdx)
 	ret
 	.p2align 4
 9:	copy_few
