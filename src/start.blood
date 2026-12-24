@@ -313,7 +313,13 @@ pub fn c_start_main(main: u64, argc: u64, argv: u64, init: u64, fini: u64, rtld_
 }
 
 @inline(always) @overflow(wrap) fn g_end() -> u64 needs { Raw } { Raw.g() + M_END }
+// in the library's block, after POPEN_LOCK: taken by the first thread that calls exit, and never given back; and which one that is
+pub const EXIT_LOCK: u64 = 5364
+pub const EXIT_OWNER: u64 = 5368
 @export("blc_exit") @overflow(wrap) pub fn c_exit(code: i32) needs { Raw } {
+    let g = Raw.g()
+    // another thread would end the process while the first still runs what was registered. The same one may come again, from there
+    if Raw.ld32(g + G_THREADED) != 0 && Raw.ald64(g + EXIT_OWNER) != Raw.tp() { take_lock(g + EXIT_LOCK); Raw.ast64(g + EXIT_OWNER, Raw.tp()) }
     let f = Raw.ld64(Raw.g() + M_DTORS)
     if f != 0 { let _ = Raw.call0(f) }
     run_exits(0, code.to_i64().to_u64())

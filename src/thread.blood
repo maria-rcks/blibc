@@ -725,6 +725,7 @@ priv const RANDOM_LOCK: u64 = 712
         for l in [G_FILES_LOCK, G_ATEXIT_LOCK, G_ENV_LOCK, Z_LOCK, G_THREADS_LOCK, M_JAIL_LOCK, M_LOCK, POPEN_LOCK, Q_LOCK] { Raw.st32(g + l, 0) }
         Raw.st64(g + Q_WORK, 0)
         if Raw.ld64(g + G_LOADER_OWNER) != tp { Raw.st64(g + G_LOADER_LOCK, 0); Raw.st64(g + G_LOADER_OWNER, 0) }
+        if Raw.ld64(g + EXIT_OWNER) != tp { Raw.st32(g + EXIT_LOCK, 0); Raw.st64(g + EXIT_OWNER, 0) }
         // held by a thread that isn't here: what they guard is whole at every moment, or is made anew
         Raw.st32(Raw.records() + LOG_LOCK, 0)
         Raw.st32(Raw.records() + RANDOM_LOCK, 0)
