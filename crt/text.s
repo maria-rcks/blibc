@@ -441,8 +441,14 @@
 	ja 5f
 	vpcmpeqb (%rdi), %zmm16, %k0
 	kmovq %k0, %rax
+	# 64 if there is none
+	tzcnt %rax, %rcx
+	cmp %rcx, %rdx
+	jbe 9f
 	test %rax, %rax
-	je 1f
+	je 6f
+	lea (%rdi,%rcx), %rax
+	ret
 4:	tzcnt %rax, %rax
 	cmp %rax, %rdx
 	jbe 9f
@@ -463,8 +469,6 @@
 	cmp %rcx, %rdx
 	jbe 9b
 	jmp 6f
-1:	cmp $64, %rdx
-	jbe 9b
 	# on at the next multiple of 64; %rdx is how many bytes there are from it
 6:	mov %rdi, %r8
 	or $63, %r8
