@@ -73,6 +73,7 @@ pub const G_KEPT: u64 = 5336       // src/accounts.blood: results that functions
 pub const G_ACCOUNT_LOCK: u64 = 5344 // lckpwdf's file, plus one
 pub const G_CONCURRENCY: u64 = 5348
 pub const G_FORMS: u64 = 5352       // src/hooks.blood: the program's own conversions for printf, or 0
+// from 5360 to 5376: POPEN_LOCK of src/thread.blood, EXIT_LOCK and EXIT_OWNER of src/start.blood
 pub const G_THREAD_LEAVES: u64 = 5280 // the loader's function for a thread that ends, or 0
 pub const G_NAMES: u64 = 7168      // ttyname, ptsname and other names, to 7680
 pub const G_LOCALES: u64 = 7680    // the name of each of 13 categories

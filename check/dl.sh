@@ -8,9 +8,10 @@ D
 cat >"$t/build.sh" <<'I'
 cd /t; s="gcc -O1 -w -shared -fPIC libs.c"; $s -DDEEP -o libdeep.so; $s -DNEEDED -o libneeded.so -L. -ldeep -Wl,-rpath,'$ORIGIN'; $s -DLATE -o late.so -L. -ldeep -Wl,-rpath,'$ORIGIN'; $s -DFIXED -o fixed.so; $s -DBROKEN -Wl,-z,now -o broken.so; echo text >text.so
 g++ -O1 -shared -fPIC throws.cc -o throws.so; gcc -O1 -w -rdynamic main.c -o main -L. -lneeded -ldeep -Wl,-rpath,'$ORIGIN' -Wl,--no-as-needed; ./main x >glibc.out 2>&1; echo "exit $?" >>glibc.out
+gcc -O1 -w -fno-builtin -fno-stack-protector -shared -fPIC -DSECOND addresses.c -o second.so; gcc -O1 -w -fno-builtin -fno-pie -no-pie addresses.c -o fixed; gcc -O1 -w -fno-builtin -fPIE -pie addresses.c -o moving; for p in fixed moving; do ./$p; echo "$p: exit $?"; done >>glibc.out 2>&1
 I
 cat >"$t/run.sh" <<'I'
-B=/b/busybox; L=/lib/x86_64-linux-gnu; $B cp /t/new/libc.so.6 $L/libblibc.so; for f in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libresolv.so.2 libanl.so.1 ld-linux-x86-64.so.2; do $B ln -sf libblibc.so $L/$f; done; cd /t; $B timeout -s KILL 20 ./main x >blibc.out 2>&1; echo "exit $?" >>blibc.out
+B=/b/busybox; L=/lib/x86_64-linux-gnu; $B cp /t/new/libc.so.6 $L/libblibc.so; for f in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libresolv.so.2 libanl.so.1 ld-linux-x86-64.so.2; do $B ln -sf libblibc.so $L/$f; done; cd /t; $B timeout -s KILL 20 ./main x >blibc.out 2>&1; echo "exit $?" >>blibc.out; for p in fixed moving; do $B timeout -s KILL 20 ./$p; echo "$p: exit $?"; done >>blibc.out 2>&1
 I
 docker run --rm -v "$t:/t" blibc-build bash /t/build.sh && docker run --rm --entrypoint /b/busybox -v "$t:/t" blibc-build sh /t/run.sh
 if diff "$t/glibc.out" "$t/blibc.out"; then echo "libraries at run time: $(wc -l <"$t/glibc.out") lines, the same as on glibc"; else exit 1; fi

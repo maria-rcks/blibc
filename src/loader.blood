@@ -44,7 +44,8 @@ priv const M_WANT: u64 = 256        // the entries of the dynamic section, by ta
 priv const M_NAMED: u64 = 656       // u32 each: the hashes of its own name and of the one it was asked for by
 priv const M_LD_COUNT: u64 = 672    // entries of the dynamic section, without the one that ends it
 priv const M_DEFINED_END: u64 = 680 // the end of what the versions it defines take up
-priv const M_SIZE: u64 = 688
+priv const M_ENTRIES: u64 = 688    // the program alone: functions for which an entry of its own stands, or 0
+priv const M_SIZE: u64 = 704
 priv const MS_CHOOSES: u64 = 64     // some of its relocations ask a function
 
 priv const MS_BOUND: u64 = 1
@@ -505,6 +506,7 @@ fn new_module(name: u64, by: u64) -> u64 needs { Raw } {
     Raw.st64(g + G_SCOPE, scope)
     Raw.st64(g + G_SCOPE_COUNT, n)
     make_filters()
+    note_entries()
     m = program
     while m != 0 { check_versions(m); m = Raw.ld64(m + M_NEXT) }
     fix_thread_variables()
@@ -1118,6 +1120,51 @@ priv const FOUND_SIZE: u64 = 512
     false
 }
 
+/// A program for a fixed place knows the addresses of functions when it is linked: those of its own entries, which jump on. The file
+/// says so by an address beside a name that it doesn't define. Then that is the function's address for everybody (the psABI, 3.2.3),
+/// or one library would compare it with another and find them different. Calls don't go that way.
+@overflow(wrap) fn note_entries() needs { Raw } {
+    let g = Raw.g()
+    let m = Raw.ld64(g + G_MODULES)
+    if m == 0 || Raw.ld64(m + M_ADDR) != 0 || Raw.ld64(m + M_LD) == 0 { return }
+    let sym = want(m, D_SYM)
+    let n: u64 = 0
+    let out: u64 = 0
+    // first to count them, then to write them down: name, version, address
+    for pass in 0..2 {
+        n = 0
+        for i in 1..Raw.ld64(m + M_SYMBOLS) {
+            let s = sym + i * 24
+            let v = Raw.ld64(s + 8)
+            if v == 0 || Raw.ld16(s + 6) != 0 || (Raw.ld8(s + 4) & 15) != 2 || (Raw.ld8(s + 4) >> 4) == 0 || !segment_holds(m, v, 1, 1, 0) { continue }
+            if pass == 1 {
+                let k = if want(m, D_VERSYM) == 0 { 0 } else { (version_number(m, i) & 0x7fff).to_u64() }
+                let name = text_of(m, Raw.ld32(s).to_u64())
+                Raw.st64(out, Raw.ld64(out) | (1u64 << (gnu_hash(name) & 63).to_u64()))
+                Raw.st64(out + 8 + n * 24, name)
+                Raw.st64(out + 16 + n * 24, if k > 1 { version_text(m, k) } else { 0 })
+                Raw.st64(out + 24 + n * 24, v)
+            }
+            n += 1
+        }
+        if n == 0 { return }
+        if pass == 0 { out = keep_room(n * 24 + 16); if out == 0 { cannot_start(Raw.at("cannot allocate memory\0"), 0, 0, 0) } }
+    }
+    Raw.st64(m + M_ENTRIES, out)
+}
+/// The entry in the program that stands for this function, or 0.
+@overflow(wrap) fn entry_of(name: u64, h: u32, version: u64) -> u64 needs { Raw } {
+    let e = Raw.ld64(Raw.ld64(Raw.g() + G_MODULES) + M_ENTRIES)
+    if e == 0 || (Raw.ld64(e) >> (h & 63).to_u64()) & 1 == 0 { return 0 }
+    e += 8
+    while Raw.ld64(e) != 0 {
+        let v = Raw.ld64(e + 8)
+        if same_words(Raw.ld64(e), name) && (v == 0 || version == 0 || same_words(v, version)) { return Raw.ld64(e + 16) }
+        e += 24
+    }
+    0
+}
+
 // --- binding
 
 /// Puts addresses where the module's relocations ask for them, and then makes read-only what the file marks for it.
@@ -1183,6 +1230,7 @@ priv const FOUND_SIZE: u64 = 512
     let value: u64 = 0
     let where: u64 = 0
     let found: u64 = 0
+    let called = false
     while r < end {
         let at = base + Raw.ld64(r)
         let info = Raw.ld64(r + 8)
@@ -1198,13 +1246,14 @@ priv const FOUND_SIZE: u64 = 512
         let i = info >> 32
         // a function that isn't there matters when it is called, unless the file wants everything at once
         let wait = kind == 7 && (want(m, D_FLAGS) & 8) == 0 && (want(m, D_FLAGS_1) & 1) == 0 && want(m, D_GOT) != 0 && !own
-        if i == 0 { value = 0; where = m; found = 0; last = 0 } else if i != last || kind == 5 {
+        if i == 0 { value = 0; where = m; found = 0; last = 0 } else if i != last || kind == 5 || (kind == 7) != called {
             let (v, d, s) = answer(m, i, scope, n, kind, wait)
             if s == 1 { Raw.st64(at, Raw.ld64(at) + base); last = 0; let t = want(m, D_GOT); Raw.st64(t + 8, m); Raw.st64(t + 16, Raw.late()); continue }
             value = v
             where = d
             found = s
             last = i
+            called = kind == 7
         }
         match kind {
             1 => { Raw.st64(at, value + add) }
@@ -1236,6 +1285,7 @@ priv const FOUND_SIZE: u64 = 512
     let name = text_of(m, Raw.ld32(s).to_u64())
     let d = m
     let f = s
+    let entry: u64 = 0
     // local names, and those the file keeps to itself
     if (info >> 4) != 0 && !((Raw.ld8(s + 5) & 3) != 0 && Raw.ld16(s + 6) != 0) {
         let version: u64 = 0
@@ -1248,6 +1298,8 @@ priv const FOUND_SIZE: u64 = 512
             let (a, b) = find_global(name, h, version, if kind == 5 { m } else { 0 })
             f = a
             d = b
+            // not for this library itself: it calls that way, and long before the program's entries lead anywhere
+            if kind != 7 && !has(m, MS_SELF) { entry = entry_of(name, h, version) }
         }
         if f == 0 && Raw.ld64(m + M_SCOPE) != 0 {
             let (a, b) = find_name(name, version, Raw.ld64(m + M_SCOPE), Raw.ld64(m + M_SCOPE_N), 0)
@@ -1262,6 +1314,7 @@ priv const FOUND_SIZE: u64 = 512
     }
     let t = Raw.ld8(f + 4) & 15
     if t == 6 { return (0, d, f) }
+    if entry != 0 && (t == 2 || t == 10) { return (entry, d, f) }
     let v = if Raw.ld16(f + 6) == 0xfff1 { Raw.ld64(f + 8) } else { Raw.ld64(d + M_ADDR) + Raw.ld64(f + 8) }
     if t == 10 && Raw.ld16(f + 6) != 0 { if !segment_holds(d, v, 1, 1, 0) { outside(d) }; v = Raw.call0(v) }
     (v, d, f)

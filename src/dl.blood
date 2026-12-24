@@ -280,6 +280,9 @@ namespace libc;
         let (a, b) = find_name(name, version, scope, n, 0)
         s = a
         m = b
+        let kind = if s == 0 { 0 } else { Raw.ld8(s + 4) & 15 }
+        let entry = if kind == 2 || kind == 10 { entry_of(name, gnu_hash(name), version) } else { 0 }
+        if entry != 0 { loader_release(); return entry }
         if s == 0 && h == 0 && by != 0 && Raw.ld64(by + M_SCOPE) != 0 { let (c, d) = find_name(name, version, Raw.ld64(by + M_SCOPE), Raw.ld64(by + M_SCOPE_N), 0); s = c; m = d }
     } else if is_module(h) {
         make_scope(h)
