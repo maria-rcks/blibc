@@ -15,9 +15,8 @@ struct Out { f: u64, p: u64, end: u64, total: u64, bad: bool }
 }
 @overflow(wrap) fn pad(mut o: Out, c: u8, n: i64) needs { Raw } {
     if n <= 0 { return }
-    let b: [u8; 64] = [0u8; 64]
-    let p = Raw.addr(mut b)
-    let _ = fill(p, c, 64)
+    if c != 0x30 && c != 0x20 { let b: [u8; 1] = [c]; for _ in 0..n { say(mut o, Raw.addr(mut b), 1) }; return }
+    let p = if c == 0x30 { Raw.at("0000000000000000000000000000000000000000000000000000000000000000") } else { Raw.at("                                                                ") }
     let left = n.to_u64()
     while left > 0 {
         let k = if left < 64 { left } else { 64 }
@@ -151,6 +150,35 @@ struct Spec { flags: u32, width: i64, prec: i64, size: u32, conv: u8, pos: u64, 
     table
 }
 
+/// `%5d`, `%-8x`, `%02u`, `%x`: a `-` or `0`, a width up to 32, an `l` or `z`, and the letter. Answers how long that is, or 0 if it is
+/// anything else; then nothing has happened. All of it is put together in one buffer.
+@inline(never) @overflow(wrap) fn short_field(mut o: Out, at: u64, va: u64) -> u64 needs { Raw } {
+    let p = at
+    let left = Raw.ld8(p) == 0x2d
+    let zero = Raw.ld8(p) == 0x30
+    if left || zero { p += 1 }
+    let width: u64 = 0
+    if is_digit(Raw.ld8(p)) { width = (Raw.ld8(p) - 0x30).to_u64(); p += 1; if width == 0 { return 0 } }
+    if is_digit(Raw.ld8(p)) { width = width * 10 + (Raw.ld8(p) - 0x30).to_u64(); p += 1 }
+    if width > 32 { return 0 }
+    let long = Raw.ld8(p) == 0x6c || Raw.ld8(p) == 0x7a
+    if long { p += 1 }
+    let c = Raw.ld8(p)
+    if c != 0x64 && c != 0x75 && c != 0x78 && c != 0x58 { return 0 }
+    let raw = va_word(va)
+    let v = if long { raw } else if c == 0x64 { raw.to_i32().to_i64().to_u64() } else { raw & 0xffffffff }
+    let neg = c == 0x64 && v.to_i64() < 0
+    if neg { v = 0 - v }
+    let b: [u8; 96] = [0u8; 96]
+    let end = Raw.addr(mut b) + 64
+    let q = if v == 0 { Raw.st8(end - 1, 0x30); end - 1 } else { put_digits(end, v, if (c | 32) == 0x78 { 16 } else { 10 }, c == 0x58) }
+    let from = end - width
+    if zero { let first = if neg { from + 1 } else { from }; while q > first { q -= 1; Raw.st8(q, 0x30) } }
+    if neg { q -= 1; Raw.st8(q, 0x2d) }
+    if left { for i in 0u64..4 { Raw.st64(end + i * 8, 0x2020202020202020) }; say(mut o, q, if end - q < width { width } else { end - q }) }
+    else { while q > from { q -= 1; Raw.st8(q, 0x20) }; say(mut o, q, end - q) }
+    p + 1 - at
+}
 /// Writes `v` before `end`, and answers where it starts.
 @overflow(wrap) pub fn put_digits(end: u64, v: u64, base: u64, caps: bool) -> u64 needs { Raw } {
     let p = end
@@ -463,6 +491,8 @@ struct Float { neg: bool, kind: u32, m: u64, e: i32 }
                 p += if long { 2 } else { 1 }
                 continue
             }
+            let n = short_field(mut o, p, va)
+            if n != 0 { p += n; continue }
         }
         let s = parse_spec(p)
         if s.pos != 0 && table == 0 {

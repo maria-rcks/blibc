@@ -364,7 +364,13 @@ pub fn lend_end(f: u64) -> i32 needs { Raw } { let r = flush(f); lent_back(f); r
 }
 @export("blc___uflow") pub fn c_uflow(f: u64) -> i32 needs { Raw } { ready(); get(f) }
 @export("blc_getc_unlocked") pub fn c_getc_unlocked(f: u64) -> i32 needs { Raw } { ready(); get(f) }
-@export("blc_fgetc") pub fn c_fgetc(f: u64) -> i32 needs { Raw } { hold(f); let r = get(f); release(f); r }
+@export("blc_fgetc") @overflow(wrap) pub fn c_fgetc(f: u64) -> i32 needs { Raw } {
+    // with one thread and something in the buffer there is nothing to hold or to fill
+    let p = Raw.ld64(f + F_RPTR)
+    if Raw.ld32(Raw.g() + G_THREADED) == 0 && p < Raw.ld64(f + F_REND) { Raw.st64(f + F_RPTR, p + 1); return Raw.ld8(p).to_i32() }
+    get_held(f)
+}
+@inline(never) fn get_held(f: u64) -> i32 needs { Raw } { hold(f); let r = get(f); release(f); r }
 @export("blc_getchar") pub fn c_getchar() -> i32 needs { Raw } { c_fgetc(Raw.ld64(Raw.v_stdin())) }
 @export("blc_getchar_unlocked") pub fn c_getchar_unlocked() -> i32 needs { Raw } { c_getc_unlocked(Raw.ld64(Raw.v_stdin())) }
 /// Puts one byte back. There is room for it: a byte was read from here, or the buffer is empty.

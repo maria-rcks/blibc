@@ -642,6 +642,13 @@ struct Text { p: u64, end: u64 }
         if Raw.ld8(q) != 0x25 { q = find_or_end(p, 0x25); add_text(mut o, p, q - p) }
         if Raw.ld8(q) == 0 || o.p == 0 { return }
         p = q + 1
+        // the letters of nearly every date, without anything between
+        let at = match Raw.ld8(p) { 0x6d => 4, 0x64 => 3, 0x48 => 2, 0x4d => 1, 0x53 => 0, 0x59 => 5, _ => 9u64 }
+        if at < 9 && o.end - o.p > 4 {
+            let v = part(tm, at) + (if at == 4 { 1 } else if at == 5 { 1900 } else { 0 })
+            if at != 5 && v >= 0 && v < 100 { two_digits(o.p, v.to_u64()); o.p += 2; p += 1; continue }
+            if at == 5 && v >= 1000 && v < 10000 { two_digits(o.p, v.to_u64() / 100); two_digits(o.p + 2, v.to_u64() % 100); o.p += 4; p += 1; continue }
+        }
         // GNU's additions: _ pads with spaces, - not at all, 0 with zeros, ^ is upper case, # swaps case
         let fill_with: u8 = 1
         let caps = false
