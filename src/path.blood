@@ -548,7 +548,8 @@ priv const HERE: u64 = 0xffffffffffffff9c
 //
 // type 0 (u16), process 4, terminal 8 (32 bytes), short name 40 (4), user 44 (32), host 76 (256), session 336, seconds 340, millionths 344,
 // address 348. Behind Raw.records(): 352 the open file and 1 more, 360 its name, 368 the place in it, which
-// is not the kernel's because a forked process would share that, 376 whether the record at 4608 is the one before that place.
+// is not the kernel's because a forked process would share that. At 4608 is the record read last, which stays through the end, a rewind and
+// another file, as glibc's does, and at 9280, 9664 and 10048 the copies that getutxent, getutxid and getutxline give: what it writes there must not change what was read.
 
 /// The kernel's lock on a whole file, which other programs take too: `kind` 0 to read, 1 to write, 2 to give it back. Nobody waits longer
 /// than ten seconds.
@@ -573,7 +574,6 @@ priv const HERE: u64 = 0xffffffffffffff9c
         if fd < 0 { return ret(fd) }
         Raw.st64(p, fd.to_u64() + 1)
         Raw.st64(p + 16, 0)
-        Raw.st64(p + 24, 0)
     }
     (Raw.ld64(p) - 1).to_i64()
 }
@@ -582,10 +582,9 @@ priv const HERE: u64 = 0xffffffffffffff9c
     let b = Raw.records() + 4608
     let p = Raw.records() + 368
     let whole = Raw.sys4(17, fd.to_u64(), b, 384, Raw.ld64(p)) == 384
-    if whole { Raw.st64(p, Raw.ld64(p) + 384) }
-    Raw.st64(p + 8, if whole { 1 } else { 0 })
-    if whole { b } else { 0 }
+    if whole { Raw.st64(p, Raw.ld64(p) + 384); b } else { 0 }
 }
+fn utmp_copy(to: u64, e: u64) -> u64 needs { Raw } { if e == 0 { 0 } else { copy(to, e, 384) } }
 /// Whether `e` is the record for `u`: a process by its short name, or by its terminal if one of the two has none.
 @overflow(wrap) fn utmp_same(e: u64, u: u64) -> bool needs { Raw } {
     let t = Raw.ld16(u)
@@ -606,18 +605,18 @@ priv const HERE: u64 = 0xffffffffffffff9c
     }
     let _ = utmp_lock(fd, 2)
     if e == 0 { set_errno(ESRCH) }
-    e
+    utmp_copy(if line { Raw.records() + 10048 } else { Raw.records() + 9664 }, e)
 }
-@export("blc_setutxent") pub fn c_setutxent() needs { Raw } { let fd = utmp_open(); if fd >= 0 { Raw.st64(Raw.records() + 368, 0); Raw.st64(Raw.records() + 376, 0) } }
+@export("blc_setutxent") pub fn c_setutxent() needs { Raw } { let fd = utmp_open(); if fd >= 0 { Raw.st64(Raw.records() + 368, 0) } }
 @export("blc_endutxent") @overflow(wrap) pub fn c_endutxent() needs { Raw } { let p = Raw.records() + 352; if Raw.ld64(p) != 0 { let _ = Raw.sys1(3, Raw.ld64(p) - 1); Raw.st64(p, 0) } }
 @export("blc_getutxent") pub fn c_getutxent() -> u64 needs { Raw } {
     let fd = utmp_open()
     if fd < 0 || !utmp_lock(fd, 0) { return 0 }
     let e = utmp_next(fd)
     let _ = utmp_lock(fd, 2)
-    e
+    utmp_copy(Raw.records() + 9280, e)
 }
-@export("blc_getutxid") pub fn c_getutxid(u: u64) -> u64 needs { Raw } { utmp_find(u, false) }
+@export("blc_getutxid") pub fn c_getutxid(u: u64) -> u64 needs { Raw } { if Raw.ld16(u) == 0 || Raw.ld16(u) > 8 { set_errno(EINVAL); return 0 }; utmp_find(u, false) }
 @export("blc_getutxline") pub fn c_getutxline(u: u64) -> u64 needs { Raw } { utmp_find(u, true) }
 fn utmp_give(e: u64, to: u64, out: u64) -> i32 needs { Raw } { if e != 0 { let _ = copy(to, e, 384) }; Raw.st64(out, if e != 0 { to } else { 0 }); if e != 0 { 0 } else { -1 } }
 @export("blc_getutent_r") pub fn c_getutent_r(to: u64, out: u64) -> i32 needs { Raw } { utmp_give(c_getutxent(), to, out) }
@@ -635,29 +634,26 @@ fn utmp_give(e: u64, to: u64, out: u64) -> i32 needs { Raw } { if e != 0 { let _
     0
 }
 /// Over the record that was just read if it is the one, or over the next one that is, or at the end.
-@export("blc_pututxline") @overflow(wrap) pub fn c_pututxline(u0: u64) -> u64 needs { Raw } {
-    // it may be the very record that was read last
-    let mine: [u8; 384] = [0u8; 384]
-    let u = Raw.addr(mut mine)
-    let _ = copy(u, u0, 384)
+@export("blc_pututxline") @overflow(wrap) pub fn c_pututxline(u: u64) -> u64 needs { Raw } {
     let fd = utmp_open()
     if fd < 0 || !utmp_lock(fd, 1) { return 0 }
     let p = Raw.records() + 368
-    let e = if Raw.ld64(p + 8) != 0 { Raw.records() + 4608 } else { utmp_next(fd) }
+    let last = Raw.records() + 4608
+    let e: u64 = 0
+    // the one read last is read again: another program may have written it since
+    if Raw.ld64(p) != 0 && utmp_same(last, u) { Raw.st64(p, Raw.ld64(p) - 384); e = utmp_next(fd); if e == 0 { Raw.st64(p, Raw.ld64(p) + 384) } }
+    if e == 0 { e = utmp_next(fd) }
     while e != 0 && !utmp_same(e, u) { e = utmp_next(fd) }
     let done = false
     if e == 0 {
         let at = utmp_append(fd, u)
         done = at != 0
         if done { Raw.st64(p, at) }
-        Raw.st64(p + 8, 0)
     } else {
         done = ret(Raw.sys4(18, fd.to_u64(), u, 384, Raw.ld64(p) - 384)) == 384
-        // and it stays the current one, as it is now
-        let _ = copy(Raw.records() + 4608, u, 384)
     }
     let _ = utmp_lock(fd, 2)
-    if done { u0 } else { 0 }
+    if done { u } else { 0 }
 }
 @export("blc_utmpxname") @overflow(wrap) pub fn c_utmpxname(name: u64) -> i32 needs { Raw } { c_endutxent(); let p = c_strdup(name); if p == 0 { return -1 }; Raw.st64(Raw.records() + 360, p); 0 }
 @export("blc_updwtmpx") pub fn c_updwtmpx(path: u64, u: u64) needs { Raw } {

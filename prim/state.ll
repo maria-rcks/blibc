@@ -79,7 +79,7 @@ declare i32 @blc_glob_order(i64, i64)
 define i64 @blp_glob_order() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_glob_order to i64) }
 ; answers that functions like getpwnam and getmntent own, and where the system log is
 ; its parts are listed in check/block.py
-@blc_records = internal global [9280 x i8] zeroinitializer, align 64
+@blc_records = internal global [10432 x i8] zeroinitializer, align 64
 define i64 @blp_records() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_records to i64) }
 @error_message_count = weak global i32 0, align 4
 ; programs that change the language of their messages count it up, for the catalogs to be looked at anew
