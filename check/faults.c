@@ -21,6 +21,7 @@
 #include <regex.h>
 #include <resolv.h>
 #include <search.h>
+#include <semaphore.h>
 #include <shadow.h>
 #include <gshadow.h>
 #include <signal.h>
@@ -108,8 +109,15 @@ static void cancelled(void) {
 }
 static volatile int stop; static void *opens(void *a) { for (int i = 0; i < 15000; i++) { FILE *f = fopen("/dev/null", "w"); if (!f) return (void *)1; fputs("x", f); if (fclose(f)) return (void *)1; } return 0; }
 static void *flushes(void *a) { while (!stop) fflush(0); return 0; }
-static void slowly(void) { usleep(400000); write(1, "all done\n", 9); } static void *exits(void *a) { usleep(300000); exit(4); }
-static void two_exits(void) { for (int i = 0; i < 5; i++) { fflush(stdout); pid_t p = fork(); if (!p) { atexit(slowly); pthread_t t; pthread_create(&t, 0, exits, 0); fputs("text ", stdout); if (i & 1) { fflush(stdout); usleep(1200000); } exit(3); } int st; waitpid(p, &st, 0); printf("%d %d\n", WIFEXITED(st), WEXITSTATUS(st)); } }
+/* Two threads call exit, and POSIX.1-2024 says that the second one waits: the first one's code counts, and its functions run to their
+   end. glibc does that since 2.41; before, the second one ended the program in the middle of them. No time decides here: the second
+   one calls exit when the first is in its function, and that goes on when the kernel says that the second one sleeps */
+static sem_t in_function; static volatile pid_t second;
+static int sleeps(pid_t t) { char n[64], b[512] = ""; snprintf(n, 64, "/proc/self/task/%d/stat", t); int f = open(n, O_RDONLY); read(f, b, 511); close(f); char *e = strrchr(b, ')'); return e && e[1] && e[2] == 'S'; }
+static void slowly(void) { sem_post(&in_function); while (!second || !sleeps(second)) usleep(1000); write(1, "all done\n", 9); }
+static void leave_second(int code) { while (sem_wait(&in_function)); second = gettid(); exit(code); }
+static void *exits(void *a) { if (a) exit(4); leave_second(4); return 0; }
+static void two_exits(void) { for (long i = 0; i < 5; i++) { fflush(stdout); pid_t p = fork(); if (!p) { sem_init(&in_function, 0, 0); atexit(slowly); fputs("text ", stdout); if (i & 1) fflush(stdout); pthread_t t; pthread_create(&t, 0, exits, (void *)(i & 1)); if (i & 1) leave_second(3); exit(3); } int st; waitpid(p, &st, 0); printf("%d %d\n", WIFEXITED(st), WEXITSTATUS(st)); } }
 static void close_and_flush(void) { pthread_t t[4]; void *r; long bad = 0; for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, i ? opens : flushes, 0); for (int i = 1; i < 4; i++) pthread_join(t[i], &r), bad += (long)r; stop = 1; pthread_join(t[0], &r); printf("%ld failed\n", bad); }
 static void *nothing(void *a) { return a; } static void *starts(void *a) { for (int i = 0; i < 400; i++) { pthread_t t; if (pthread_create(&t, 0, nothing, a)) return (void *)1; pthread_join(t, 0); } return 0; }
 static void on_time(union sigval v) { here = 1; } static void *asks(void *a) { while (!stop) { if (setuid(getuid())) return (void *)1; usleep(50); } return 0; }
