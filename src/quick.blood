@@ -66,7 +66,7 @@ priv const PER_TEN: f64 = 106.3016990363956    // 32 log2 10
 }
 /// A product rounded once, with the error and flag of an underflow where it is that small.
 @inline(always) fn judged_small(x: f32, v: f64) -> f32 needs { Raw } { let r = v.to_f32(); if size32(r) < 0x00800000 && x != 0.0 { set_errno(ERANGE); underflow() }; r }
-@export("blc_exp10f") pub fn c_exp10f(x: f32) -> f32 needs { Raw } {
+@export("blc_exp10f") @overflow(wrap) pub fn c_exp10f(x: f32) -> f32 needs { Raw } {
     let a = size32(x)
     if a >= 0x42180000 {
         if a >= 0x7f800000 { return at_ends32(x, 0.0) }

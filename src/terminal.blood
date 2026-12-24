@@ -51,7 +51,7 @@ namespace libc;
     Raw.st8(t + 17 + 6, 1)
     Raw.st8(t + 17 + 5, 0)
 }
-@export("blc_tcsendbreak") pub fn c_tcsendbreak(fd: u64, n: i32) -> i32 needs { Raw } { if n <= 0 { ret32(Raw.sys3(16, fd, 0x5409, 0)) } else { ret32(Raw.sys3(16, fd, 0x5425, ((n + 99) / 100).to_u64())) } }
+@export("blc_tcsendbreak") @overflow(wrap) pub fn c_tcsendbreak(fd: u64, n: i32) -> i32 needs { Raw } { if n <= 0 { ret32(Raw.sys3(16, fd, 0x5409, 0)) } else { ret32(Raw.sys3(16, fd, 0x5425, ((n + 99) / 100).to_u64())) } }
 @export("blc_tcdrain") pub fn c_tcdrain(fd: u64) -> i32 needs { Raw } { ret32(cancellable(16, fd, 0x5409, 1, 0, 0, 0)) }
 @export("blc_tcflush") pub fn c_tcflush(fd: u64, q: u64) -> i32 needs { Raw } { ret32(Raw.sys3(16, fd, 0x540b, q)) }
 @export("blc_tcflow") pub fn c_tcflow(fd: u64, a: u64) -> i32 needs { Raw } { ret32(Raw.sys3(16, fd, 0x540a, a)) }

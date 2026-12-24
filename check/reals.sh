@@ -17,13 +17,14 @@ ld.lld -static -o "$t/blibc" out/lib/crt1.o "$t/b.o" $([ -n "${PLAIN:-}" ] && ec
 ld.lld -static -o "$t/musl" "$M/crt1.o" "$M/crti.o" "$t/m.o" --whole-archive "$M/libc.a" --no-whole-archive $g "$M/crtn.o" &
 wait; [ -x "$t/glibc" ] && [ -x "$t/blibc" ] && [ -x "$t/musl" ] || { echo "a link failed"; exit 1; }
 names=${only:-$("$t/glibc")}
-export t N S; echo "$names" | tr ' ' '\n' | xargs -P"$(nproc)" -I{} sh -c '$t/glibc special {} >$t/s.{}.g; ${FORCE:-} $t/blibc special {} >$t/s.{}.b 2>&1; python3 check/reals.py $t/s.{}.g $t/s.{}.b >$t/s.{}.d'
-[ -n "$only" ] || { "$t/glibc" many 200000 >"$t/s.many.g" & "$t/blibc" many 200000 >"$t/s.many.b" & wait; diff "$t/s.many.g" "$t/s.many.b" >"$t/s.many.d"; }
+export t N S; echo "$names" | tr ' ' '\n' | xargs -P"$(nproc)" -I{} sh -c '$t/glibc special {} >$t/s.{}.g; ${FORCE:-} $t/blibc special {} >$t/s.{}.b 2>&1 || echo "ours stops at the special values of {}" >>$t/stopped; python3 check/reals.py $t/s.{}.g $t/s.{}.b >$t/s.{}.d'
+[ -n "$only" ] || { "$t/glibc" many 200000 >"$t/s.many.g" & { "$t/blibc" many 200000 >"$t/s.many.b" || echo "ours stops in: many" >>"$t/stopped"; } & wait; diff "$t/s.many.g" "$t/s.many.b" >"$t/s.many.d"; }
 cat "$t"/s.*.d >"$t/differences"
 n=0; for f in $("$t/glibc"); do case " $only " in "  " | *" $f "*) for y in 0 1 2; do echo $((n * 3 + y)); done ;; esac; n=$((n + 1)); done | awk -v m=$((3 * $("$t/glibc" | awk '/^floor$/{print NR-1}'))) '$1 < m' |
-  xargs -P"$(nproc)" -I{} sh -c 'for l in blibc glibc musl; do $t/$l raw $N $S {} >$t/r.{}.$l 2>/dev/null || : >$t/r.{}.$l; done; $t/judge $N $S {} $t/r.{}.blibc $t/r.{}.glibc $t/r.{}.musl; rm -f $t/r.{}.*' | sort >"$t/accuracy"
+  xargs -P"$(nproc)" -I{} sh -c 'for l in blibc glibc musl; do $t/$l raw $N $S {} >$t/r.{}.$l 2>/dev/null || { r=$?; : >$t/r.{}.$l; [ $l$r = blibc3 ] || [ $l != blibc ] || echo "ours stops at random numbers, row {}" >>$t/stopped; }; done; $t/judge $N $S {} $t/r.{}.blibc $t/r.{}.glibc $t/r.{}.musl; rm -f $t/r.{}.*' | sort >"$t/accuracy"
 grep '^missing' "$t/differences" | awk '{print $2}' | tr '\n' ' ' | sed 's/^/missing: /;s/$/\n/'
 sed -E '/^#/d;s/\t.*//;s/([^ ]+) (.*)/^< \1 \2 /' check/known/reals >"$t/known"
 grep '^<' "$t/differences" | grep -vEf "$t/known" | tee "$t/new" | awk '{n[$3" "$2]++} END{for(k in n)print n[k], k}' | sort -rn | awk '{s=s" "$2":"$3":"$1; t+=$1} END{print t+0" special values differ from glibc for no known reason:"s}'
 awk -F'\t' '$2 != "-" { if ($2 > 1 && $4 != "-" && $4 <= 1) print "over one unit, glibc is not: " $0; else if ($6 != "-" && $2 > $6 + 0.02 && $2 > 1) print "worse than musl: " $0 }' "$t/accuracy" | tee "$t/far"
-[ ! -s "$t/new" ] && [ ! -s "$t/far" ]
+# a program that ended early printed less, and nothing of that would count as wrong
+[ ! -s "$t/stopped" ] || sort "$t/stopped"; [ ! -s "$t/new" ] && [ ! -s "$t/far" ] && [ ! -s "$t/stopped" ]
