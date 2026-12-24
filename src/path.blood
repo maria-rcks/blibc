@@ -581,8 +581,12 @@ priv const HERE: u64 = 0xffffffffffffff9c
 @overflow(wrap) fn utmp_next(fd: i64) -> u64 needs { Raw } {
     let b = Raw.records() + 4608
     let p = Raw.records() + 368
-    let whole = Raw.sys4(17, fd.to_u64(), b, 384, Raw.ld64(p)) == 384
-    if whole { Raw.st64(p, Raw.ld64(p) + 384); b } else { 0 }
+    // a record cut short must not touch the one read last
+    let room: [u64; 48] = [0; 48]
+    let r = Raw.at_u64(mut room)
+    if Raw.sys4(17, fd.to_u64(), r, 384, Raw.ld64(p)) != 384 { return 0 }
+    Raw.st64(p, Raw.ld64(p) + 384)
+    copy(b, r, 384)
 }
 fn utmp_copy(to: u64, e: u64) -> u64 needs { Raw } { if e == 0 { 0 } else { copy(to, e, 384) } }
 /// Whether `e` is the record for `u`: a process by its short name, or by its terminal if one of the two has none.
