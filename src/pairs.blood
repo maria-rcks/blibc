@@ -113,7 +113,7 @@ priv const PI_LOW: f64 = 1.2246467991473532e-16
         lo3 = rlo * (ar + arhi)
         lo4 = t2 - hi + arhi2
     }
-    let p = ar3 * (row(a, 1) + r * row(a, 2) + ar2 * (row(a, 3) + r * row(a, 4) + ar2 * (row(a, 5) + r * row(a, 6))))
+    let p = ar3 * ma(ar2, ma(ar2, ma(r, row(a, 6), row(a, 5)), ma(r, row(a, 4), row(a, 3))), ma(r, row(a, 2), row(a, 1)))
     let lo = lo1 + lo2 + lo3 + lo4 + p
     let l = hi + lo
     (l, hi - l + lo)

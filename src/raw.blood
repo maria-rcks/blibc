@@ -195,6 +195,8 @@ extern service Raw {
     fn m_wide_log() -> u64 = "blp_m_wide_log"
     fn m_wide_turn() -> u64 = "blp_m_wide_turn"
     fn m_exp_tab() -> u64 = "blp_m_exp_tab"
+    fn m_atan_tab() -> u64 = "blp_m_atan_tab"
+    fn m_atan_axes() -> u64 = "blp_m_atan_axes"
     fn f_powm1() -> u64 = "blp_f_powm1"
     fn f_ln() -> u64 = "blp_f_ln"
     fn f_ln_poly() -> u64 = "blp_f_ln_poly"

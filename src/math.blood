@@ -52,34 +52,36 @@ priv const INF: u64 = 0x7ff0000000000000
 }
 /// exp(x + tail), with the sign of a power's result in `bias`.
 @inline(always) @overflow(wrap) fn exp_core(x: f64, xtail: f64, bias: u64) -> f64 needs { Raw } {
-    let abstop = top12(x) & 0x7ff
-    if abstop - 0x3c9 >= 0x3f {
-        if abstop - 0x3c9 >= 0x80000000 { let one = 1.0 + x; return if bias != 0 { 0.0 - one } else { one } }
-        if abstop >= 0x409 { return if (bits(x) >> 63) != 0 { too_small(bias != 0) } else { too_big(bias != 0) } }
-        abstop = 0
-    }
+    if (top12(x) & 0x7ff) - 0x3c9 >= 0x3f { exp_far(x, xtail, bias) } else { exp_main(x, xtail, true, bias, false) }
+}
+/// The same for a size below 2^-54 or from 512 on.
+@inline(never) @overflow(wrap) fn exp_far(x: f64, xtail: f64, bias: u64) -> f64 needs { Raw } {
+    let size = top12(x) & 0x7ff
+    if size < 0x3c9 { let one = 1.0 + x; return if bias != 0 { 0.0 - one } else { one } }
+    if size >= 0x409 { return if (bits(x) >> 63) != 0 { too_small(bias != 0) } else { too_big(bias != 0) } }
+    exp_main(x, xtail, true, bias, true)
+}
+@inline(always) @overflow(wrap) fn exp_main(x: f64, xtail: f64, tail: bool, bias: u64, edge: bool) -> f64 needs { Raw } {
     // exp(x) = 2^(k/128) * exp(r)
-    let z = real(0x40671547652b82fe) * x
-    let kd = z + real(0x4338000000000000)
+    let kd = ma(real(0x40671547652b82fe), x, real(0x4338000000000000))
     let ki = bits(kd)
     kd = kd - real(0x4338000000000000)
-    let r = x + kd * real(0xbf762e42fefa0000) + kd * real(0xbd0cf79abc9e3b3a)
-    r = r + xtail
+    let r = ma(kd, real(0xbd0cf79abc9e3b3a), ma(kd, real(0xbf762e42fefa0000), x))
+    if tail { r = r + xtail }
     let t = Raw.m_exp_tab()
     let idx = 2 * (ki & 127)
     let sbits = Raw.ld64(t + idx * 8 + 8) + ((ki + bias) << 45)
     let c = Raw.m_exp_poly()
     let r2 = r * r
-    let tmp = row(t, idx) + r + r2 * (row(c, 0) + r * row(c, 1)) + r2 * r2 * (row(c, 2) + r * row(c, 3))
-    if abstop == 0 { return exp_edge(tmp, sbits, ki) }
+    let tmp = ma(r2 * r2, ma(r, row(c, 3), row(c, 2)), ma(r2, ma(r, row(c, 1), row(c, 0)), row(t, idx) + r))
+    if edge { return exp_edge(tmp, sbits, ki) }
     let s = real(sbits)
-    s + s * tmp
+    ma(s, tmp, s)
 }
-@export("blc_exp") pub fn c_exp(x: f64) -> f64 needs { Raw } {
-    let b = bits(x)
-    if (b & 0x7ff0000000000000) == INF { return at_ends(x, 0.0) }
-    exp_core(x, 0.0, 0)
+@export("blc_exp") @overflow(wrap) pub fn c_exp(x: f64) -> f64 needs { Raw } {
+    if (top12(x) & 0x7ff) - 0x3c9 >= 0x3f { exp_rare(x) } else { exp_main(x, 0.0, false, 0, false) }
 }
+@inline(never) fn exp_rare(x: f64) -> f64 needs { Raw } { if (bits(x) & 0x7ff0000000000000) == INF { at_ends(x, 0.0) } else { exp_far(x, 0.0, 0) } }
 
 /// The top 12 bits of `tmp`, read as a signed number, as a double. `cvtsi2sd` writes only half of
 /// its register, so it waits for whoever wrote it last, which is often the call before.
@@ -96,7 +98,7 @@ priv const INF: u64 = 0x7ff0000000000000
         let r2 = r * r
         let r3 = r * r2
         let b = Raw.m_log_poly1()
-        let y = r3 * (row(b, 1) + r * row(b, 2) + r2 * row(b, 3) + r3 * (row(b, 4) + r * row(b, 5) + r2 * row(b, 6) + r3 * (row(b, 7) + r * row(b, 8) + r2 * row(b, 9) + r3 * row(b, 10))))
+        let y = r3 * ma(r3, ma(r3, ma(r3, row(b, 10), ma(r2, row(b, 9), ma(r, row(b, 8), row(b, 7)))), ma(r2, row(b, 6), ma(r, row(b, 5), row(b, 4)))), ma(r2, row(b, 3), ma(r, row(b, 2), row(b, 1))))
         let w = r * 134217728.0
         let rhi = r + w - w
         let rlo = r - rhi
@@ -125,7 +127,7 @@ priv const INF: u64 = 0x7ff0000000000000
     let lo = w - hi + r + kd * real(0x3d2ef35793c76730)
     let r2 = r * r
     let a = Raw.m_log_poly()
-    lo + r2 * row(a, 0) + r * r2 * (row(a, 1) + r * row(a, 2) + r2 * (row(a, 3) + r * row(a, 4))) + hi
+    ma(r * r2, ma(r2, ma(r, row(a, 4), row(a, 3)), ma(r, row(a, 2), row(a, 1))), ma(r2, row(a, 0), lo)) + hi
 }
 @export("blc_log") pub fn c_log(x: f64) -> f64 needs { Raw } { log_core(x) }
 
@@ -183,17 +185,17 @@ priv const INF: u64 = 0x7ff0000000000000
 
 // --- sine and cosine
 
-@inline(always) fn sin_near(x: f64, y: f64) -> f64 {
+@inline(always) fn sin_near(x: f64, y: f64) -> f64 needs { Raw } {
     let z = x * x
     let w = z * z
-    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06) + z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)
+    let r = ma(z * w, ma(z, 1.58969099521155010221e-10, -2.50507602534068634195e-08), ma(z, ma(z, 2.75573137070700676789e-06, -1.98412698298579493134e-04), 8.33333333332248946124e-03))
     let v = z * x
     x - ((z * (0.5 * y - v * r) - y) - v * -1.66666666666666324348e-01)
 }
-@inline(always) fn cos_near(x: f64, y: f64) -> f64 {
+@inline(always) fn cos_near(x: f64, y: f64) -> f64 needs { Raw } {
     let z = x * x
     let w = z * z
-    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)) + w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))
+    let r = ma(w * w, ma(z, ma(z, -1.13596475577881948265e-11, 2.08757232129817482790e-09), -2.75573143513906633035e-07), z * ma(z, ma(z, 2.48015872894767294178e-05, -1.38888888888741095749e-03), 4.16666666666666019037e-02))
     let hz = 0.5 * z
     let u = 1.0 - hz
     u + (((1.0 - u) - hz) + (z * r - x * y))
@@ -303,27 +305,36 @@ priv const INF: u64 = 0x7ff0000000000000
 
 // --- arc tangent
 
-/// atan(x0 + low) for a size below 2^66, as two parts.
-@inline(always) @overflow(wrap) fn atan_parts(x0: f64, low: f64) -> (f64, f64) needs { Raw } {
-    let x = x0
-    let ix = (bits(x) >> 32).to_u32() & 0x7fffffff
-    let hi: f64 = 0.0
-    let lo: f64 = 0.0
-    // what the low part is worth here: divided by 1 + x^2
-    let d = if low == 0.0 { 0.0 } else { low / (1.0 + x0 * x0) }
-    if ix >= 0x3fdc0000 {
-        if ix < 0x3fe60000 { hi = 4.63647609000806093515e-01; lo = 2.26987774529616870924e-17; x = (2.0 * x - 1.0) / (2.0 + x) }
-        else if ix < 0x3ff30000 { hi = 7.85398163397448278999e-01; lo = 3.06161699786838301793e-17; x = (x - 1.0) / (x + 1.0) }
-        else if ix < 0x40038000 { hi = 9.82793723247329054082e-01; lo = 1.39033110312309984516e-17; x = (x - 1.5) / (1.0 + 1.5 * x) }
-        else { hi = 1.57079632679489655800e+00; lo = 6.12323399573676603587e-17; x = -1.0 / x }
-    }
-    let z = x * x
-    let w = z * z
-    let s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
-    let s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))))
-    if hi == 0.0 { return (x, d - x * (s1 + s2)) }
-    (hi, x - (x * (s1 + s2) - lo - d))
+/// atan(q + low) for q from 0 to 1, as two parts. The next k/64 is c, and d what is left of q: the table has the series around c.
+/// Its answer is q and a correction that is small when q is, so no rounding but the last one counts.
+@inline(always) @overflow(wrap) fn arc_near(q: f64, low: f64) -> (f64, f64) needs { Raw } {
+    // the row is in the first bits of 1 + 1/128 + q, however the program rounds the last
+    let t = Raw.m_atan_tab() + ((bits(q + 1.0078125) >> 46) - 0xffc0) * 96
+    let d = q - row(t, 10)
+    let d2 = d * d
+    let high = ma(d2, ma(d2, row(t, 9), ma(d, row(t, 8), row(t, 7))), ma(d, row(t, 6), row(t, 5)))
+    let rest = ma(d2, ma(d2, high, ma(d, row(t, 4), row(t, 3))), ma(d + low, row(t, 2), row(t, 1) + low))
+    let h = q + row(t, 0)
+    (h, q - h + row(t, 0) + rest)
 }
+/// The angle of the point (b, a), or (-b, a) if `left`, as two parts. Both are above 0 and in the middle of the range.
+@inline(always) @overflow(wrap) fn arc_of(a: f64, b: f64, left: bool) -> (f64, f64) needs { Raw } {
+    // the smaller by the larger, by one division that also serves for what the quotient's rounding lost
+    let small = if a < b { a } else { b }
+    let large = if b < a { a } else { b }
+    let one = 1.0 / large
+    let q = small * one
+    let left_over: f64 = 0.0
+    if fused() { left_over = 0.0 - std.f64.fma(q, large, 0.0 - small) } else { let (p, e) = two_mul(q, large); left_over = small - p - e }
+    let (h, l) = arc_near(q, left_over * one)
+    // from the nearest axis, forwards or back. Nobody can guess the direction of a point, so there is no branch
+    let t = Raw.m_atan_axes() + (if b < a { 32u64 } else { 0 }) + (if left { 64u64 } else { 0 })
+    let s = real(bits(h) ^ Raw.ld64(t + 16))
+    let r = row(t, 0) + s
+    (r, row(t, 0) - r + s + (real(bits(l) ^ Raw.ld64(t + 16)) + row(t, 1)))
+}
+/// The same for the point (1, x).
+@inline(always) fn atan_parts(x: f64) -> (f64, f64) needs { Raw } { if x <= 1.0 { arc_near(x, 0.0) } else { arc_of(x, 1.0, false) } }
 @export("blc_atan") pub fn c_atan(x: f64) -> f64 needs { Raw } {
     let a = size_bits(x)
     if a >= 0x4410000000000000 {
@@ -331,7 +342,7 @@ priv const INF: u64 = 0x7ff0000000000000
         return if x < 0.0 { -1.57079632679489655800e+00 } else { 1.57079632679489655800e+00 }
     }
     if a < 0x3e40000000000000 { return tiny(x) }
-    let (h, l) = atan_parts(real(a), 0.0)
+    let (h, l) = atan_parts(real(a))
     if x < 0.0 { 0.0 - (h + l) } else { h + l }
 }
 /// The angle of a point as two parts, or one that needs no more work: for y and x that are neither 0 nor
@@ -339,23 +350,22 @@ priv const INF: u64 = 0x7ff0000000000000
 @inline(always) @overflow(wrap) fn angle_parts(y: f64, x: f64) -> (f64, f64) needs { Raw } {
     let far = (size_bits(y) >> 52).to_i64() - (size_bits(x) >> 52).to_i64()
     if far > 64 { return (1.57079632679489655800e+00, 6.12323399573676603587e-17) }
-    let h: f64 = 0.0
-    let l: f64 = 0.0
     if far > -64 {
-        // both in the middle of the range, so that the quotient's error is exact
         let up = if (size_bits(x) >> 52) > 1200 { real(0x2000000000000000) } else if (size_bits(x) >> 52) < 800 { real(0x5fe0000000000000) } else { 1.0 }
-        let a = real(size_bits(y)) * up
-        let b = real(size_bits(x)) * up
-        let q = a / b
-        let (p, e) = two_mul(q, b)
-        let (s, t) = atan_parts(q, (a - p - e) / b)
-        h = s
-        l = t
-    } else if x > 0.0 { return (0.0, 0.0) }
-    if x > 0.0 { (h, l) } else { let (s, t) = quick_sum(3.1415926535897931160e+00, 0.0 - h); (s, t - (l - 1.2246467991473531772e-16)) }
+        return arc_of(real(size_bits(y)) * up, real(size_bits(x)) * up, x < 0.0)
+    }
+    if x > 0.0 { (0.0, 0.0) } else { (3.1415926535897931160e+00, 1.2246467991473531772e-16) }
 }
 /// atan2 and atan2pi, with their answers for 0, infinity and NaN in units of `quarter`, a quarter of a turn's half.
-@inline(always) fn angle(y: f64, x: f64, per_pi: bool) -> f64 needs { Raw } {
+@inline(always) @overflow(wrap) fn angle(y: f64, x: f64, per_pi: bool) -> f64 needs { Raw } {
+    // both from 2^-400 to 2^400
+    if size_bits(y) - 0x26f0000000000000 >= 0x3200000000000000 || size_bits(x) - 0x26f0000000000000 >= 0x3200000000000000 { return angle_rare(y, x, per_pi) }
+    let (h, l) = arc_of(real(size_bits(y)), real(size_bits(x)), sign_bit(x) != 0)
+    let r = h + l
+    if per_pi { let (a, b) = quick_sum(h, l); let (p, e) = pair_mul(a, b, PER_PI, PER_PI_LOW); r = p + e }
+    real(size_bits(r) | sign_bit(y))
+}
+@inline(never) fn angle_rare(y: f64, x: f64, per_pi: bool) -> f64 needs { Raw } {
     if is_nan(x) || is_nan(y) { return x + y }
     let quarter: f64 = if per_pi { 0.25 } else { 0.7853981633974483 }
     let small = Raw.hide(real(0x0010000000000000))
@@ -389,7 +399,7 @@ priv const INF: u64 = 0x7ff0000000000000
     let a = size_bits(x)
     if a >= 0x4410000000000000 { return if a > INF { twice(x) } else if sign_bit(x) != 0 { -0.5 } else { 0.5 } }
     if a < 0x3e00000000000000 { return tiny_times(x, PER_PI, PER_PI_LOW) }
-    let (h, l) = atan_parts(real(a), 0.0)
+    let (h, l) = atan_parts(real(a))
     let (s, t) = quick_sum(h, l)
     let (p, e) = pair_mul(s, t, PER_PI, PER_PI_LOW)
     if x < 0.0 { 0.0 - (p + e) } else { p + e }

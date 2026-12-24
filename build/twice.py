@@ -33,6 +33,12 @@ if 'blc_fused_now' not in body:
     sys.exit('twice.py: no function blc_fused_now')
 
 
+users = {}
+for n, c in calls.items():
+    for x in c:
+        users[x] = users.get(x, 0) + 1
+
+
 def form(name, v3):
     """One of the two copies, private to the library."""
     text = body[name].replace(QUESTION, f'add i32 0, {int(v3)}')
@@ -43,6 +49,9 @@ def form(name, v3):
         return '@' + (n[:-1] + tail + '"' if n[0] == '"' else n + tail) if n in asks else m[0]
     text = re.sub(r'@("[^"]+"|[\w.$]+)', rename, text)
     head, rest = text.split('\n', 1)
+    # a C function takes the one in Blood into itself if nobody else calls that: a jump less
+    if v3 and ENTRY.match(head) and all(users[x] == 1 for x in calls[name]):
+        rest = re.sub(r'^(  %r = call fastcc .*\))$', r'\1 alwaysinline', rest, flags=re.M)
     if v3:
         head = head[:-1] + V3 + '{'
     return head + '\n' + rest
@@ -64,7 +73,7 @@ for name, l in parts:
     print(f'define hidden {ret} @blc_{m[2]}({give}) {m[4]}{{')
     print(f'  %n = call i32 @blc_fused_now()\n  %t = icmp ne i32 %n, 0\n  br i1 %t, label %new, label %old')
     for label, tail in (('new', '_v3'), ('old', '_v1')):
-        call = f'tail call {ret} @blc_{m[2]}{tail}({give})'
+        call = f'tail call {ret} @blc_{m[2]}{tail}({give})' + (' noinline' if tail == '_v1' else '')    # its stack frame would come along
         print(f'{label}:\n  ' + (f'{call}\n  ret void' if ret == 'void' else f'%r{label} = {call}\n  ret {ret} %r{label}'))
     print('}')
 print(f'{count} functions in two forms', file=sys.stderr)
