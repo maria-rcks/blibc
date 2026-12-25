@@ -51,7 +51,7 @@ int main(int c, char **v) {
     qsort(t + start, runs, sizeof *t, by);
     qsort(mem + start, runs, sizeof *mem, by);
     qsort(faults + start, runs, sizeof *faults, by);
-    dprintf(out, "%.2f\t%.2f\t%.0f\t%.0f\n", t[start], (t[lo] + t[hi]) / 2,
+    dprintf(out, "%.2f\t%.2f\t%.1f\t%.1f\n", t[start], (t[lo] + t[hi]) / 2,
             (faults[lo] + faults[hi]) / 2, (mem[lo] + mem[hi]) / 2);
   }
   return log && fclose(log) != 0;

@@ -70,20 +70,60 @@ progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=() args=() input 
 }
 : >"$B/errors"
 if has start; then
-  # spawn reports child failures as negative rows. Check both programs before recording the first median.
-  if ! median=$(ONE_CPU=$cpu "$B/spawn" $((N * 200)) "$b/none" "$b/hello.glibc-dynamic" 2>>"$B/errors" |
-    awk -F '\t' '
-      NF != 4 { bad = 1 }
-      { for (i = 1; i <= NF; i++) if ($i !~ /^[0-9]+([.][0-9]+)?$/) bad = 1 }
-      NR == 1 { mid = $2 }
-      END { if (bad || NR != 2) exit 1; print mid }
-    '); then
-    echo "start: spawn failed for none or hello.glibc-dynamic (see $B/errors)" >&2
-    exit 1
-  fi
-  printf 'an empty program\t%s\n' "$median" | add start best glibc || exit 1
-  for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
-  for l in $all glibc-dynamic musl-dynamic; do printf "$p/system-calls\t%s\n" "$(strace -o /dev/stdout "$b/$p.$l" 2>/dev/null | grep -c '^[a-z_0-9]*(')" | add start best $l; done; done; fi
+  # Require every startup executable before timing any of them.
+  libs=($all glibc-dynamic musl-dynamic)
+  for exe in none "${libs[@]/#/hello.}" "${libs[@]/#/print.}"; do
+    if [[ ! -f $b/$exe || ! -x $b/$exe ]]; then
+      echo "start: missing or non-executable $b/$exe" >&2
+      exit 1
+    fi
+  done
+
+  # Keep rows private until every timer and trace has succeeded.
+  rows=()
+  number='[0-9]+([.][0-9]+)?'
+  tab=$'\t'
+  for p in none hello print; do
+    if [[ $p == none ]]; then
+      cmds=("$b/none" "$b/hello.glibc-dynamic")
+    else
+      cmds=()
+      for l in "${libs[@]}"; do cmds+=("$b/$p.$l"); done
+    fi
+    if ! result=$(ONE_CPU=$cpu "$B/spawn" $((N * 200)) "${cmds[@]}" 2>>"$B/errors"); then
+      echo "start: spawn failed for $p (see $B/errors)" >&2
+      exit 1
+    fi
+    mapfile -t times <<<"$result"
+    if (( ${#times[@]} != ${#cmds[@]} )); then
+      echo "start: unexpected number of timer rows for $p" >&2
+      exit 1
+    fi
+    for i in "${!cmds[@]}"; do
+      # spawn marks a failed warmup or measurement with a negative row.
+      if [[ ! ${times[i]} =~ ^$number$tab$number$tab$number$tab$number$ ]]; then
+        echo "start: invalid timer row for ${cmds[i]} (see $B/errors)" >&2
+        exit 1
+      fi
+      IFS=$'\t' read -r best mid faults mem <<<"${times[i]}"
+      if [[ $p == none ]]; then
+        if (( i == 0 )); then rows+=("glibc${tab}an empty program$tab$mid"); fi
+      else
+        l=${libs[i]}
+        rows+=("$l$tab$p$tab$mid" "$l$tab$p/faults$tab$faults" "$l$tab$p/memory-KB$tab$mem")
+      fi
+    done
+    [[ $p == none ]] && continue
+    for l in "${libs[@]}"; do
+      if ! calls=$(strace -o /dev/fd/3 "$b/$p.$l" 3>&1 >/dev/null 2>>"$B/errors" | grep -c '^[a-z_0-9]*('); then
+        echo "start: syscall trace failed for $p.$l (see $B/errors)" >&2
+        exit 1
+      fi
+      rows+=("$l$tab$p/system-calls$tab$calls")
+    done
+  done
+  printf 'start\tbest\t%s\n' "${rows[@]}" >>"$f" || exit 1
+fi
 # one run of a program says little: with many threads some allocators need 0.2 s in one and 1.3 s in the next
 M=$((N * 3))
 if has heapprograms; then H=$O/mimalloc-bench/bench; mkdir -p "$B/data"; e=$H/espresso/largest.espresso
