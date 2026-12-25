@@ -69,7 +69,19 @@ progs() { local part=$1 name=$2 runs=$3 cmd=$4 libs=$5 a=() ls=() args=() input 
   done <<<"$result"
 }
 : >"$B/errors"
-if has start; then ONE_CPU=$cpu "$B/spawn" $((N * 200)) "$b/none" "$b/hello.glibc-dynamic" | head -1 | cut -f2 | sed 's/^/an empty program\t/' | add start best glibc
+if has start; then
+  # spawn reports child failures as negative rows. Check both programs before recording the first median.
+  if ! median=$(ONE_CPU=$cpu "$B/spawn" $((N * 200)) "$b/none" "$b/hello.glibc-dynamic" 2>>"$B/errors" |
+    awk -F '\t' '
+      NF != 4 { bad = 1 }
+      { for (i = 1; i <= NF; i++) if ($i !~ /^[0-9]+([.][0-9]+)?$/) bad = 1 }
+      NR == 1 { mid = $2 }
+      END { if (bad || NR != 2) exit 1; print mid }
+    '); then
+    echo "start: spawn failed for none or hello.glibc-dynamic (see $B/errors)" >&2
+    exit 1
+  fi
+  printf 'an empty program\t%s\n' "$median" | add start best glibc || exit 1
   for p in hello print; do ONE_CPU=$cpu progs start $p $((N * 200)) "$b/$p.@" "$all glibc-dynamic musl-dynamic"
   for l in $all glibc-dynamic musl-dynamic; do printf "$p/system-calls\t%s\n" "$(strace -o /dev/stdout "$b/$p.$l" 2>/dev/null | grep -c '^[a-z_0-9]*(')" | add start best $l; done; done; fi
 # one run of a program says little: with many threads some allocators need 0.2 s in one and 1.3 s in the next
