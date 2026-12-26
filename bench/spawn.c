@@ -5,7 +5,9 @@
    ONE_CPU optionally pins the timer and its children to one CPU in the inherited affinity mask.
    BENCH_SAMPLES optionally names a log for the unsorted measurements of successful programs. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,25 +25,40 @@ int main(int c, char **v) {
   if (cpu) {
     char *end;
     long id = strtol(cpu, &end, 10);
-    if (*cpu < '0' || *cpu > '9' || *end || id < 0 || id >= CPU_SETSIZE) {
+    if (*cpu < '0' || *cpu > '9' || *end || id < 0 || id >= INT_MAX) {
       fprintf(stderr, "spawn: invalid ONE_CPU: %s\n", cpu);
       return 1;
     }
     // Linux can widen a taskset restriction. Check membership before requesting a new mask.
-    cpu_set_t mask, one;
-    if (sched_getaffinity(0, sizeof mask, &mask) < 0) { perror("sched_getaffinity"); return 1; }
-    if (!CPU_ISSET(id, &mask)) {
+    // The kernel's cpumask can exceed cpu_set_t even in a small container.
+    size_t size = sizeof(cpu_set_t);
+    cpu_set_t *mask;
+    for (;;) {
+      mask = calloc(1, size);
+      if (!mask) { perror("calloc"); return 1; }
+      if (sched_getaffinity(0, size, mask) == 0) break;
+      if (errno != EINVAL || size > INT_MAX / 2) { perror("sched_getaffinity"); return 1; }
+      free(mask);
+      size *= 2;
+    }
+    if (!CPU_ISSET_S(id, size, mask)) {
       fprintf(stderr, "spawn: CPU %ld outside inherited affinity\n", id);
       return 1;
     }
-    CPU_ZERO(&one);
-    CPU_SET(id, &one);
-    if (sched_setaffinity(0, sizeof one, &one) < 0) { perror("sched_setaffinity"); return 1; }
-    if (sched_getaffinity(0, sizeof mask, &mask) < 0) { perror("sched_getaffinity"); return 1; }
-    if (!CPU_EQUAL(&mask, &one)) {
+    CPU_ZERO_S(size, mask);
+    CPU_SET_S(id, size, mask);
+    if (sched_setaffinity(0, size, mask) < 0) { perror("sched_setaffinity"); return 1; }
+    if (sched_getaffinity(0, size, mask) < 0) { perror("sched_getaffinity"); return 1; }
+    int pinned = CPU_ISSET_S(id, size, mask);
+    CPU_CLR_S(id, size, mask);
+    for (size_t j = 0; j < size; j++) {
+      if (((unsigned char *)mask)[j]) pinned = 0;
+    }
+    if (!pinned) {
       fprintf(stderr, "spawn: could not pin to CPU %ld\n", id);
       return 1;
     }
+    free(mask);
   }
   int runs = atoi(v[1]), n = c - 2;
   size_t count = (size_t)runs * n;
