@@ -54,6 +54,19 @@ static int edges(int mode, char *A, char *B) {
   for (i = 1; i <= 330; i++) for (int o = 0; o < 64; o++) for (int j = 0; j < 2; j++) { size_t n = i; char *a = A + N - n, *b = B + 4096 - n / 2 - o, *t = a; memset(a, 'a', n); memset(b, 'a', n); b[n] = 'c'; if (j) a = b, b = t;
     CK("memcmp", my_memcmp(a, b, n), 0); CK("strncmp", my_strncmp(a, b, n), 0); CK("strncasecmp", my_strncasecmp(a, b, n), 0); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("memcmp form", form[q].mcmp(a, b, n), 0); CK("strncmp form", form[q].ncmp(a, b, n), 0); }
     a[n - 1] = b[n - 1] = 0; CK("strcmp", my_strcmp(a, b), 0); CK("strncmp", my_strncmp(a, b, -1), 0); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("strcmp form", form[q].cmp(a, b), 0); CK("strncmp form", form[q].ncmp(a, b, -1), 0); } }
+  /* Vary the source alignment independently of the last byte. A full store past the
+     first zero would hit the guard page, and a gap in the copy leaves poison behind. */
+  if (taken(1, mode)) for (i = 63; i <= 224; i++) for (int o = 0; o < 32; o++) {
+    char *a = A + 4096 - 96 + o, *b = B + N - i - 1;
+    for (int k = 0; k < i; k++) a[k] = k + 1;
+    a[i] = 0;
+    memset(b - 1, 0xff, i + 2);
+    CK("strcpy tail", form[1].scpy(b, a), b);
+    CK("strcpy bytes", memcmp(b, a, i + 1), 0); CK("strcpy prefix", (unsigned char)b[-1], 0xff);
+    memset(b - 1, 0xff, i + 2);
+    CK("stpcpy tail", form[1].stp(b, a), b + i);
+    CK("stpcpy bytes", memcmp(b, a, i + 1), 0); CK("stpcpy prefix", (unsigned char)b[-1], 0xff);
+  }
   printf("mode %d: edges equal\n", mode); return 0;
 }
 int main(int c, char **v) {
