@@ -1,7 +1,48 @@
-/// Bytes and strings, as the library itself calls them: programs get the most frequent ones from crt/text.s. Each hot function
+/// Bytes and strings, as the library itself calls them: programs get the most frequent ones from src/bound.blood. Each hot function
 /// has a form for any x86-64 (16 bytes at a time) and one for AVX2 (32 at a time, `_v3`), and chooses with a well-predicted
 /// branch. A read may go past the end of a string, but never onto a page the string isn't on.
 namespace libc;
+
+@inline(always) @overflow(wrap) fn cpe16(d: u64, s: u64, n: u64) needs { Raw } {
+    let a = Raw.ldv16(s)
+    let b = Raw.ldv16(s + n - 16)
+    Raw.stv16(d, a)
+    Raw.stv16(d + n - 16, b)
+}
+@inline(always) @overflow(wrap) fn cp64(d: u64, s: u64) needs { Raw } {
+    let a = Raw.ldv16(s)
+    let b = Raw.ldv16(s + 16)
+    let c = Raw.ldv16(s + 32)
+    let e = Raw.ldv16(s + 48)
+    Raw.stv16(d, a)
+    Raw.stv16(d + 16, b)
+    Raw.stv16(d + 32, c)
+    Raw.stv16(d + 48, e)
+}
+@inline(always) @overflow(wrap) fn any64(p: u64, c: u8) -> u32 needs { Raw } {
+    (Raw.eq16(p, c) | Raw.eq16(p + 16, c)) | (Raw.eq16(p + 32, c) | Raw.eq16(p + 48, c))
+}
+@inline(always) @overflow(wrap) fn anyz64(p: u64, c: u8) -> u32 needs { Raw } {
+    (Raw.eqz16(p, c) | Raw.eqz16(p + 16, c)) | (Raw.eqz16(p + 32, c) | Raw.eqz16(p + 48, c))
+}
+@inline(always) @overflow(wrap) fn diff64(p: u64, q: u64) -> u32 needs { Raw } {
+    (Raw.ne16(p, q) | Raw.ne16(p + 16, q + 16)) | (Raw.ne16(p + 32, q + 32) | Raw.ne16(p + 48, q + 48))
+}
+@inline(always) @overflow(wrap) fn diffz64(p: u64, q: u64) -> u32 needs { Raw } {
+    (Raw.nez16(p, q) | Raw.nez16(p + 16, q + 16)) | (Raw.nez16(p + 32, q + 32) | Raw.nez16(p + 48, q + 48))
+}
+@inline(always) @overflow(wrap) fn any128_v3(p: u64, c: u8) -> u32 needs { Raw } {
+    (Raw.eq32_v3(p, c) | Raw.eq32_v3(p + 32, c)) | (Raw.eq32_v3(p + 64, c) | Raw.eq32_v3(p + 96, c))
+}
+@inline(always) @overflow(wrap) fn anyz128_v3(p: u64, c: u8) -> u32 needs { Raw } {
+    (Raw.eqz32_v3(p, c) | Raw.eqz32_v3(p + 32, c)) | (Raw.eqz32_v3(p + 64, c) | Raw.eqz32_v3(p + 96, c))
+}
+@inline(always) @overflow(wrap) fn diff128_v3(p: u64, q: u64) -> u32 needs { Raw } {
+    (Raw.ne32_v3(p, q) | Raw.ne32_v3(p + 32, q + 32)) | (Raw.ne32_v3(p + 64, q + 64) | Raw.ne32_v3(p + 96, q + 96))
+}
+@inline(always) @overflow(wrap) fn diffz128_v3(p: u64, q: u64) -> u32 needs { Raw } {
+    (Raw.nez32_v3(p, q) | Raw.nez32_v3(p + 32, q + 32)) | (Raw.nez32_v3(p + 64, q + 64) | Raw.nez32_v3(p + 96, q + 96))
+}
 
 /// Whether `size` bytes from `p` stay on its page.
 @inline(always) @overflow(wrap) fn on_page(p: u64, size: u64) -> bool { (p & 4095) <= 4096 - size }
@@ -27,7 +68,7 @@ fn length_v3(s: u64) -> u64 needs { Raw } { length_wide(s) }
     }
     // some of these were looked at before, and hold no zero
     p = (p + 32) & 0xffffffffffffff80
-    while Raw.any128_v3(p, 0) == 0 { p += 128 }
+    while any128_v3(p, 0) == 0 { p += 128 }
     loop {
         let m = Raw.eq32_v3(p, 0)
         if m != 0 { return p - s + first32(m) }
@@ -51,7 +92,7 @@ fn length_v3(s: u64) -> u64 needs { Raw } { length_wide(s) }
     }
     p = (p + 16) & 0xffffffffffffffc0
     if v3_after_all() { return p - s + length_v3(p) }
-    while Raw.any64(p, 0) == 0 { p += 64 }
+    while any64(p, 0) == 0 { p += 64 }
     loop {
         let m = Raw.eq16(p, 0)
         if m != 0 { return p - s + first32(m) }
@@ -60,8 +101,9 @@ fn length_v3(s: u64) -> u64 needs { Raw } { length_wide(s) }
 }
 @export("blc_strlen") @inline(never) pub fn c_strlen(s: u64) -> u64 needs { Raw } { if v3() { length_v3(s) } else { length_v1(s) } }
 @inline(always) pub fn length(s: u64) -> u64 needs { Raw } { c_strlen(s) }
-/// The same for texts that tend to be long, by the form in crt/text.s if the processor is known to have AVX-512.
-@inline(always) pub fn long_length(s: u64) -> u64 needs { Raw } { if (Raw.ld64(Raw.g()) & CPU_V4) != 0 { Raw.length_v4(s) } else { c_strlen(s) } }
+/// The same for texts that tend to be long, by the AVX-512 form in src/bound.blood when available.
+@inline(never) fn long_length_v4(s: u64) -> u64 needs { Raw } { length_v4(s) }
+@inline(always) pub fn long_length(s: u64) -> u64 needs { Raw } { if (Raw.ld64(Raw.g()) & CPU_V4) != 0 { long_length_v4(s) } else { c_strlen(s) } }
 
 // From here on, the searches for AVX2 go on after the first looks of the function that was called: the first 64 bytes are known to
 // hold nothing, unless they go over the end of a page.
@@ -87,7 +129,7 @@ fn find_more_v3(s: u64, c: u8, n: u64, seen: bool) -> u64 needs { Raw } { find_o
     p = (p + 32) & 0xffffffffffffff80
     loop {
         if p >= end { return 0 }
-        if Raw.any128_v3(p, c) != 0 { break }
+        if any128_v3(p, c) != 0 { break }
         p += 128
     }
     loop {
@@ -121,7 +163,7 @@ fn find_more_v3(s: u64, c: u8, n: u64, seen: bool) -> u64 needs { Raw } { find_o
     if v3_after_all() { return find_v3(p - 64, c, end - p + 64) }
     loop {
         if p >= end { return 0 }
-        if Raw.any64(p, c) != 0 { break }
+        if any64(p, c) != 0 { break }
         p += 64
     }
     loop {
@@ -157,7 +199,7 @@ fn find_more_v3(s: u64, c: u8, n: u64, seen: bool) -> u64 needs { Raw } { find_o
         if m != 0 { return found(p + first32(m), c, only) }
     }
     p = (p + 32) & 0xffffffffffffff80
-    while Raw.anyz128_v3(p, c) == 0 { p += 128 }
+    while anyz128_v3(p, c) == 0 { p += 128 }
     loop {
         let m = Raw.eqz32_v3(p, c)
         if m != 0 { return found(p + first32(m), c, only) }
@@ -181,7 +223,7 @@ fn find_more_v3(s: u64, c: u8, n: u64, seen: bool) -> u64 needs { Raw } { find_o
     }
     p = (p + 16) & 0xffffffffffffffc0
     if v3_after_all() { return if only { find_only_v3(p - 64, c) } else { find_or_end_v3(p - 64, c) } }
-    while Raw.anyz64(p, c) == 0 { p += 64 }
+    while anyz64(p, c) == 0 { p += 64 }
     loop {
         let m = Raw.eqz16(p, c)
         if m != 0 { return found(p + first32(m), c, only) }
@@ -281,7 +323,7 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 /// ones walk away from the overlap.
 @export("blc_memcpy") pub fn c_memcpy(d: u64, s: u64, n: u64) -> u64 needs { Raw } {
     if n <= 16 { copy_small(d, s, n); return d }
-    if n <= 32 { Raw.cpe16(d, s, n); return d }
+    if n <= 32 { cpe16(d, s, n); return d }
     if n <= 64 { copy_64(d, s, n); return d }
     if v3() { copy_v3(d, s, n) } else { copy_v1(d, s, n) }
 }
@@ -409,10 +451,10 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
             }
             if d - s >= n {
                 let i = 16 - (d & 15)
-                while i + 64 < n { Raw.cp64(d + i, s + i); i += 64 }
+                while i + 64 < n { cp64(d + i, s + i); i += 64 }
             } else {
                 let left = n - ((d + n) & 15)
-                while left > 64 { Raw.cp64(d + left - 64, s + left - 64); left -= 64 }
+                while left > 64 { cp64(d + left - 64, s + left - 64); left -= 64 }
             }
         }
         Raw.stv16(d + 32, c)
@@ -515,7 +557,7 @@ fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(to, c, n) }
 
 /// A string of up to 63 bytes in two looks, the others by their length.
 /// 1 to 32 bytes.
-@inline(always) @overflow(wrap) fn copy_32(d: u64, s: u64, n: u64) needs { Raw } { if n > 16 { Raw.cpe16(d, s, n) } else { copy_small(d, s, n) } }
+@inline(always) @overflow(wrap) fn copy_32(d: u64, s: u64, n: u64) needs { Raw } { if n > 16 { cpe16(d, s, n) } else { copy_small(d, s, n) } }
 @inline(always) @overflow(wrap) fn copy_text_v3(d: u64, s: u64, to_end: bool) -> u64 needs { Raw } {
     let n = length_v3(s)
     let _ = copy_long_text_v3(d, s, n + 1)
@@ -631,11 +673,11 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     let i: u64 = 0
     if n <= 64 { if (Raw.ne32_v3(a, b) | Raw.ne32_v3(a + n - 32, b + n - 32)) == 0 { return 0 } }
     else if n <= 128 { if (Raw.ne32_v3(a, b) | Raw.ne32_v3(a + 32, b + 32) | Raw.ne32_v3(a + n - 64, b + n - 64) | Raw.ne32_v3(a + n - 32, b + n - 32)) == 0 { return 0 } }
-    else if Raw.diff128_v3(a, b) == 0 {
+    else if diff128_v3(a, b) == 0 {
         // every other load at a multiple of 32
         i = 128 - (a & 31)
-        while i + 128 < n && Raw.diff128_v3(a + i, b + i) == 0 { i += 128 }
-        if i + 128 >= n { i = n - 128; if Raw.diff128_v3(a + i, b + i) == 0 { return 0 } }
+        while i + 128 < n && diff128_v3(a + i, b + i) == 0 { i += 128 }
+        if i + 128 >= n { i = n - 128; if diff128_v3(a + i, b + i) == 0 { return 0 } }
     }
     while i + 32 < n {
         let m = Raw.ne32_v3(a + i, b + i)
@@ -649,7 +691,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
 @inline(always) @overflow(wrap) fn compare_plain(a: u64, b: u64, n: u64) -> i32 needs { Raw } {
     if n >= 256 && v3_after_all() { return compare_v3(a, b, n) }
     let i: u64 = 0
-    while i + 64 <= n && Raw.diff64(a + i, b + i) == 0 { i += 64 }
+    while i + 64 <= n && diff64(a + i, b + i) == 0 { i += 64 }
     while i + 16 < n {
         let m = Raw.ne16(a + i, b + i)
         if m != 0 { return differ_at(a, b, i, m) }
@@ -686,7 +728,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
         }
         while room >= 128 && ((a + i) & 4095) <= 3968 {
             if i >= n { return 0 }
-            if Raw.diffz128_v3(a + i, b + i) != 0 { break }
+            if diffz128_v3(a + i, b + i) != 0 { break }
             i += 128
             room -= 128
         }
@@ -787,7 +829,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
     let i: u64 = 0
     while i < n {
         let far = if ((a + i) & 4095) > ((b + i) & 4095) { (a + i) & 4095 } else { (b + i) & 4095 }
-        if far <= 4032 && i >= 64 { if Raw.diffz64(a + i, b + i) == 0 { i += 64; continue } }
+        if far <= 4032 && i >= 64 { if diffz64(a + i, b + i) == 0 { i += 64; continue } }
         if far <= 4080 {
             let m = Raw.nez16(a + i, b + i)
             if m == 0 { i += 16; continue }

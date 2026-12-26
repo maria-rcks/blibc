@@ -46,4 +46,4 @@ Functions with several looks one after another have as many ways out, each four 
 
 ## What blibc does
 
-`crt/text.s` has the eleven text functions that programs call most, with their first looks written out. `src/bound.blood` has the same in Blood, for a build with `TEXT=blood`. The rows with and without are in [DESIGN.md](../DESIGN.md).
+The public implementations now live in `src/bound.blood`. [DESIGN.md](../DESIGN.md) keeps the earlier comparison with the assembly versions from `crt/text.s`.

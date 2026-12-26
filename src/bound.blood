@@ -1,6 +1,6 @@
-/// The eleven functions of crt/text.s in Blood, in the same three forms and under the same names. A build with TEXT=blood takes
-/// them instead of that file, and nothing else changes: the names are bound the same way (src/levels.blood), and
-/// check/strings.sh tests whichever was built. Behind the first looks they share the loops of src/string.blood.
+/// The public entry points for eleven text and memory functions. The loader binds each
+/// name once to one of three CPU variants (src/levels.blood). They share the loops
+/// in src/string.blood. check/strings.sh compares each variant with the system library.
 namespace libc;
 
 // --- with AVX-512, 64 bytes at a time
@@ -180,7 +180,7 @@ fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
 /// Up to 64 bytes. False: there are more, and nothing was done.
 @inline(always) fn copy_first(d: u64, s: u64, n: u64) -> bool needs { Raw } {
     if n <= 16 { copy_small(d, s, n); return true }
-    if n <= 32 { Raw.cpe16(d, s, n); return true }
+    if n <= 32 { cpe16(d, s, n); return true }
     if n <= 64 { copy_64(d, s, n); return true }
     false
 }

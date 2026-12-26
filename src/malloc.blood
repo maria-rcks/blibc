@@ -15,6 +15,8 @@
 /// that never came from here.
 namespace libc;
 
+priv const SMALL_CLASS: str = "\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x08\x09\x09\x0a\x0a\x0b\x0b\x0c\x0c\x0c\x0c\x0d\x0d\x0d\x0d\x0e\x0e\x0e\x0e\x0f\x0f\x0f\x0f\x10\x10\x10\x10\x10\x10\x10\x10\x11\x11\x11\x11\x11\x11\x11\x11\x12\x12\x12\x12\x12\x12\x12\x12\x13\x13\x13\x13\x13\x13\x13\x13"
+
 priv const SLAB: u64 = 65536
 priv const HEAD: u64 = 128         // a slab's own words, before its first block
 priv const SPREAD: u64 = 2048      // the words start at one of 16 places, so that slabs don't share cache lines' sets
@@ -729,7 +731,7 @@ priv const REGION_MAX: u64 = 1024
 
 @inline(always) @overflow(wrap) fn take(n: u64) -> u64 needs { Raw } {
     if n > 1024 { return take_more(n) }
-    pop(Raw.ld8(Raw.small_class() + ((n + 15) >> 4)).to_u64())
+    pop(Raw.ld8(Raw.at(SMALL_CLASS) + ((n + 15) >> 4)).to_u64())
 }
 @inline(never) fn take_more(n: u64) -> u64 needs { Raw } { if n > SMALL_MAX { big(n, 16) } else { pop(class_of(n)) } }
 
@@ -1040,4 +1042,14 @@ priv const REGION_MAX: u64 = 1024
             }
         }
     }
+}
+
+/// The allocator keeps no such counts: mallinfo and mallinfo2 zero the sret struct and return its address.
+@export("blc_mallinfo") @overflow(wrap) pub fn c_mallinfo(o: u64) -> u64 needs { Raw } {
+    for i in 0..5 { Raw.st64(o + i * 8, 0) }
+    o
+}
+@export("blc_mallinfo2") @overflow(wrap) pub fn c_mallinfo2(o: u64) -> u64 needs { Raw } {
+    for i in 0..10 { Raw.st64(o + i * 8, 0) }
+    o
 }

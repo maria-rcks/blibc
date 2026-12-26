@@ -176,9 +176,6 @@ a9:
   ret i64 ptrtoint (ptr @_fini to i64)
 }
 
-; the class of a block of up to 1024 bytes, by its size in steps of 16
-@blc_small_class = internal constant [65 x i8] c"\00\00\01\02\03\04\05\06\07\08\08\09\09\0A\0A\0B\0B\0C\0C\0C\0C\0D\0D\0D\0D\0E\0E\0E\0E\0F\0F\0F\0F\10\10\10\10\10\10\10\10\11\11\11\11\11\11\11\11\12\12\12\12\12\12\12\12\13\13\13\13\13\13\13\13", align 64
-define i64 @blp_small_class() alwaysinline nounwind { ret i64 ptrtoint (ptr @blc_small_class to i64) }
 
 ; what a program sets for argp
 @argp_program_version = weak global ptr null, align 8

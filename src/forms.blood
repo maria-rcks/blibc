@@ -50,7 +50,9 @@ namespace libc;
     while k < 0 { let n = if k < -9 { 9 } else { 0 - k }; d = dec_down(d, n.to_u64()); k += n }
     d
 }
-@export("blc_strfrom128") @overflow(wrap) pub fn c_strfrom128(to: u64, size: u64, form: u64, lo: u64, hi: u64) -> i32 needs { Raw } {
+@export("blc_strfromf128") @overflow(wrap) pub fn quad_strfromf128(to: u64, size: u64, form: u64, move x: Quad) -> i32 needs { Raw } {
+    let lo = x.lo
+    let hi = x.hi
     let neg = (hi >> 63) != 0
     let e = ((hi >> 48) & 0x7fff).to_i32()
     let top = hi & 0xffffffffffff

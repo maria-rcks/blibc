@@ -433,6 +433,7 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
 }
 @export("blc_atof") pub fn c_atof(s: u64) -> f64 needs { Raw } { c_strtod(s, 0) }
 /// The 80-bit form, written to memory: Blood has no type for it. `strtold` in prim/varargs.ll loads it.
+@export("blc_strtold") pub fn wide_strtold(s: u64, end: u64) -> Wide needs { Raw } { let r: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut r); c_strtold_to(s, end, p); ld_wide(p) }
 @export("blc_strtold_to") @overflow(wrap) pub fn c_strtold_to(s: u64, end: u64, to: u64) needs { Raw } {
     let r = read_float(s)
     if end != 0 { Raw.st64(end, r.end) }

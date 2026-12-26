@@ -125,26 +125,6 @@ define { i64, i64 } @blp_w_rint({ i64, i64 } %a0) alwaysinline nounwind {
   %s = call { i64, i64 } @wide_out(x86_fp80 %r)
   ret { i64, i64 } %s
 }
-define { i64, i64 } @blp_w_f2xm1({ i64, i64 } %a0) alwaysinline nounwind {
-  %x0 = call x86_fp80 @wide_in({ i64, i64 } %a0)
-  %r = call x86_fp80 asm sideeffect "f2xm1", "={st},0,~{dirflag},~{fpsr},~{flags}"(x86_fp80 %x0)
-  %s = call { i64, i64 } @wide_out(x86_fp80 %r)
-  ret { i64, i64 } %s
-}
-define { i64, i64 } @blp_w_yl2x({ i64, i64 } %a0, { i64, i64 } %a1) alwaysinline nounwind {
-  %x0 = call x86_fp80 @wide_in({ i64, i64 } %a0)
-  %x1 = call x86_fp80 @wide_in({ i64, i64 } %a1)
-  %r = call x86_fp80 asm sideeffect "fyl2x", "={st},0,{st(1)},~{st(1)},~{dirflag},~{fpsr},~{flags}"(x86_fp80 %x0, x86_fp80 %x1)
-  %s = call { i64, i64 } @wide_out(x86_fp80 %r)
-  ret { i64, i64 } %s
-}
-define { i64, i64 } @blp_w_yl2xp1({ i64, i64 } %a0, { i64, i64 } %a1) alwaysinline nounwind {
-  %x0 = call x86_fp80 @wide_in({ i64, i64 } %a0)
-  %x1 = call x86_fp80 @wide_in({ i64, i64 } %a1)
-  %r = call x86_fp80 asm sideeffect "fyl2xp1", "={st},0,{st(1)},~{st(1)},~{dirflag},~{fpsr},~{flags}"(x86_fp80 %x0, x86_fp80 %x1)
-  %s = call { i64, i64 } @wide_out(x86_fp80 %r)
-  ret { i64, i64 } %s
-}
 define { i64, i64 } @blp_w_patan({ i64, i64 } %a0, { i64, i64 } %a1) alwaysinline nounwind {
   %x0 = call x86_fp80 @wide_in({ i64, i64 } %a0)
   %x1 = call x86_fp80 @wide_in({ i64, i64 } %a1)
@@ -175,10 +155,6 @@ define { i64, i64 } @blp_w_hide({ i64, i64 } %a) alwaysinline nounwind {
 }
 define void @blp_use(double %x) alwaysinline nounwind {
   call void asm sideeffect "", "x,~{dirflag},~{fpsr},~{flags}"(double %x)
-  ret void
-}
-define void @blp_usef(float %x) alwaysinline nounwind {
-  call void asm sideeffect "", "x,~{dirflag},~{fpsr},~{flags}"(float %x)
   ret void
 }
 define void @blp_w_use({ i64, i64 } %a) alwaysinline nounwind {

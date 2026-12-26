@@ -31,7 +31,6 @@ What the compiler can't do, and what stands in for it:
 | Vectors passed to an extern function | a struct of bytes, which the optimizer turns back into a register |
 | Code for one kind of processor | functions named `*_v3` get AVX2 from `bare.py`, `*_v4` AVX-512 |
 | Jumps out of a call, new threads, signal return, the first instructions of a program | `crt/`, 281 lines of assembly |
-| The first instructions of `strlen`, `memcpy` and nine others, which decide what a call costs | `crt/text.s`, three forms of each |
 
 `Vec`, `Map`, a growing `str` and text with `$name` need Blood's heap, so the library doesn't use them. `Option`, tuples, `match` and generics work.
 
@@ -52,9 +51,9 @@ The small C program of `print` in `bench/build.sh` makes 6 system calls in its l
 
 Each hot function has a form for any x86-64 and one for AVX2, and most string functions one for AVX-512. Mathematics chooses with one branch on a word that is filled in once.
 
-The eleven functions for texts and memory that programs call most have three whole forms, in machine code (`crt/text.s`), and their public names are IFUNCs: the program's start or the loader binds each name to one form, once. The branch this library used before costs one or two of the five to eight cycles that such a call takes. Binding costs a program that uses them a few microseconds at its start, and others nothing. The table is read-only afterwards. The library's own calls go to the forms in `src/string.blood`, which still ask each time: they run before anything is bound, and the smallest programs never ask the processor at all. `check/strings.sh` compares every form with the system's functions.
+The eleven most used text and memory functions have three implementations in `src/bound.blood`. The loader or the program binds each public name to one implementation at startup using IFUNC. Internal calls use `src/string.blood` because some of them run before binding. `check/strings.sh` compares each implementation against the system library.
 
-Why assembly in a library written in Blood: LLVM's code for the first look has an instruction or two more than it needs ([docs/first-look.md](docs/first-look.md)), and most calls take only that look. A build with `TEXT=blood` leaves `crt/text.s` out and takes the same functions, in the same three forms, from `src/bound.blood`. Nothing else changes, and the same checks pass. The text rows of commit e343a5a both ways, in turns on one machine, against the best of glibc, musl and LLVM:
+An earlier build at e343a5a offered a choice between assembly and Blood. The table below compares those two builds on the same machine, alternating between them. Each row compares against the best of glibc, musl and LLVM. [The first look](docs/first-look.md) describes the difference in the generated instructions.
 
 | 241 rows each | with assembly: won, level, lost | without: won, level, lost | time with, as a part of time without |
 |---|--:|--:|--:|

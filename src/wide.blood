@@ -295,6 +295,7 @@ pub fn class_has(name: u64, n: u64, c: u32) -> bool needs { Raw } { let i = clas
 @export("blc_wcstof") pub fn c_wcstof(s: u64, e: u64) -> f32 needs { Raw } { std.f32.from_bits(wide_number(s, e, 0, 3).to_u32()) }
 
 /// The 80-bit form, written to memory as in strtold_to.
+@export("blc_wcstold") pub fn wide_wcstold(s: u64, end: u64) -> Wide needs { Raw } { let r: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut r); c_wcstold_to(s, end, p); ld_wide(p) }
 @export("blc_wcstold_to") @overflow(wrap) pub fn c_wcstold_to(s: u64, end: u64, to: u64) needs { Raw } {
     let n = number_length(s)
     let b = c_malloc(n + 1)

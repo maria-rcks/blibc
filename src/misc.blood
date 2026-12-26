@@ -113,6 +113,13 @@ priv const LOG: u64 = 384          // in Raw.records(): descriptor plus one, opt
     release(f)
     if code >= 0 { c_exit(code) }
 }
+@export("blc_verr_errno") pub fn c_verr_errno(code: i32, kind: i32, fmt: u64, va: u64) needs { Raw } { c_verr_all(code, kind, errno(), fmt, va) }
+@export("blc_verr") pub fn c_verr(code: i32, fmt: u64, va: u64) needs { Raw } { c_verr_all(code, 1, errno(), fmt, va) }
+@export("blc_verrx") pub fn c_verrx(code: i32, fmt: u64, va: u64) needs { Raw } { c_verr_all(code, 0, 0, fmt, va) }
+@export("blc_vwarn") pub fn c_vwarn(fmt: u64, va: u64) needs { Raw } { c_verr_all(-1, 1, errno(), fmt, va) }
+@export("blc_vwarnx") pub fn c_vwarnx(fmt: u64, va: u64) needs { Raw } { c_verr_all(-1, 0, 0, fmt, va) }
+@export("blc_verrc") pub fn c_verrc(code: i32, e: i32, fmt: u64, va: u64) needs { Raw } { c_verr_all(code, 1, e, fmt, va) }
+@export("blc_vwarnc") pub fn c_vwarnc(e: i32, fmt: u64, va: u64) needs { Raw } { c_verr_all(-1, 1, e, fmt, va) }
 /// GNU's error(): flushes standard output, then "PROGRAM: text: reason", and may end the program.
 @export("blc_verror_all") @overflow(wrap) pub fn c_verror_all(code: i32, e: i32, file: u64, line: u32, fmt: u64, va: u64) needs { Raw } {
     let _ = c_fflush(Raw.ld64(Raw.v_stdout()))

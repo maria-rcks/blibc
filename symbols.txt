@@ -291,3 +291,5 @@ __res_hnok res_hnok
 __res_ownok res_ownok
 __res_dnok res_dnok
 __res_mailok res_mailok
+strtof128_l strtof128
+__strtof128_internal strtof128

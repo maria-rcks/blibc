@@ -10,7 +10,7 @@ usage: bare.py IR_FOLDER OUT_FOLDER ALIASES PRIMITIVES...
   program's own `x` wins and the library's inside calls still reach ours.
 - Functions named wide_* have long doubles where Blood has a `Wide`, and those named quad_* a _Float128 for a `Quad`.
 - Functions with a buffer check the stack's canary before they return, as with -fstack-protector-strong.
-- The names in CHOSEN lead to one of three forms, which crt/text.s or src/bound.blood has: the program's start or its loader asks for the
+- The names in CHOSEN lead to one of three forms, which src/bound.blood has: the program's start or its loader asks for the
   processor once, by a resolver (STT_GNU_IFUNC). In this object they are called chosen_x, and `x` is what the library itself and
   the code LLVM makes call: build/build.sh gives both their names when nothing refers to them any more.
 - Functions named *_v3 may use AVX2, and *_v4 AVX-512 too. Everything else runs on any x86-64.
@@ -28,12 +28,12 @@ body = re.compile(r'call fastcc (.+?) @("?blood\$[^"(]+"?)\((.*?)\)')
 sret = re.compile(r'call fastcc (void) @("?blood\$[^"(]+"?)\((ptr [^,]*sret\(.*)\)$')
 names = {}
 # for build/twice.py and the loader, not for programs
-INSIDE = {'fused_now', 'start_loaded', 'place_images', 'open_job', 'thread_leaves', 'backtrace_step'}
+INSIDE = {'fused_now', 'start_loaded', 'place_images', 'open_job', 'thread_leaves', 'backtrace_step', 'verr_errno'}
 # called so often that the jump from the C function to Blood's own counts
 CHOSEN = 'strlen memchr strchr strchrnul memcpy memset memcmp strcmp strncmp strcpy stpcpy'.split()
 FORMS = {f'{n}_v{k}' for n in CHOSEN for k in (1, 3, 4)}
-# called from crt/text.s, or by it
-MACHINE = FORMS | {'memcpy_far', 'memset_far'}
+# bound by IFUNC in chosen.ll
+MACHINE = FORMS
 INSIDE |= MACHINE | {'level'}
 HOT = FORMS | set('malloc free calloc realloc memcpy memset memcmp memchr strlen strchr strchrnul strcmp strncmp strcpy stpcpy'.split())
 

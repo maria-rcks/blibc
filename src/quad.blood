@@ -39,6 +39,7 @@ namespace libc;
     Raw.st64(to, lo)
     Raw.st64(to + 8, hi | sign)
 }
+@export("blc_strtof128") @overflow(wrap) pub fn quad_strtof128(s: u64, end: u64) -> Quad needs { Raw } { let r: [u64; 2] = [0; 2]; let p = Raw.at_u64(mut r); c_strtof128_to(s, end, p); Quad { lo: Raw.ld64(p), hi: Raw.ld64(p + 8) } }
 @export("blc_strtof128_to") @overflow(wrap) pub fn c_strtof128_to(s: u64, end: u64, to: u64) needs { Raw } {
     // the reader for double knows what a number looks like, where it ends, and whether it is 0
     let r = read_float(s)

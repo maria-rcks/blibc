@@ -16,7 +16,7 @@ F(char*,strpbrk,const char*,const char*) F(char*,strstr,const char*,const char*)
 F(char*,stpcpy,char*,const char*) F(char*,strncat,char*,const char*,size_t) F(void*,memccpy,void*,const void*,int,size_t) F(char*,strcasestr,const char*,const char*)
 F(size_t,strlcpy,char*,const char*,size_t) F(char*,strtok_r,char*,const char*,char**) F(char*,strsep,char**,const char*) F(char*,stpncpy,char*,const char*,size_t)
 extern unsigned long my___blibc_test_cpu(unsigned long);
-/* the forms that programs get by name, for each kind of processor: crt/text.s */
+/* the forms that programs get by name, for each kind of processor: src/bound.blood */
 #define FORMS(k) F(size_t,blc_strlen_##k,const char*) F(void*,blc_memchr_##k,const void*,int,size_t) F(char*,blc_strchr_##k,const char*,int) F(char*,blc_strchrnul_##k,const char*,int) \
   F(void*,blc_memcpy_##k,void*,const void*,size_t) F(void*,blc_memset_##k,void*,int,size_t) F(int,blc_memcmp_##k,const void*,const void*,size_t) F(int,blc_strcmp_##k,const char*,const char*) \
   F(int,blc_strncmp_##k,const char*,const char*,size_t) F(char*,blc_strcpy_##k,char*,const char*) F(char*,blc_stpcpy_##k,char*,const char*)
