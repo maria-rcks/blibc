@@ -10,7 +10,17 @@
 set -uo pipefail; cd "$(dirname "$0")/.."; O=$(realpath "$1") N=${2:-5} S=${3:-1} P=${4:-start strings recorded numbers threads heap heapprograms programs debian shared size}
 B=$PWD/out/bench b=$PWD/out/bench/bin; mkdir -p "$B/results" "$B/data"; c=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}; f=${OUT:-$B/results/$(date -u +%Y%m%dT%H%M%S)-$c-set$S.tsv}
 { echo "# commit $c"; echo "# date $(date -u +%FT%TZ)"; echo "# machine $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(nproc) processors, Linux $(uname -r)"; echo "# rounds $N, inputs $S"; for v in "$O"/versions/*; do echo "# $(basename "$v") $(cat "$v")"; done; } >"$f"
-cpu=$(($(nproc) - 3)); has() { [[ " $P " == *" $1 "* ]]; }; add() { sed "s/^/$1\t$2\t$3\t/" >>"$f"; }   # part, processor kind, library, then row and value
+has() { [[ " $P " == *" $1 "* ]]; }; add() { sed "s/^/$1\t$2\t$3\t/" >>"$f"; }   # part, processor kind, library, then row and value
+if has start || has strings || has recorded || has numbers; then
+  # The first allowed CPU may be nonzero, and the list can have gaps.
+  if ! allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status) ||
+     [[ ! $allowed =~ ^([0-9]+)([,-]|$) ]]; then
+    echo "bench/run.sh: cannot determine CPU affinity" >&2
+    exit 1
+  fi
+  cpu=${BASH_REMATCH[1]}
+  echo "# single-CPU benchmarks: CPU $cpu (allowed $allowed)" >>"$f"
+fi
 llvm='^(memcpy|memmove|memset|memcmp|memchr|strlen|strchr|strcmp|strcpy|strstr|snprintf|strtod|strtol|strtoul|sscanf|qsort|exp|log|pow|sin|atan2)(/|$'\t')|^(exp|log|pow|sin|atan2)$'
 # what each library made of a processor that lacks something, by the instructions that ran. Nothing hidden may have run
 if has strings; then for k in best:none avx2:avx512 plain:avx2; do for l in blibc glibc musl llvm; do { "$B/hide" ${k#*:} -look "$b/func.$l" "$S" "" m >"$B/took.$l.${k%:*}" 2>&1 || echo failed >>"$B/took.$l.${k%:*}"; } & done; done; wait
@@ -20,9 +30,11 @@ failed=0
 if has heap; then echo "# heap: fixed iterations per case, split across threads" >>"$f"; fi
 for ((r = 0; r < N; r++)); do
   if has strings; then for k in best:none avx2:avx512 plain:avx2; do for l in blibc glibc musl llvm; do
-    taskset -c $cpu "$B/hide" ${k#*:} "$b/func.$l" "$S" "" m | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add strings ${k%:*} $l; done; done; fi
-  if has recorded && [ -d "$B/calls/tr" ]; then for l in blibc glibc musl llvm; do taskset -c $cpu "$b/replay.$l" "$B"/calls/tr/* | sed 's/\./\//' | { [ $l = llvm ] && grep -v strncmp || cat; } | add recorded best $l; done; fi
-  if has numbers; then for l in blibc glibc musl llvm; do for g in n s p r; do taskset -c $cpu "$b/func.$l" "$S" "" $g; done | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add numbers best $l; done; fi
+    taskset -c "$cpu" "$B/hide" ${k#*:} "$b/func.$l" "$S" "" m | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add strings ${k%:*} $l || exit 1; done; done; fi
+  if has recorded && [ -d "$B/calls/tr" ]; then for l in blibc glibc musl llvm; do
+    taskset -c "$cpu" "$b/replay.$l" "$B"/calls/tr/* | sed 's/\./\//' | { [ $l = llvm ] && grep -v strncmp || cat; } | add recorded best $l || exit 1; done; fi
+  if has numbers; then for l in blibc glibc musl llvm; do
+    for g in n s p r; do taskset -c "$cpu" "$b/func.$l" "$S" "" $g || exit 1; done | { [ $l = llvm ] && grep -E "$llvm" || cat; } | add numbers best $l || exit 1; done; fi
   if has threads; then for l in blibc glibc musl; do "$b/func.$l" "$S" "" t | add threads best $l; done; fi
   if has heap; then
     n=(one-block thousand-live freed-by-others big growing)

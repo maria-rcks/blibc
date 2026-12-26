@@ -2,6 +2,7 @@
    a new random order, because what ran just before changes a program's time;
    for each, a line with the fastest and the median time in microseconds, the median minor faults and median peak memory in
    KB. A word "<file" in a program's text is its input. The programs' output goes to /dev/null.
+   ONE_CPU optionally pins the timer and its children to one CPU in the inherited affinity mask.
    BENCH_SAMPLES optionally names a log for the unsorted measurements of successful programs. */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -18,11 +19,34 @@ static int by(const void *a, const void *b) { double x = *(double *)a, y = *(dou
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
 int main(int c, char **v) {
   if (c < 3 || atoi(v[1]) < 1) return 2;
+  const char *cpu = getenv("ONE_CPU");
+  if (cpu) {
+    char *end;
+    long id = strtol(cpu, &end, 10);
+    if (*cpu < '0' || *cpu > '9' || *end || id < 0 || id >= CPU_SETSIZE) {
+      fprintf(stderr, "spawn: invalid ONE_CPU: %s\n", cpu);
+      return 1;
+    }
+    // Linux can widen a taskset restriction. Check membership before requesting a new mask.
+    cpu_set_t mask, one;
+    if (sched_getaffinity(0, sizeof mask, &mask) < 0) { perror("sched_getaffinity"); return 1; }
+    if (!CPU_ISSET(id, &mask)) {
+      fprintf(stderr, "spawn: CPU %ld outside inherited affinity\n", id);
+      return 1;
+    }
+    CPU_ZERO(&one);
+    CPU_SET(id, &one);
+    if (sched_setaffinity(0, sizeof one, &one) < 0) { perror("sched_setaffinity"); return 1; }
+    if (sched_getaffinity(0, sizeof mask, &mask) < 0) { perror("sched_getaffinity"); return 1; }
+    if (!CPU_EQUAL(&mask, &one)) {
+      fprintf(stderr, "spawn: could not pin to CPU %ld\n", id);
+      return 1;
+    }
+  }
   int runs = atoi(v[1]), n = c - 2;
   size_t count = (size_t)runs * n;
   double *t = calloc(count, sizeof *t), *mem = calloc(count, sizeof *mem), *faults = calloc(count, sizeof *faults);
   int *failed = calloc(n, sizeof *failed);
-  if (getenv("ONE_CPU")) { cpu_set_t one; CPU_ZERO(&one); CPU_SET(atoi(getenv("ONE_CPU")), &one); sched_setaffinity(0, sizeof one, &one); }
   int nul = open("/dev/null", O_RDWR | O_CLOEXEC), out = dup(1); fcntl(out, F_SETFD, FD_CLOEXEC);
   int *order = malloc(sizeof(int) * n);
   if (!t || !mem || !faults || !failed || !order || nul < 0 || out < 0) return 1;
