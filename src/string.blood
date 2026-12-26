@@ -557,14 +557,16 @@ fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(to, c, n) }
 
 /// 1 to 32 bytes.
 @inline(always) @overflow(wrap) fn copy_32(d: u64, s: u64, n: u64) needs { Raw } { if n > 16 { cpe16(d, s, n) } else { copy_small(d, s, n) } }
-/// Both callers have checked the first 64 bytes unless they straddle a page.
+/// The first 64 bytes straddle a page. Find the end before copying.
+@inline(always) @overflow(wrap) fn copy_text_edge_v3(d: u64, s: u64, to_end: bool) -> u64 needs { Raw } {
+    let n = length_v3(s)
+    let start = if n >= 64 { copy_v3(d, s, n + 1) } else { c_memcpy(d, s, n + 1) }
+    if to_end { d + n } else { start }
+}
+@inline(never) fn strcpy_edge_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_edge_v3(d, s, false) }
+@inline(never) fn stpcpy_edge_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_edge_v3(d, s, true) }
+/// The first 64 bytes have already been checked and hold no zero.
 @inline(always) @overflow(wrap) fn copy_text_v3(d: u64, s: u64, to_end: bool) -> u64 needs { Raw } {
-    if !on_page(s, 64) {
-        Raw.rarely()
-        let n = length_v3(s)
-        let _ = if n >= 64 { copy_v3(d, s, n + 1) } else { c_memcpy(d, s, n + 1) }
-        return if to_end { d + n } else { d }
-    }
     Raw.stv32_v3(d, Raw.ldv32_v3(s))
     Raw.stv32_v3(d + 32, Raw.ldv32_v3(s + 32))
     // Align the reads so each stays on one page. The first may repeat bytes already copied.
@@ -594,7 +596,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
             if m != 0 { copy_32(d, s, first32(m) + 1); return d }
             m = Raw.zero32_if_v3(s + 32)
             if m != 0 { copy_64(d, s, 33 + first32(m)); return d }
-        }
+        } else { return strcpy_edge_v3(d, s) }
         return strcpy_v3(d, s)
     }
     strcpy_v1(d, s)
@@ -606,7 +608,7 @@ fn stpcpy_v3(d: u64, s: u64) -> u64 needs { Raw } { copy_text_v3(d, s, true) }
             if m != 0 { let n = first32(m); copy_32(d, s, n + 1); return d + n }
             m = Raw.zero32_if_v3(s + 32)
             if m != 0 { let n = 32 + first32(m); copy_64(d, s, n + 1); return d + n }
-        }
+        } else { return stpcpy_edge_v3(d, s) }
         return stpcpy_v3(d, s)
     }
     stpcpy_v1(d, s)

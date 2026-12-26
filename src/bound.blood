@@ -240,6 +240,8 @@ fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
         if m != 0 { let n = first32(m); copy_32(d, s, n + 1); return if to_end { d + n } else { d } }
         m = Raw.eq32_v3(s + 32, 0)
         if m != 0 { let n = 32 + first32(m); copy_64(d, s, n + 1); return if to_end { d + n } else { d } }
+    } else {
+        return if to_end { stpcpy_edge_v3(d, s) } else { strcpy_edge_v3(d, s) }
     }
     if to_end { stpcpy_v3(d, s) } else { strcpy_v3(d, s) }
 }
