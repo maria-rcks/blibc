@@ -169,7 +169,16 @@ priv const M_EXT: i32 = 32
         while a <= close {
             let b = a
             let depth: u32 = 0
-            while b < close { let c = Raw.ld8(b); if c == 0x5c { b += 2; continue }; if c == 0x28 { depth += 1 }; if c == 0x29 { depth -= 1 }; if c == 0x7c && depth == 0 { break }; b += 1 }
+            while b < close {
+                let c = Raw.ld8(b)
+                if c == 0x5c { b += 2; continue }
+                // As in ext_end, pipes and parentheses inside a set are literal.
+                if c == 0x5b { let (q, _) = in_set(b + 1, 0, 0); if q > 1 && q <= close { b = q; continue } }
+                if c == 0x28 { depth += 1 }
+                if c == 0x29 { depth -= 1 }
+                if c == 0x7c && depth == 0 { break }
+                b += 1
+            }
             if b > close { b = close }
             if pattern_fits(a, b, s, e, inner, start) { any = true; break }
             a = b + 1
