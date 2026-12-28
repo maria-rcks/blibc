@@ -35,7 +35,8 @@ static void suffixes(void) {
 }
 static void path_groups(void) {
   const char *patterns[] = {"@(/)", "@(src/*.c|lib/*.h)", "@(src/)*.c", "@(src/).*.c",
-    "?(src/)one.c", "+(src/)one.c", "*(src/)one.c", "@(*)", "src/*.c", "*.c", 0};
+    "?(src/)one.c", "+(src/)one.c", "*(src/)one.c", "@(*)",
+    "!(src)", "!(src\\/one.c)", "!(src/*.c)", "!(src/one.c|lib/a.h)", "!(*)", "src/*.c", "*.c", 0};
   const char *names[] = {"/", "one.c", "src/one.c", "lib/a.h", "src/.one.c", "src/sub/one.c", "src/src/one.c", 0};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     int f = FNM_EXTMATCH | FNM_PATHNAME;
@@ -54,7 +55,7 @@ static void set_groups(void) {
 }
 static void raw_groups(void) {
   const char *patterns[] = {"@(a\\|b)", "@(a\\)z", "@([\\]|b]|x)", "@(@(a\\|b)|x)",
-    "@(a\\|b)/*", "a\\|b", "a\\)z", "[\\]", 0};
+    "@(a\\|b)/*", "!(a\\|b)", "!(a\\/x)", "a\\|b", "a\\)z", "[\\]", 0};
   const char *names[] = {"", "a\\", "b", "x", "a\\|b", "a\\z", "a)z", "\\", "b]", "]",
     "b/x", "b/.x", "b/x/y", "a\\/x", 0};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {

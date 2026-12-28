@@ -161,7 +161,9 @@ priv const M_EXT: i32 = 32
     let rest = close + 1
     let inner = flags & (M_LEAD ^ -1)
     if (kind == 0x3f || kind == 0x2a) && pattern_fits(rest, pe, s, end, flags, start) { return true }
-    let e = s
+    // A final !(...) excludes whole paths. Only the end can fit the empty
+    // suffix unless M_LEAD permits an earlier match at a slash.
+    let e = if kind == 0x21 && rest == pe && (flags & M_LEAD) == 0 { end } else { s }
     loop {
         // does the group take exactly the text up to e?
         let any = false
@@ -191,7 +193,7 @@ priv const M_EXT: i32 = 32
         }
         if e >= end { return false }
         // A positive alternative can match a slash literally. Its own wildcards
-        // still obey M_PATH, and a negated group must stay within one name.
+        // still obey M_PATH, and other negated groups stop at the slash.
         if (flags & M_PATH) != 0 && Raw.ld8(e) == 0x2f && (kind == 0x21 || find(p, 0x2f, close - p) == 0) { return false }
         let (_, n) = char_at(e)
         e += n
