@@ -23,11 +23,22 @@ static unsigned long long s; static unsigned rnd(unsigned n) { s ^= s << 13; s ^
 static char *pick(char *b, const char *from, int n) { int l = strlen(from), k = rnd(n); for (int i = 0; i < k; i++) b[i] = from[rnd(l)]; b[k] = 0; return b; }
 static char *words(char *b, const char **w, int nw, int n) { *b = 0; int k = rnd(n); while (k--) strcat(b, w[rnd(nw)]); return b; }
 #define W(b, n, ...) words(b, (const char *[]){__VA_ARGS__}, sizeof((const char *[]){__VA_ARGS__}) / sizeof(char *), n)
+static void suffixes(void) {
+  const char *patterns[] = {"*.c", "a*.c", "**.c", "*.test.c", "*a*.c", "*.?", "*.[ch]", "*\\*", "*é", 0};
+  const char *names[] = {"", "c", ".c", ".a.c", "a.c", "a.c.c", "a.c~", "a.C", "a.c/x", "sub/a.c", "é.c", "café", "a*", 0};
+  int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH};
+  for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
+    printf("suffix {%s}{%s}", patterns[p], names[n]);
+    for (size_t f = 0; f < sizeof flags / sizeof *flags; f++) printf(" %d", fnmatch(patterns[p], names[n], flags[f]));
+    puts("");
+  }
+}
 int main(int c, char **v) {
   s = strtoull(v[1], 0, 10) * 0x9e3779b97f4a7c15ull + 1; long n = atol(v[2]); char a[2000], b[2000], d[600]; dup2(1, 2); setvbuf(stdout, 0, _IOFBF, 65536); setvbuf(stderr, 0, _IONBF, 0);
   snprintf(d, 600, "%s/g", v[3]); mkdir(d, 0700); chdir(d); for (const char **f = (const char *[]){"a.c", "b.c", ".hid", "ab", "a b", "x[1]", "z{y}", "A.c", 0}; *f; f++) fclose(fopen(*f, "w")); mkdir("dir", 0700); mkdir("dir/sub", 0700); fclose(fopen("dir/a.c", "w")); fclose(fopen("dir/sub/k.c", "w")); symlink("dir", "lnk"); symlink("nowhere", "dead"); symlink("../dir/sub", "dir/up");
+  suffixes();
   for (long i = 0; i < n; i++) {
-    if (i == n / 2) printf("%s\n", setlocale(LC_ALL, "C.UTF-8"));
+    if (i == n / 2) { printf("%s\n", setlocale(LC_ALL, "C.UTF-8")); suffixes(); }
     /* scanf */
     static const char *conv[] = {"%d", "%i", "%u", "%x", "%o", "%5d", "%3x", "%hd", "%hhd", "%ld", "%lld", "%*d", "%2i", "%s", "%4s", "%c", "%3c", "%[a-f]", "%5[^,]", "%[]x]", "%*[0-9]", "%n", "%%", " ", ",", "x", "%f", "%lf", "%6lf", "%Lf", "%p"}; char f[60] = ""; int nc = 1 + rnd(4), kinds[5]; for (int k = 0; k < nc; k++) { kinds[k] = rnd(31); strcat(f, conv[kinds[k]]); }
     W(a, 8, "12", "-7", "+", "0x", "0x1F", "0", "077", " ", "  ", "\t", "\n", ",", "abc", "def", "x", "]", "%", "1.5", "1e5", "-.25e-3", "inf", "nan", ".", "e", "99999999999", "18446744073709551616", "0b11", "(nil)", "8"); union { long long l; double d; long double L; char s[2000]; } o[5]; memset(o, 0, sizeof o); errno = 0; int r = sscanf(a, f, &o[0], &o[1], &o[2], &o[3], &o[4]); printf("%d {%s}{%s}", r, f, a); for (int k = 0; k < 5; k++) { printf(" "); for (int j = 0; j < 12; j++) printf("%02x", (unsigned char)o[k].s[j]); } puts("");

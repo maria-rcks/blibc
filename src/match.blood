@@ -96,6 +96,20 @@ priv const M_EXT: i32 = 32
                         if (flags & M_PATH) == 0 || (flags & M_LEAD) != 0 && find(s, 0x2f, end - s) != 0 { return true }
                         return find(s, 0x2f, end - s) == 0
                     }
+                    // A literal suffix after a star can only match at the end. ASCII bytes
+                    // always start a character, even when the name itself is UTF-8.
+                    if (flags & (M_PATH | M_LEAD | M_FOLD | M_EXT)) == 0 {
+                        let q = p
+                        while q < pe {
+                            let x = Raw.ld8(q)
+                            if x >= 0x80 || x == 0x2a || x == 0x3f || x == 0x5b || x == 0x5c { break }
+                            q += 1
+                        }
+                        if q == pe {
+                            let k = pe - p
+                            return k <= end - s && compare(p, end - k, k) == 0
+                        }
+                    }
                     star = p
                     from = s
                     continue
