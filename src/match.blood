@@ -227,19 +227,41 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
     }
     mode
 }
+/// In an ASCII pattern, ordinary sets have the same members in either
+/// pass. Leave classes, equivalence classes and collating symbols alone.
+@overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32) -> bool needs { Raw } {
+    let p = p0
+    while p < pe {
+        let c = Raw.ld8(p)
+        if c == 0x5c && (flags & M_RAW) == 0 { p += 2; continue }
+        if c != 0x5b { p += 1; continue }
+        let (q, _) = in_set(p + 1, 0, flags)
+        if q <= 1 { return false }
+        p += 1
+        while p < q {
+            if Raw.ld8(p) == 0x5b {
+                let k = Raw.ld8(p + 1)
+                if k == 0x3a || k == 0x3d || k == 0x2e { return false }
+            }
+            p += 1
+        }
+    }
+    true
+}
 @export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags0: i32) -> i32 needs { Raw } {
     let pe = p + length(p)
     let end = s + length(s)
     let flags = flags0 & (M_BYTES ^ -1)
     // glibc retries a failed character match as bytes. Retry the whole
-    // pattern so a run of ? never mixes character and byte counts. Keep
-    // bracket expressions on their existing character-class path.
+    // pattern so a run of ? never mixes character and byte counts.
     // Extglob with M_LEAD has different prefix rules in the byte matcher.
-    if (flags & (M_EXT | M_LEAD)) != (M_EXT | M_LEAD) && utf8() && find(p, 0x3f, pe - p) != 0 && find(p, 0x5b, pe - p) == 0 {
+    if (flags & (M_EXT | M_LEAD)) != (M_EXT | M_LEAD) && utf8() && find(p, 0x3f, pe - p) != 0 {
         let name = match_encoding(s, end)
         let pat = match_encoding(p, pe)
-        if name < 0 || pat < 0 { flags |= M_BYTES }
-        else if name != 0 || pat != 0 {
+        let brackets = find(p, 0x5b, pe - p) != 0
+        if name < 0 || pat < 0 {
+            if !brackets { flags |= M_BYTES }
+        } else if (name != 0 || pat != 0) && (!brackets || (pat == 0 && simple_sets(p, pe, flags))) {
             if pattern_fits(p, pe, s, end, flags, true) { return 0 }
             flags |= M_BYTES
         }
