@@ -233,7 +233,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
 @overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32, valid_pattern: bool) -> bool needs { Raw } {
     let p = p0
     let multibyte = false
-    let literals = true
+    let byte_safe = true
     while p < pe {
         let c = Raw.ld8(p)
         if c == 0x5c && (flags & M_RAW) == 0 { p += 2; continue }
@@ -248,12 +248,18 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             let x = Raw.ld8(p)
             if x >= 0x80 { multibyte = true }
             // Only an unescaped hyphen between members can start a range.
-            if x == 0x2d && !escaped && p != first && p + 2 != q { literals = false }
+            if x == 0x2d && !escaped && p != first && p + 2 != q {
+                // A separate ASCII digit or same-case letter range has the same endpoints in both passes.
+                let lo = Raw.ld8(first)
+                let hi = Raw.ld8(p + 1)
+                let simple = (lo >= 0x30 && hi <= 0x39) || (lo >= 0x41 && hi <= 0x5a) || (lo >= 0x61 && hi <= 0x7a)
+                if p != first + 1 || p + 3 != q || lo > hi || !simple { byte_safe = false }
+            }
             if x == 0x5b && !escaped {
                 let k = Raw.ld8(p + 1)
                 if k == 0x3d || k == 0x2e { return false }
                 if k == 0x3a {
-                    literals = false
+                    byte_safe = false
                     let end = find(p + 2, 0x3a, q - p - 2)
                     if end == 0 || Raw.ld8(end + 1) != 0x5d || class_named(p + 2, end - p - 2) < 0 { return false }
                     p = end + 2
@@ -264,7 +270,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             p += 1
         }
     }
-    !multibyte || (valid_pattern && literals)
+    !multibyte || (valid_pattern && byte_safe)
 }
 @export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags0: i32) -> i32 needs { Raw } {
     let pe = p + length(p)
