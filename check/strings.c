@@ -40,6 +40,19 @@ static int edges(int mode, char *A, char *B) {
     CK("memcmp of nothing", my_memcmp(a, b, 0), 0); CK("memchr of nothing", my_memchr(a, 'a', 0), 0); CK("memrchr of nothing", my_memrchr(a, 'a', 0), 0); CK("strnlen of nothing", my_strnlen(a, 0), 0);
     CK("strncmp of nothing", my_strncmp(a, b, 0), 0); CK("strncasecmp of nothing", my_strncasecmp(a, b, 0), 0); CK("memcpy of nothing", my_memcpy(a, b, 0), (void *)a); CK("memmove of nothing", my_memmove(a, b, 0), (void *)a);
     CK("memset of nothing", my_memset(a, 1, 0), (void *)a); CK("strncpy of nothing", my_strncpy(a, b, 0), a); CK("stpncpy of nothing", my_stpncpy(a, b, 0), a); CK("memccpy of nothing", my_memccpy(a, b, 1, 0), 0); CK("memmem in nothing", my_memmem(a, 0, "ab", 2), 0); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("memcmp form", form[q].mcmp(a, b, 0), 0); CK("memchr form", form[q].mchr(a, 1, 0), 0); CK("strncmp form", form[q].ncmp(a, b, 0), 0); CK("memcpy form", form[q].cpy(a, b, 0), (void *)a); CK("memset form", form[q].set(a, 1, 0), (void *)a); } }
+  /* A match in the loaded vector can still be outside the requested length. */
+  for (i = 1; i <= 33; i++) for (int j = 0; j < 3; j++) {
+    char *p = j == 0 ? A : j == 1 ? A + 13 : A + N - 34;
+    memset(p, 0x80, 34);
+    for (int q = 0; q < 3; q++) if (taken(q, mode)) {
+      CK("memchr empty mask", form[q].mchr(p, -1, i), 0);
+      p[i] = (char)0xff;
+      CK("memchr past end", form[q].mchr(p, 0x1ff, i), 0);
+      CK("memchr last byte", form[q].mchr(p, -1, i + 1), (void *)(p + i));
+      p[0] = (char)0xff;
+      CK("memchr first byte", form[q].mchr(p, -1, i), (void *)p);
+    }
+  }
   for (i = 1; i <= 600; i++) for (int j = 0; j < 4; j++) { size_t n = i; char *a = j & 1 ? A : A + N - n, *b = j & 2 ? B : B + N - n, x[8] = "xy";
     memset(a, 'a', n); memset(b, 'a', n);
     CK("memcmp", my_memcmp(a, b, n), 0); CK("memchr", my_memchr(a, 'z', n), 0); CK("memrchr", my_memrchr(a, 'z', n), 0); CK("strnlen", my_strnlen(a, n), n); CK("strncmp", my_strncmp(a, b, n), 0); CK("strncasecmp", my_strncasecmp(a, b, n), 0);

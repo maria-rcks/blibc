@@ -198,8 +198,8 @@ fn fill_v4(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
 @export("blc_memchr_v3") @overflow(wrap) pub fn memchr_whole_v3(s: u64, c: i32, n: u64) -> u64 needs { Raw } {
     if n != 0 && on_page(s, 32) {
         let m = Raw.eq32_v3(s, c.to_u8())
-        if m != 0 { let k = first32(m); return if k < n { s + k } else { 0 } }
-        if n <= 32 { return 0 }
+        // first32(0) is 32, outside every search that fits in the first vector.
+        if n <= 32 || m != 0 { let k = first32(m); return if k < n { s + k } else { 0 } }
         return find_more_v3(s, c.to_u8(), n, true)
     }
     find_v3(s, c.to_u8(), n)
