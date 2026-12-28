@@ -255,7 +255,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             if invalid_name && p == next_range {
                 // Leave the first endpoint of a range like a-z or 0-9 for the hyphen check below.
                 let alnum = c_isalnum(x.to_i32()) != 0 && (p + 3 == q || Raw.ld8(p + 1) != 0x2d)
-                if alnum || x == 0x5f || x == 0x2e || (hyphen && edge) { next_range += 1 }
+                if alnum || x == 0x5f || x == 0x2e || x == 0x2b || (hyphen && edge) { next_range += 1 }
             }
             if hyphen && !edge {
                 // Range endpoints must still be ASCII digits or letters of the same case.
