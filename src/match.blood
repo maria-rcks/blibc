@@ -249,18 +249,18 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             if x >= 0x80 { multibyte = true }
             // Only an unescaped hyphen between members can start a range.
             if x == 0x2d && !escaped && p != first && p + 2 != q { literals = false }
-            escaped = x == 0x5c && !escaped && (flags & M_RAW) == 0
-            if x == 0x5b {
-                literals = false
+            if x == 0x5b && !escaped {
                 let k = Raw.ld8(p + 1)
                 if k == 0x3d || k == 0x2e { return false }
                 if k == 0x3a {
+                    literals = false
                     let end = find(p + 2, 0x3a, q - p - 2)
                     if end == 0 || Raw.ld8(end + 1) != 0x5d || class_named(p + 2, end - p - 2) < 0 { return false }
                     p = end + 2
                     continue
                 }
             }
+            escaped = x == 0x5c && !escaped && (flags & M_RAW) == 0
             p += 1
         }
     }
