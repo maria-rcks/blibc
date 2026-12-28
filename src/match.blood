@@ -259,10 +259,9 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let name = match_encoding(s, end)
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0
-        if name < 0 || pat < 0 {
-            if !brackets { flags |= M_BYTES }
-        } else if (name != 0 || pat != 0) && (!brackets || (pat == 0 && simple_sets(p, pe, flags))) {
-            if pattern_fits(p, pe, s, end, flags, true) { return 0 }
+        if (name != 0 || pat != 0) && (!brackets || (pat == 0 && simple_sets(p, pe, flags))) {
+            // Invalid input makes the entire match byte-oriented.
+            if name >= 0 && pat >= 0 && pattern_fits(p, pe, s, end, flags, true) { return 0 }
             flags |= M_BYTES
         }
     }
