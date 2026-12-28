@@ -227,7 +227,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
     }
     mode
 }
-/// In an ASCII pattern, ordinary sets have the same members in either
+/// Ordinary ASCII sets have the same members in either matching
 /// pass. Leave classes, equivalence classes and collating symbols alone.
 @overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32) -> bool needs { Raw } {
     let p = p0
@@ -239,6 +239,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         if q <= 1 { return false }
         p += 1
         while p < q {
+            if Raw.ld8(p) >= 0x80 { return false }
             if Raw.ld8(p) == 0x5b {
                 let k = Raw.ld8(p + 1)
                 if k == 0x3a || k == 0x3d || k == 0x2e { return false }
@@ -259,7 +260,9 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let name = match_encoding(s, end)
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0
-        if (name != 0 || pat != 0) && (!brackets || (pat == 0 && simple_sets(p, pe, flags))) {
+        // UTF-8 literals outside a set are safe to retry on a valid name.
+        let retry_sets = pat == 0 || (pat > 0 && name > 0)
+        if (name != 0 || pat != 0) && (!brackets || (retry_sets && simple_sets(p, pe, flags))) {
             // Invalid input makes the entire match byte-oriented.
             if name >= 0 && pat >= 0 && pattern_fits(p, pe, s, end, flags, true) { return 0 }
             flags |= M_BYTES

@@ -26,9 +26,11 @@ static char *words(char *b, const char **w, int nw, int n) { *b = 0; int k = rnd
 static void suffixes(void) {
   const char *patterns[] = {"*.c", "a*.c", "**.c", "*.test.c", "*a*.c", "*.?", "*.[ch]", "*\\*", "*é",
     "[a]??", "??[a]", "[!a]?", "?[!a]", "\\[??", "??\\[",
-    "[a]?", "[a]???", "???[a]", "\\[???", "???\\[", 0};
+    "[a]?", "[a]???", "???[a]", "\\[???", "???\\[",
+    "é[a]??", "??[a]é", "[a]é??", "??é[a]", "é[!a]?", "?[!a]é", "é\\[??", 0};
   const char *names[] = {"", "c", ".c", ".a.c", "a.c", "a.c.c", "a.c~", "a.C", "a.c/x", "sub/a.c", "é.c", "café", "a*",
-    "é", "aé", "éa", "[é", "é[", "a/\x80", "a\xff", "a\xff" "é", "é\xff" "a", "[\xff" "é", "é\xff[", 0};
+    "é", "aé", "éa", "[é", "é[", "a/\x80", "a\xff", "a\xff" "é", "é\xff" "a", "[\xff" "é", "é\xff[",
+    "éaé", "éé", "aéé", "ééa", "é[é", "éaa", 0};
   int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     printf("suffix {%s}{%s}", patterns[p], names[n]);
