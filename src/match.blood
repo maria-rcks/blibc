@@ -262,8 +262,9 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
     let flags = flags0 & (M_BYTES ^ -1)
     // glibc retries a failed character match as bytes. Retry the whole
     // pattern so a run of ? never mixes character and byte counts.
-    // Extglob with M_LEAD has different prefix rules in the byte matcher.
-    if (flags & (M_EXT | M_LEAD)) != (M_EXT | M_LEAD) && utf8() && find(p, 0x3f, pe - p) != 0 {
+    // Only a possible extended group needs the M_LEAD prefix exception.
+    let leading_ext = (flags & (M_EXT | M_LEAD)) == (M_EXT | M_LEAD)
+    if utf8() && find(p, 0x3f, pe - p) != 0 && (!leading_ext || find(p, 0x28, pe - p) == 0) {
         let name = match_encoding(s, end)
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0

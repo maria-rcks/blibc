@@ -32,8 +32,8 @@ static void suffixes(void) {
     "[[:upper:]]??.o", "[[:lower:]]??.o", 0};
   const char *names[] = {"", "c", ".c", ".a.c", "a.c", "a.c.c", "a.c~", "a.C", "a.c/x", "sub/a.c", "é.c", "café", "a*",
     "é", "aé", "éa", "[é", "é[", "a/\x80", "a\xff", "a\xff" "é", "é\xff" "a", "[\xff" "é", "é\xff[",
-    "éaé", "éé", "aéé", "ééa", "é[é", "éaa", "aé1", "aé.o", "Aé.o", 0};
-  int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH};
+    "éaé", "éé", "aéé", "ééa", "é[é", "éaa", "aé1", "aé.o", "Aé.o", "aé/dir", "éa/file", 0};
+  int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH, FNM_EXTMATCH | FNM_LEADING_DIR};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     printf("suffix {%s}{%s}", patterns[p], names[n]);
     for (size_t f = 0; f < sizeof flags / sizeof *flags; f++) printf(" %d", fnmatch(patterns[p], names[n], flags[f]));
