@@ -24,6 +24,8 @@ static char *pick(char *b, const char *from, int n) { int l = strlen(from), k = 
 static char *words(char *b, const char **w, int nw, int n) { *b = 0; int k = rnd(n); while (k--) strcat(b, w[rnd(nw)]); return b; }
 #define W(b, n, ...) words(b, (const char *[]){__VA_ARGS__}, sizeof((const char *[]){__VA_ARGS__}) / sizeof(char *), n)
 static void suffixes(void) {
+  printf("escaped hyphen %d %d %d\n", fnmatch("[é\\-a]?", "é", 0),
+    fnmatch("[é\\-a]?", "-a", 0), fnmatch("[é\\-a]?", "-a", FNM_NOESCAPE));
   const char *patterns[] = {"*.c", "a*.c", "**.c", "*.test.c", "*a*.c", "*.?", "*.[ch]", "*\\*", "*é",
     "[a]??", "??[a]", "[!a]?", "?[!a]", "\\[??", "??\\[",
     "[a]?", "[a]???", "???[a]", "\\[???", "???\\[",
@@ -31,13 +33,14 @@ static void suffixes(void) {
     "[[:alpha:]]??", "??[[:alpha:]]", "[x[:alpha:]]??", "[a]??[[:digit:]]", "[![:alpha:]]?",
     "[[:upper:]]??.o", "[[:lower:]]??.o", "é[[:alpha:]]??", "é[[:alpha:]]???",
     "[a]?\xff", "[a]??\xff", "[a-z]??\\\xff", "\xff[a]??", "é[a]\xff?", "é[a]\xff??",
-    "[é]?", "?[é]", "[é]??", "??[é]", "[!é]?", "[aé]?", "[\\é]?", "[猫]??", 0};
+    "[é]?", "?[é]", "[é]??", "??[é]", "[!é]?", "[aé]?", "[\\é]?", "[猫]??",
+    "[-é]?", "[é-]?", "?[-é]", "?[é-]", "[!-é]?", "[^é-]?", "[é\\-]?", 0};
   const char *names[] = {"", "c", ".c", ".a.c", "a.c", "a.c.c", "a.c~", "a.C", "a.c/x", "sub/a.c", "é.c", "café", "a*",
     "é", "aé", "éa", "[é", "é[", "a/\x80", "a\xff", "a\xff" "é", "é\xff" "a", "[\xff" "é", "é\xff[",
     "éaé", "éé", "aéé", "ééa", "é[é", "éaa", "aé1", "aé.o", "Aé.o", "aé/dir", "éa/file",
     "éa\xff" "é", "éaé\xff", "éa\xff" "é/dir",
     "aé\xff", "aé\xff/dir", "Aé\xff", "aé\\\xff", "\xff" "aé",
-    "ê", "Ω", "猫", "\xc3" "a", "a\xa9", "é\xff", 0};
+    "ê", "Ω", "猫", "\xc3" "a", "a\xa9", "é\xff", "-é", "é-", "-a", "a-", "-\xff", "\xff-", 0};
   int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH, FNM_EXTMATCH | FNM_LEADING_DIR};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     printf("suffix {%s}{%s}", patterns[p], names[n]);
