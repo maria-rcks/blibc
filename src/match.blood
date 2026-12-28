@@ -176,10 +176,14 @@ priv const M_EXT: i32 = 32
         }
         if kind == 0x21 { if !any && pattern_fits(rest, pe, e, end, flags, start && e == s) { return true } }
         else if any {
-            if pattern_fits(rest, pe, e, end, flags, start && e == s) { return true }
-            if (kind == 0x2a || kind == 0x2b) && e != s && pattern_fits_ext(0x2a, p, pe, e, end, flags, false) { return true }
+            let leading = if e == s { start } else { (flags & M_PATH) != 0 && Raw.ld8(e - 1) == 0x2f }
+            if pattern_fits(rest, pe, e, end, flags, leading) { return true }
+            if (kind == 0x2a || kind == 0x2b) && e != s && pattern_fits_ext(0x2a, p, pe, e, end, flags, leading) { return true }
         }
-        if e >= end || (Raw.ld8(e) == 0x2f && (flags & M_PATH) != 0) { return false }
+        if e >= end { return false }
+        // A positive alternative can match a slash literally. Its own wildcards
+        // still obey M_PATH, and a negated group must stay within one name.
+        if (flags & M_PATH) != 0 && Raw.ld8(e) == 0x2f && (kind == 0x21 || find(p, 0x2f, close - p) == 0) { return false }
         let (_, n) = char_at(e)
         e += n
     }
