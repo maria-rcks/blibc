@@ -24,6 +24,10 @@ static char *pick(char *b, const char *from, int n) { int l = strlen(from), k = 
 static char *words(char *b, const char **w, int nw, int n) { *b = 0; int k = rnd(n); while (k--) strcat(b, w[rnd(nw)]); return b; }
 #define W(b, n, ...) words(b, (const char *[]){__VA_ARGS__}, sizeof((const char *[]){__VA_ARGS__}) / sizeof(char *), n)
 static void suffixes(void) {
+  printf("underscore ranges %d %d %d %d %d %d\n",
+    fnmatch("[a-z_][é]?", "a\xc3" "x", 0), fnmatch("[a-z_][é]?", "_é\xff", 0),
+    fnmatch("[_0-9][é]?", "_\xc3" "x", 0), fnmatch("[é]?[_0-9]", "\xc3\xff" "1", 0),
+    fnmatch("[a-z_0-9][é]?", "1\xa9\xff", 0), fnmatch("[a-z_][é]?", "_éx", 0));
   printf("escaped bracket %d %d %d\n", fnmatch("[\\[:é]?", "é", 0),
     fnmatch("[\\[.é]?", "é", 0), fnmatch("[\\[=é]?", "é", 0));
   printf("escaped hyphen %d %d %d\n", fnmatch("[é\\-a]?", "é", 0),

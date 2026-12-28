@@ -230,7 +230,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
 }
 /// In the byte pass each byte of a UTF-8 literal is a set member.
 /// Keep multibyte sets with ranges or classes on the character path.
-@overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32, valid_pattern: bool) -> bool needs { Raw } {
+@overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32, valid_pattern: bool, invalid_name: bool) -> bool needs { Raw } {
     let p = p0
     let multibyte = false
     let byte_safe = true
@@ -244,13 +244,17 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let first = p
         if Raw.ld8(p) == 0x21 || Raw.ld8(p) == 0x5e { first += 1 }
         let next_range = first
+        let has_range = false
         let escaped = false
         while p < q {
             let x = Raw.ld8(p)
             if x >= 0x80 { multibyte = true }
+            // For invalid names the byte pass also accepts literal underscores alongside ranges.
+            if invalid_name && x == 0x5f && p == next_range { next_range += 1 }
             // Only an unescaped hyphen between members can start a range.
             if x == 0x2d && !escaped && p != first && p + 2 != q {
-                // Accept only consecutive ASCII digit or same-case letter ranges, as in [a-z0-9].
+                // Range endpoints must still be ASCII digits or letters of the same case.
+                has_range = true
                 let lo = Raw.ld8(p - 1)
                 let hi = Raw.ld8(p + 1)
                 let simple = (lo >= 0x30 && hi <= 0x39) || (lo >= 0x41 && hi <= 0x5a) || (lo >= 0x61 && hi <= 0x7a)
@@ -271,7 +275,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             escaped = x == 0x5c && !escaped && (flags & M_RAW) == 0
             p += 1
         }
-        if next_range != first && next_range + 1 != q { byte_safe = false }
+        if has_range && next_range + 1 != q { byte_safe = false }
     }
     !multibyte || (valid_pattern && byte_safe)
 }
@@ -288,7 +292,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0
         // Invalid literal bytes outside a set do not affect how the set is parsed.
-        if (name != 0 || pat != 0) && (!brackets || (name != 0 && simple_sets(p, pe, flags, pat >= 0))) {
+        if (name != 0 || pat != 0) && (!brackets || (name != 0 && simple_sets(p, pe, flags, pat >= 0, name < 0))) {
             // Invalid input makes the entire match byte-oriented.
             if name >= 0 && pat >= 0 && pattern_fits(p, pe, s, end, flags, true) { return 0 }
             flags |= M_BYTES
