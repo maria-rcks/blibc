@@ -30,12 +30,14 @@ static void suffixes(void) {
     "é[a]??", "??[a]é", "[a]é??", "??é[a]", "é[!a]?", "?[!a]é", "é\\[??",
     "[[:alpha:]]??", "??[[:alpha:]]", "[x[:alpha:]]??", "[a]??[[:digit:]]", "[![:alpha:]]?",
     "[[:upper:]]??.o", "[[:lower:]]??.o", "é[[:alpha:]]??", "é[[:alpha:]]???",
-    "[a]?\xff", "[a]??\xff", "[a-z]??\\\xff", "\xff[a]??", "é[a]\xff?", "é[a]\xff??", 0};
+    "[a]?\xff", "[a]??\xff", "[a-z]??\\\xff", "\xff[a]??", "é[a]\xff?", "é[a]\xff??",
+    "[é]?", "?[é]", "[é]??", "??[é]", "[!é]?", "[aé]?", "[\\é]?", "[猫]??", 0};
   const char *names[] = {"", "c", ".c", ".a.c", "a.c", "a.c.c", "a.c~", "a.C", "a.c/x", "sub/a.c", "é.c", "café", "a*",
     "é", "aé", "éa", "[é", "é[", "a/\x80", "a\xff", "a\xff" "é", "é\xff" "a", "[\xff" "é", "é\xff[",
     "éaé", "éé", "aéé", "ééa", "é[é", "éaa", "aé1", "aé.o", "Aé.o", "aé/dir", "éa/file",
     "éa\xff" "é", "éaé\xff", "éa\xff" "é/dir",
-    "aé\xff", "aé\xff/dir", "Aé\xff", "aé\\\xff", "\xff" "aé", 0};
+    "aé\xff", "aé\xff/dir", "Aé\xff", "aé\\\xff", "\xff" "aé",
+    "ê", "Ω", "猫", "\xc3" "a", "a\xa9", "é\xff", 0};
   int flags[] = {0, FNM_PERIOD, FNM_NOESCAPE, FNM_PATHNAME, FNM_LEADING_DIR, FNM_CASEFOLD, FNM_EXTMATCH, FNM_EXTMATCH | FNM_LEADING_DIR};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     printf("suffix {%s}{%s}", patterns[p], names[n]);

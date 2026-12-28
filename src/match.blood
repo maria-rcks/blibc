@@ -69,8 +69,8 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let (v, n) = char_at(p + 2)
         if Raw.ld8(p + 2 + n) == 0x2e && Raw.ld8(p + 3 + n) == 0x5d { return (v, n + 4) }
     }
-    if Raw.ld8(p) == 0x5c && (flags & M_RAW) == 0 && Raw.ld8(p + 1) != 0 { let (v, n) = char_at(p + 1); return (v, n + 1) }
-    char_at(p)
+    if Raw.ld8(p) == 0x5c && (flags & M_RAW) == 0 && Raw.ld8(p + 1) != 0 { let (v, n) = match_char(p + 1, flags); return (v, n + 1) }
+    match_char(p, flags)
 }
 
 @inline(always) @overflow(wrap) fn match_char(p: u64, flags: i32) -> (u32, u64) needs { Raw } {
@@ -228,10 +228,12 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
     }
     mode
 }
-/// ASCII sets and known character classes can use the byte matcher.
-/// Equivalence classes and collating symbols still need character matching.
-@overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32) -> bool needs { Raw } {
+/// In the byte pass each byte of a UTF-8 literal is a set member.
+/// Keep multibyte sets with ranges or classes on the character path.
+@overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32, valid_pattern: bool) -> bool needs { Raw } {
     let p = p0
+    let multibyte = false
+    let literals = true
     while p < pe {
         let c = Raw.ld8(p)
         if c == 0x5c && (flags & M_RAW) == 0 { p += 2; continue }
@@ -240,8 +242,10 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         if q <= 1 { return false }
         p += 1
         while p < q {
-            if Raw.ld8(p) >= 0x80 { return false }
-            if Raw.ld8(p) == 0x5b {
+            let x = Raw.ld8(p)
+            if x >= 0x80 { multibyte = true }
+            if x == 0x2d || x == 0x5b { literals = false }
+            if x == 0x5b {
                 let k = Raw.ld8(p + 1)
                 if k == 0x3d || k == 0x2e { return false }
                 if k == 0x3a {
@@ -254,7 +258,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             p += 1
         }
     }
-    true
+    !multibyte || (valid_pattern && literals)
 }
 @export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags0: i32) -> i32 needs { Raw } {
     let pe = p + length(p)
@@ -269,7 +273,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0
         // Invalid literal bytes outside a set do not affect how the set is parsed.
-        if (name != 0 || pat != 0) && (!brackets || (name != 0 && simple_sets(p, pe, flags))) {
+        if (name != 0 || pat != 0) && (!brackets || (name != 0 && simple_sets(p, pe, flags, pat >= 0))) {
             // Invalid input makes the entire match byte-oriented.
             if name >= 0 && pat >= 0 && pattern_fits(p, pe, s, end, flags, true) { return 0 }
             flags |= M_BYTES
