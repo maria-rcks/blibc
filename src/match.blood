@@ -7,6 +7,7 @@ priv const M_DOT: i32 = 4
 priv const M_LEAD: i32 = 8
 priv const M_FOLD: i32 = 16
 priv const M_EXT: i32 = 32
+priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
 
 /// One character at `p` and how many bytes it takes. A byte that isn't UTF-8 stands for itself, out of
 /// the range of real characters.
@@ -71,6 +72,13 @@ priv const M_EXT: i32 = 32
     char_at(p)
 }
 
+@inline(always) @overflow(wrap) fn match_char(p: u64, flags: i32) -> (u32, u64) needs { Raw } {
+    if (flags & M_BYTES) == 0 { return char_at(p) }
+    let c = Raw.ld8(p).to_u32()
+    // Keep high bytes out of Unicode case folding, just as for invalid bytes.
+    (if c < 0x80 { c } else { 0x40000000 | c }, 1)
+}
+
 /// Whether the text from `s` to `end` fits the pattern from `p0` to `pe`. `start` says a dot here is a leading one.
 @overflow(wrap) fn pattern_fits(p0: u64, pe: u64, s0: u64, end: u64, flags: i32, start0: bool) -> bool needs { Raw } {
     let p = p0
@@ -115,7 +123,7 @@ priv const M_EXT: i32 = 32
                     continue
                 }
             } else if s < end {
-                let (v, n) = char_at(s)
+                let (v, n) = match_char(s, flags)
                 if c == 0x3f {
                     if !dot && !(v == 0x2f && (flags & M_PATH) != 0) { p += 1; ok = true }
                 } else if c == 0x5b {
@@ -126,7 +134,7 @@ priv const M_EXT: i32 = 32
                     // a backslash with nothing behind it fits nothing
                 } else {
                     let esc: u64 = if c == 0x5c && (flags & M_RAW) == 0 && p + 1 < pe { 1 } else { 0 }
-                    let (w, k) = char_at(p + esc)
+                    let (w, k) = match_char(p + esc, flags)
                     if same(w, v, fold) { p += esc + k; ok = true }
                 }
                 if ok { start = v == 0x2f && (flags & M_PATH) != 0; s += n; continue }
@@ -135,7 +143,7 @@ priv const M_EXT: i32 = 32
         else if (flags & M_LEAD) != 0 && Raw.ld8(s) == 0x2f { return true }
         // give the last star one more character
         if star == 0 || from >= end || (Raw.ld8(from) == 0x2f && (flags & M_PATH) != 0) { return false }
-        let (_, n) = char_at(from)
+        let (_, n) = match_char(from, flags)
         from += n
         s = from
         p = star
@@ -202,11 +210,42 @@ priv const M_EXT: i32 = 32
             } else if find(p, 0x2f, close - p) == 0 { return false }
             stop_at_slash = false
         }
-        let (_, n) = char_at(e)
+        let (_, n) = match_char(e, flags)
         e += n
     }
 }
-@export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags: i32) -> i32 needs { Raw } { if pattern_fits(p, p + length(p), s, s + length(s), flags, true) { 0 } else { 1 } }
+/// 0 for ASCII, 1 for multibyte text, -1 for an invalid sequence.
+@overflow(wrap) fn match_encoding(p0: u64, end: u64) -> i32 needs { Raw } {
+    let p = p0
+    let mode: i32 = 0
+    while p < end {
+        if Raw.ld8(p) < 0x80 { p += 1; continue }
+        let (c, n) = char_at(p)
+        if c > 0x10ffff { return -1 }
+        mode = 1
+        p += n
+    }
+    mode
+}
+@export("blc_fnmatch") @overflow(wrap) pub fn c_fnmatch(p: u64, s: u64, flags0: i32) -> i32 needs { Raw } {
+    let pe = p + length(p)
+    let end = s + length(s)
+    let flags = flags0 & (M_BYTES ^ -1)
+    // glibc retries a failed character match as bytes. Retry the whole
+    // pattern so a run of ? never mixes character and byte counts. Keep
+    // bracket expressions on their existing character-class path.
+    // Extglob with M_LEAD has different prefix rules in the byte matcher.
+    if (flags & (M_EXT | M_LEAD)) != (M_EXT | M_LEAD) && utf8() && find(p, 0x3f, pe - p) != 0 && find(p, 0x5b, pe - p) == 0 {
+        let name = match_encoding(s, end)
+        let pat = match_encoding(p, pe)
+        if name < 0 || pat < 0 { flags |= M_BYTES }
+        else if name != 0 || pat != 0 {
+            if pattern_fits(p, pe, s, end, flags, true) { return 0 }
+            flags |= M_BYTES
+        }
+    }
+    if pattern_fits(p, pe, s, end, flags, true) { 0 } else { 1 }
+}
 
 // --- glob: glob_t is a count, the list, how many empty places come first, flags, and five functions
 

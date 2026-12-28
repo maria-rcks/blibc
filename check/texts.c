@@ -38,8 +38,10 @@ static void path_groups(void) {
     "?(src/)one.c", "+(src/)one.c", "*(src/)one.c", "@(*)",
     "!(src)", "!(src\\/one.c)", "!(src/*.c)", "!(src/one.c|lib/a.h)", "!(*)",
     "!(src).c", "!(src/one).c", "!(src)/one.c", "!(src/*).c", "!(src)\\.c", "!(src)*", "!(src)?",
-    "!(src)[ch]", "!(src)/*.c", "!(src)?one.c", "!(src)*.c", "src/*.c", "*.c", 0};
-  const char *names[] = {"/", "one.c", "src/one.c", "lib/a.h", "src/.one.c", "src/sub/one.c", "src/src/one.c", 0};
+    "!(src)[ch]", "!(src)/*.c", "!(src)?one.c", "!(src)*.c", "src/*.c", "*.c",
+    "!(b)??", "a/?", "a/??", "a/???", "a/????", 0};
+  const char *names[] = {"/", "one.c", "src/one.c", "lib/a.h", "src/.one.c", "src/sub/one.c", "src/src/one.c",
+    "a/é", "a/K", "a/🌼", "a/éé", "a/\x80", "a/\xe2\x82", "a/\xff" "é", 0};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     int f = FNM_EXTMATCH | FNM_PATHNAME;
     printf("path {%s}{%s} %d %d\n", patterns[p], names[n], fnmatch(patterns[p], names[n], f), fnmatch(patterns[p], names[n], f | FNM_PERIOD));
