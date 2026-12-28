@@ -37,7 +37,8 @@ static void path_groups(void) {
   const char *patterns[] = {"@(/)", "@(src/*.c|lib/*.h)", "@(src/)*.c", "@(src/).*.c",
     "?(src/)one.c", "+(src/)one.c", "*(src/)one.c", "@(*)",
     "!(src)", "!(src\\/one.c)", "!(src/*.c)", "!(src/one.c|lib/a.h)", "!(*)",
-    "!(src).c", "!(src/one).c", "!(src)/one.c", "!(src/*).c", "!(src)\\.c", "src/*.c", "*.c", 0};
+    "!(src).c", "!(src/one).c", "!(src)/one.c", "!(src/*).c", "!(src)\\.c", "!(src)*", "!(src)?",
+    "!(src)[ch]", "!(src)/*.c", "!(src)?one.c", "!(src)*.c", "src/*.c", "*.c", 0};
   const char *names[] = {"/", "one.c", "src/one.c", "lib/a.h", "src/.one.c", "src/sub/one.c", "src/src/one.c", 0};
   for (int p = 0; patterns[p]; p++) for (int n = 0; names[n]; n++) {
     int f = FNM_EXTMATCH | FNM_PATHNAME;
