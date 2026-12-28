@@ -268,8 +268,8 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         let name = match_encoding(s, end)
         let pat = match_encoding(p, pe)
         let brackets = find(p, 0x5b, pe - p) != 0
-        // UTF-8 literals outside a set are safe to retry on a valid name.
-        let retry_sets = pat == 0 || (pat > 0 && name > 0)
+        // A valid pattern can match an invalid name directly as bytes.
+        let retry_sets = pat >= 0 && name != 0
         if (name != 0 || pat != 0) && (!brackets || (retry_sets && simple_sets(p, pe, flags))) {
             // Invalid input makes the entire match byte-oriented.
             if name >= 0 && pat >= 0 && pattern_fits(p, pe, s, end, flags, true) { return 0 }
