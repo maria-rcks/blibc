@@ -253,10 +253,10 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             // A hyphen at either edge is literal, including after a negation marker.
             let hyphen = x == 0x2d && !escaped
             let edge = p == first || p + 2 == q
-            if p == next_range {
-                // Leave the first endpoint of a range like a-z or 0-9 for the hyphen check below.
+            if p == next_range || (escaped && p == next_range + 1) {
+                // An escaped alphanumeric literal consumes both bytes. Leave range endpoints for the hyphen check.
                 let alnum = c_isalnum(x.to_i32()) != 0 && (p + 3 == q || Raw.ld8(p + 1) != 0x2d)
-                if alnum || x == 0x5f || x == 0x2e || x == 0x2b || (hyphen && edge) { next_range += 1 }
+                if alnum || (!escaped && (x == 0x5f || x == 0x2e || x == 0x2b || (hyphen && edge))) { next_range = p + 1 }
             }
             if hyphen && !edge {
                 // Range endpoints must still be ASCII digits or letters of the same case.
