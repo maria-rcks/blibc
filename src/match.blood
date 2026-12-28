@@ -249,8 +249,8 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         while p < q {
             let x = Raw.ld8(p)
             if x >= 0x80 { multibyte = true }
-            // For invalid names the byte pass also accepts literal underscores alongside ranges.
-            if invalid_name && x == 0x5f && p == next_range { next_range += 1 }
+            // For invalid names the byte pass also accepts literal underscores and dots alongside ranges.
+            if invalid_name && (x == 0x5f || x == 0x2e) && p == next_range { next_range += 1 }
             // Only an unescaped hyphen between members can start a range.
             if x == 0x2d && !escaped && p != first && p + 2 != q {
                 // Range endpoints must still be ASCII digits or letters of the same case.
