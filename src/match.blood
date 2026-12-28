@@ -243,17 +243,19 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
         p += 1
         let first = p
         if Raw.ld8(p) == 0x21 || Raw.ld8(p) == 0x5e { first += 1 }
+        let next_range = first
         let escaped = false
         while p < q {
             let x = Raw.ld8(p)
             if x >= 0x80 { multibyte = true }
             // Only an unescaped hyphen between members can start a range.
             if x == 0x2d && !escaped && p != first && p + 2 != q {
-                // A separate ASCII digit or same-case letter range has the same endpoints in both passes.
-                let lo = Raw.ld8(first)
+                // Accept only consecutive ASCII digit or same-case letter ranges, as in [a-z0-9].
+                let lo = Raw.ld8(p - 1)
                 let hi = Raw.ld8(p + 1)
                 let simple = (lo >= 0x30 && hi <= 0x39) || (lo >= 0x41 && hi <= 0x5a) || (lo >= 0x61 && hi <= 0x7a)
-                if p != first + 1 || p + 3 != q || lo > hi || !simple { byte_safe = false }
+                if p != next_range + 1 || lo > hi || !simple { byte_safe = false }
+                next_range = p + 2
             }
             if x == 0x5b && !escaped {
                 let k = Raw.ld8(p + 1)
@@ -269,6 +271,7 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             escaped = x == 0x5c && !escaped && (flags & M_RAW) == 0
             p += 1
         }
+        if next_range != first && next_range + 1 != q { byte_safe = false }
     }
     !multibyte || (valid_pattern && byte_safe)
 }
