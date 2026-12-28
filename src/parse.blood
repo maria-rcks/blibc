@@ -353,7 +353,13 @@ pub fn way_for(neg: bool) -> u32 needs { Raw } { let now = rounding_now(); if no
             if b == above && b != 0x10000000000000 { return (b | sign, end) }
             if !on_a_tie(w, q) { return (0, 0) }
             // those 19 lie exactly between two doubles: any other digit but zeros decides
-            while is_digit(Raw.ld8(z)) || (Raw.ld8(z) == 0x2e && z < p) { if Raw.ld8(z) != 0x30 && Raw.ld8(z) != 0x2e { return (above | sign, end) }; z += 1 }
+            // The first scan already bounded the digits and optional point by p.
+            while z + 8 <= p && Raw.ld64(z) == 0x3030303030303030 { z += 8 }
+            while z < p {
+                let d = Raw.ld8(z)
+                if d != 0x30 && d != 0x2e { return (above | sign, end) }
+                z += 1
+            }
             return (b | sign, end)
         }
     }

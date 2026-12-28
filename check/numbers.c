@@ -42,6 +42,16 @@ static void seeds(unsigned q) {
 }
 int main(int c, char **v) { seeds(atoi(v[1]));
   s = strtoull(v[1], 0, 10) * 0x9e3779b97f4a7c15ull + 1; long n = atol(v[2]); static char f[64], b[12000]; char *e;
+  /* After the first 19 digits, a single nonzero digit can still break a tie. */
+  static const char *ties[] = {
+    "9007199254740992.9999999999999999999999", "9007199254740993.0000000000000000000",
+    "9007199254740993.0000000000100000000!", "-9007199254740993.00000000000000000001",
+    "900719925474099300000000000.000e-11", "900719925474099300000000000.001e-11",
+    "9007199254740993.00000000000.1", "9007199254740993.00000000000e+", 0};
+  for (int i = 0; ties[i]; i++) {
+    errno = 0; double x = strtod(ties[i], &e); int err = errno;
+    printf("tie %a %d %d\n", x, (int)(e - ties[i]), err);
+  }
   static const char *il[] = {"hh", "h", "", "l", "ll", "z", "j", "t"};
   for (long i = 0; i < n; i++) {
     double d = rd(); fmt(f, "", "eEfFgGaA"); int k = quirk(f, d) ? strcpy(b, "skip"), 0 : snprintf(b, sizeof b, f, d); printf("%s|%d|%s\n", f, k, b);
