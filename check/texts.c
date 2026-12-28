@@ -24,6 +24,10 @@ static char *pick(char *b, const char *from, int n) { int l = strlen(from), k = 
 static char *words(char *b, const char **w, int nw, int n) { *b = 0; int k = rnd(n); while (k--) strcat(b, w[rnd(nw)]); return b; }
 #define W(b, n, ...) words(b, (const char *[]){__VA_ARGS__}, sizeof((const char *[]){__VA_ARGS__}) / sizeof(char *), n)
 static void suffixes(void) {
+  printf("digit literals %d %d %d %d %d %d\n",
+    fnmatch("[a-z0][é]?", "0\xc3" "x", 0), fnmatch("[0a-z][é]?", "a\xc3" "x", 0),
+    fnmatch("[a-z0][é]?", "0é\xff", 0), fnmatch("[é]?[0a-z]", "\xc3\xff" "0", 0),
+    fnmatch("[a-z00-9][é]?", "1\xa9\xff", 0), fnmatch("[a-z0][é]?", "0éx", 0));
   printf("hyphen ranges %d %d %d %d %d %d\n",
     fnmatch("[a-z-][é]?", "-\xc3" "x", 0), fnmatch("[-a-z][é]?", "a\xc3" "x", 0),
     fnmatch("[a-z-][é]?", "aé\xff", 0), fnmatch("[!-a-z][é]?", "-\xc3" "x", 0),

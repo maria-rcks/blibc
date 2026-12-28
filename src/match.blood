@@ -252,7 +252,11 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             // A hyphen at either edge is literal, including after a negation marker.
             let hyphen = x == 0x2d && !escaped
             let edge = p == first || p + 2 == q
-            if invalid_name && p == next_range && (x == 0x5f || x == 0x2e || (hyphen && edge)) { next_range += 1 }
+            if invalid_name && p == next_range {
+                // Leave the first digit of a range like 0-9 for the hyphen check below.
+                let digit = is_digit(x) && (p + 3 == q || Raw.ld8(p + 1) != 0x2d)
+                if digit || x == 0x5f || x == 0x2e || (hyphen && edge) { next_range += 1 }
+            }
             if hyphen && !edge {
                 // Range endpoints must still be ASCII digits or letters of the same case.
                 has_range = true
