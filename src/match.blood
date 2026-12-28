@@ -85,13 +85,13 @@ priv const M_EXT: i32 = 32
         let dot = start && s < end && Raw.ld8(s) == 0x2e && (flags & M_DOT) != 0
         if p < pe {
             let c = Raw.ld8(p)
-            if (flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28 && (c == 0x3f || c == 0x2a || c == 0x2b || c == 0x40 || c == 0x21) && ext_end(p + 2, pe) != 0 {
+            if (flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28 && (c == 0x3f || c == 0x2a || c == 0x2b || c == 0x40 || c == 0x21) && ext_end(p + 2, pe, flags) != 0 {
                 if pattern_fits_ext(c, p + 2, pe, s, end, flags, start) { return true }
             } else if c == 0x2a {
                 if !dot {
                     // this one is a star, whatever follows. One that begins a group is not, if the group has an end
                     p += 1
-                    while p < pe && Raw.ld8(p) == 0x2a && !((flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28 && ext_end(p + 2, pe) != 0) { p += 1 }
+                    while p < pe && Raw.ld8(p) == 0x2a && !((flags & M_EXT) != 0 && p + 1 < pe && Raw.ld8(p + 1) == 0x28 && ext_end(p + 2, pe, flags) != 0) { p += 1 }
                     if p == pe {
                         if (flags & M_PATH) == 0 || (flags & M_LEAD) != 0 && find(s, 0x2f, end - s) != 0 { return true }
                         return find(s, 0x2f, end - s) == 0
@@ -143,13 +143,13 @@ priv const M_EXT: i32 = 32
     }
 }
 /// Where the group that starts at `p` closes, or 0.
-@overflow(wrap) fn ext_end(p0: u64, pe: u64) -> u64 needs { Raw } {
+@overflow(wrap) fn ext_end(p0: u64, pe: u64, flags: i32) -> u64 needs { Raw } {
     let depth: u32 = 1
     let p = p0
     while p < pe {
         let c = Raw.ld8(p)
-        if c == 0x5c && p + 1 < pe { p += 2; continue }
-        if c == 0x5b { let (q, _) = in_set(p + 1, 0, 0); if q > 1 { p = q; continue } }
+        if c == 0x5c && (flags & M_RAW) == 0 && p + 1 < pe { p += 2; continue }
+        if c == 0x5b { let (q, _) = in_set(p + 1, 0, flags & M_RAW); if q > 1 { p = q; continue } }
         if c == 0x28 { depth += 1 }
         if c == 0x29 { depth -= 1; if depth == 0 { return p } }
         p += 1
@@ -157,7 +157,7 @@ priv const M_EXT: i32 = 32
     0
 }
 @overflow(wrap) fn pattern_fits_ext(kind: u8, p: u64, pe: u64, s: u64, end: u64, flags: i32, start: bool) -> bool needs { Raw } {
-    let close = ext_end(p, pe)
+    let close = ext_end(p, pe, flags)
     let rest = close + 1
     let inner = flags & (M_LEAD ^ -1)
     if (kind == 0x3f || kind == 0x2a) && pattern_fits(rest, pe, s, end, flags, start) { return true }
@@ -171,9 +171,9 @@ priv const M_EXT: i32 = 32
             let depth: u32 = 0
             while b < close {
                 let c = Raw.ld8(b)
-                if c == 0x5c { b += 2; continue }
+                if c == 0x5c && (flags & M_RAW) == 0 { b += 2; continue }
                 // As in ext_end, pipes and parentheses inside a set are literal.
-                if c == 0x5b { let (q, _) = in_set(b + 1, 0, 0); if q > 1 && q <= close { b = q; continue } }
+                if c == 0x5b { let (q, _) = in_set(b + 1, 0, flags & M_RAW); if q > 1 && q <= close { b = q; continue } }
                 if c == 0x28 { depth += 1 }
                 if c == 0x29 { depth -= 1 }
                 if c == 0x7c && depth == 0 { break }
