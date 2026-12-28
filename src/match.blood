@@ -161,6 +161,7 @@ priv const M_EXT: i32 = 32
     let rest = close + 1
     let inner = flags & (M_LEAD ^ -1)
     if (kind == 0x3f || kind == 0x2a) && pattern_fits(rest, pe, s, end, flags, start) { return true }
+    let stop_at_slash = (flags & M_PATH) != 0
     // A final !(...) excludes whole paths. Only the end can fit the empty
     // suffix unless M_LEAD permits an earlier match at a slash.
     let e = if kind == 0x21 && rest == pe && (flags & M_LEAD) == 0 { end } else { s }
@@ -192,9 +193,22 @@ priv const M_EXT: i32 = 32
             if (kind == 0x2a || kind == 0x2b) && e != s && pattern_fits_ext(0x2a, p, pe, e, end, flags, leading) { return true }
         }
         if e >= end { return false }
-        // A positive alternative can match a slash literally. Its own wildcards
-        // still obey M_PATH, and other negated groups stop at the slash.
-        if (flags & M_PATH) != 0 && Raw.ld8(e) == 0x2f && (kind == 0x21 || find(p, 0x2f, close - p) == 0) { return false }
+        if stop_at_slash && Raw.ld8(e) == 0x2f {
+            if kind == 0x21 {
+                // A top-level !(...) before a literal suffix may span slashes.
+                // Nested alternatives end at | or ), and a ( in the remaining
+                // pattern could open another group.
+                if (flags & M_LEAD) != 0 || Raw.ld8(pe) != 0 || find(p, 0x28, pe - p) != 0 { return false }
+                let q = rest
+                while q < pe {
+                    let c = Raw.ld8(q)
+                    if c == 0x2a || c == 0x3f || c == 0x5b { return false }
+                    if c == 0x5c && (flags & M_RAW) == 0 { q += 1 }
+                    q += 1
+                }
+            } else if find(p, 0x2f, close - p) == 0 { return false }
+            stop_at_slash = false
+        }
         let (_, n) = char_at(e)
         e += n
     }
