@@ -47,7 +47,8 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             if Raw.ld8(q) == 0 && kind == 0x2e { return (1, false) }
             if Raw.ld8(q) != 0 {
                 if kind == 0x3a {
-                    if class_has(p + 2, q - p - 2, c) || (fold && (class_has(p + 2, q - p - 2, upper_char(c)) || class_has(p + 2, q - p - 2, lower_char(c)))) { found = true }
+                    // Test the original character for class membership even under M_FOLD.
+                    if class_has(p + 2, q - p - 2, c) { found = true }
                     p = q + 2
                     continue
                 }
@@ -227,8 +228,8 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
     }
     mode
 }
-/// Ordinary ASCII sets have the same members in either matching
-/// pass. Leave classes, equivalence classes and collating symbols alone.
+/// ASCII sets and known character classes can use the byte matcher.
+/// Equivalence classes and collating symbols still need character matching.
 @overflow(wrap) fn simple_sets(p0: u64, pe: u64, flags: i32) -> bool needs { Raw } {
     let p = p0
     while p < pe {
@@ -242,7 +243,13 @@ priv const M_BYTES: i32 = 64       // internal byte pass for fnmatch
             if Raw.ld8(p) >= 0x80 { return false }
             if Raw.ld8(p) == 0x5b {
                 let k = Raw.ld8(p + 1)
-                if k == 0x3a || k == 0x3d || k == 0x2e { return false }
+                if k == 0x3d || k == 0x2e { return false }
+                if k == 0x3a {
+                    let end = find(p + 2, 0x3a, q - p - 2)
+                    if end == 0 || Raw.ld8(end + 1) != 0x5d || class_named(p + 2, end - p - 2) < 0 { return false }
+                    p = end + 2
+                    continue
+                }
             }
             p += 1
         }
