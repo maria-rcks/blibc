@@ -60,6 +60,19 @@ static int edges(int mode, char *A, char *B) {
     CK("memset return", form[1].set(p, c, i), p);
     CK("memset range", memcmp(p - 1, B, i + offset + 1), 0);
   }
+  /* Exercise the AVX2 loop and the switch to rep stosb with and without ERMS. */
+  if (mode == 1 || mode == 2) {
+    static char got[32769 + 65], want[sizeof got];
+    const int lengths[] = {2047, 2048, 2049, 32767, 32768, 32769};
+    for (i = 0; i < (long)(sizeof lengths / sizeof lengths[0]); i++) for (int offset = 1; offset <= 64; offset++) {
+      int n = lengths[i], c = -offset;
+      memset(got, 0x5a, sizeof got);
+      memset(want, 0x5a, sizeof want);
+      memset(want + offset, c, n);
+      CK("wide memset return", form[1].set(got + offset, c, n), got + offset);
+      CK("wide memset range", memcmp(got, want, sizeof got), 0);
+    }
+  }
   /* A match in the loaded vector can still be outside the requested length. */
   for (i = 1; i <= 33; i++) for (int j = 0; j < 3; j++) {
     char *p = j == 0 ? A : j == 1 ? A + 13 : A + N - 34;

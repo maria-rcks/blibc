@@ -501,7 +501,8 @@ fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(to, c, n) }
     Raw.set32_v3(d + n - 128, c)
     Raw.set32_v3(d + n - 96, c)
     if n <= 256 { return d }
-    if n >= 2048 && (Raw.ld64(Raw.g()) & CPU_ERMS) != 0 {
+    // Keep medium fills on the aligned vector loop. The startup cost of rep stosb dominates at 2 KiB.
+    if n > 32768 && (Raw.ld64(Raw.g()) & CPU_ERMS) != 0 {
         let skip = 32 - (d & 31)
         Raw.stosb(d + skip, c, n - skip)
         return d
