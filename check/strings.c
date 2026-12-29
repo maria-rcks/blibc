@@ -50,6 +50,16 @@ static int edges(int mode, char *A, char *B) {
     CK("strchr low byte", form[1].chr(p, 0x1ff), j < i ? p + j : NULL);
     CK("strchr zero", form[1].chr(p, 256), p + i);
   }
+  /* Check both ends of the overlapping AVX2 stores, including the 64-byte handoff. */
+  if (taken(1, mode)) for (i = 63; i <= 257; i++) for (int offset = 0; offset < 64; offset++) {
+    char *p = A + N - i - offset;
+    int c = (i + offset) | 0x700;
+    memset(p - 1, 0x5a, i + offset + 1);
+    memset(B, 0x5a, i + offset + 1);
+    memset(B + 1, c, i);
+    CK("memset return", form[1].set(p, c, i), p);
+    CK("memset range", memcmp(p - 1, B, i + offset + 1), 0);
+  }
   /* A match in the loaded vector can still be outside the requested length. */
   for (i = 1; i <= 33; i++) for (int j = 0; j < 3; j++) {
     char *p = j == 0 ? A : j == 1 ? A + 13 : A + N - 34;

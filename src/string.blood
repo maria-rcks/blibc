@@ -490,10 +490,11 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(to, c, n) }
 @inline(always) @overflow(wrap) fn fill_wide(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
     let d = Raw.same(to)
+    // Write each 64-byte end in order. Interleaving the two pairs slows unaligned fills.
     Raw.set32_v3(d, c)
-    Raw.set32_v3(d + n - 32, c)
     Raw.set32_v3(d + 32, c)
     Raw.set32_v3(d + n - 64, c)
+    Raw.set32_v3(d + n - 32, c)
     if n <= 128 { return d }
     Raw.set32_v3(d + 64, c)
     Raw.set32_v3(d + 96, c)
