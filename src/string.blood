@@ -69,6 +69,9 @@ fn length_v3(s: u64) -> u64 needs { Raw } { length_wide(s) }
     // some of these were looked at before, and hold no zero
     p = (p + 32) & 0xffffffffffffff80
     while any128_v3(p, 0) == 0 { p += 128 }
+    let first = Raw.eq32_v3(p, 0)
+    if first != 0 { return p - s + first32(first) }
+    p += 32
     loop {
         let m = Raw.eq32_v3(p, 0)
         if m != 0 { return p - s + first32(m) }

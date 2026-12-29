@@ -63,6 +63,18 @@ static int edges(int mode, char *A, char *B) {
     CK("strcmp", my_strcmp(a, b), 0); CK("strncmp", my_strncmp(a, b, -1), 0); CK("strcasecmp", my_strcasecmp(a, b), 0); CK("strspn", my_strspn(a, "a"), l); CK("strcspn", my_strcspn(a, "xyz"), l); CK("strpbrk", my_strpbrk(a, "xyz"), 0); CK("strstr", my_strstr(a, x), 0); CK("strcasestr", my_strcasestr(a, x), 0);
     CK("stpcpy", my_stpcpy(b, a), b + l); CK("strlcpy", my_strlcpy(b, a, n), l); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("strlen form", form[q].len(a), l); CK("strchr form", form[q].chr(a, 'z'), 0); CK("strchrnul form", form[q].nul(a, 'z'), a + l); CK("memchr form", form[q].mchr(a, 0, -1), (void *)(a + l)); CK("strcmp form", form[q].cmp(a, b), 0); CK("strncmp form", form[q].ncmp(a, b, -1), 0); CK("strcpy form", form[q].scpy(b, a), b); CK("stpcpy form", form[q].stp(b, a), b + l); CK("memset form", form[q].set(b, 'q', n), (void *)b); memcpy(b, a, n); }
     my_memset(a, 'q', n); CK("memset", a[0] == 'q' && a[n - 1] == 'q', 1); }
+  /* Put the first zero in each vector, with earlier zeros before the string
+     and later zeros in the same block. The last block ends at the guard. */
+  if (taken(1, mode)) for (i = 0; i < 128; i++) {
+    char *a = A + N - 512 + i;
+    memset(a - 128, 0, 128);
+    memset(a, 0xff, 384 - i);
+    memset(A + N - 128, 0, 128);
+    for (int k = 0; k < 128; k++) {
+      CK("strlen first zero in block", form[1].len(a), (size_t)(384 - i + k));
+      a[384 - i + k] = (char)0xff;
+    }
+  }
   /* two blocks, one of which ends at the edge while the other lies anywhere */
   for (i = 1; i <= 330; i++) for (int o = 0; o < 64; o++) for (int j = 0; j < 2; j++) { size_t n = i; char *a = A + N - n, *b = B + 4096 - n / 2 - o, *t = a; memset(a, 'a', n); memset(b, 'a', n); b[n] = 'c'; if (j) a = b, b = t;
     CK("memcmp", my_memcmp(a, b, n), 0); CK("strncmp", my_strncmp(a, b, n), 0); CK("strncasecmp", my_strncasecmp(a, b, n), 0); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("memcmp form", form[q].mcmp(a, b, n), 0); CK("strncmp form", form[q].ncmp(a, b, n), 0); }
