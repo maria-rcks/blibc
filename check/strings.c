@@ -40,6 +40,16 @@ static int edges(int mode, char *A, char *B) {
     CK("memcmp of nothing", my_memcmp(a, b, 0), 0); CK("memchr of nothing", my_memchr(a, 'a', 0), 0); CK("memrchr of nothing", my_memrchr(a, 'a', 0), 0); CK("strnlen of nothing", my_strnlen(a, 0), 0);
     CK("strncmp of nothing", my_strncmp(a, b, 0), 0); CK("strncasecmp of nothing", my_strncasecmp(a, b, 0), 0); CK("memcpy of nothing", my_memcpy(a, b, 0), (void *)a); CK("memmove of nothing", my_memmove(a, b, 0), (void *)a);
     CK("memset of nothing", my_memset(a, 1, 0), (void *)a); CK("strncpy of nothing", my_strncpy(a, b, 0), a); CK("stpncpy of nothing", my_stpncpy(a, b, 0), a); CK("memccpy of nothing", my_memccpy(a, b, 1, 0), 0); CK("memmem in nothing", my_memmem(a, 0, "ab", 2), 0); for (int q = 0; q < 3; q++) if (taken(q, mode)) { CK("memcmp form", form[q].mcmp(a, b, 0), 0); CK("memchr form", form[q].mchr(a, 1, 0), 0); CK("strncmp form", form[q].ncmp(a, b, 0), 0); CK("memcpy form", form[q].cpy(a, b, 0), (void *)a); CK("memset form", form[q].set(a, 1, 0), (void *)a); } }
+  /* Place the match and terminator in every order across the first two AVX2 vectors. */
+  if (taken(1, mode)) for (i = 0; i < 64; i++) for (int j = 0; j < 64; j++) {
+    char *p = A + N - 64;
+    memset(p, 'x', 64);
+    p[j] = (char)0xff;
+    p[i] = 0;
+    CK("strchr before zero", form[1].chr(p, -1), j < i ? p + j : NULL);
+    CK("strchr low byte", form[1].chr(p, 0x1ff), j < i ? p + j : NULL);
+    CK("strchr zero", form[1].chr(p, 256), p + i);
+  }
   /* A match in the loaded vector can still be outside the requested length. */
   for (i = 1; i <= 33; i++) for (int j = 0; j < 3; j++) {
     char *p = j == 0 ? A : j == 1 ? A + 13 : A + N - 34;
