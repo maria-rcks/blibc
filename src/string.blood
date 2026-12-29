@@ -487,9 +487,9 @@ pub fn last_byte(s: u64, c: u8) -> u64 needs { Raw } { find_last(s, c, length(s)
 }
 @inline(always) pub fn fill(d: u64, c: u8, n: u64) -> u64 needs { Raw } { c_memset(d, c.to_i32(), n) }
 /// More than 64 bytes.
-fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(to, c, n) }
-@inline(always) @overflow(wrap) fn fill_wide(to: u64, c: u8, n: u64) -> u64 needs { Raw } {
-    let d = Raw.same(to)
+/// Keep the tail jump for callers of fill_v3. The bound AVX2 entry inlines fill_wide directly.
+fn fill_v3(to: u64, c: u8, n: u64) -> u64 needs { Raw } { fill_wide(Raw.same(to), c, n) }
+@inline(always) @overflow(wrap) fn fill_wide(d: u64, c: u8, n: u64) -> u64 needs { Raw } {
     // Write each 64-byte end in order. Interleaving the two pairs slows unaligned fills.
     Raw.set32_v3(d, c)
     Raw.set32_v3(d + 32, c)

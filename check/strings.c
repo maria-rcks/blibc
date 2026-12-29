@@ -59,6 +59,12 @@ static int edges(int mode, char *A, char *B) {
     memset(B + 1, c, i);
     CK("memset return", form[1].set(p, c, i), p);
     CK("memset range", memcmp(p - 1, B, i + offset + 1), 0);
+    p = A + offset;
+    memset(A, 0x5a, offset + i + 1);
+    memset(B, 0x5a, offset + i + 1);
+    memset(B + offset, -c, i);
+    CK("memset start return", form[1].set(p, -c, i), p);
+    CK("memset start range", memcmp(A, B, offset + i + 1), 0);
   }
   /* Exercise the AVX2 loop and the switch to rep stosb with and without ERMS. */
   if (mode == 1 || mode == 2) {
