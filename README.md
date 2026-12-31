@@ -21,7 +21,7 @@ Previous full multi-opponent run (`e343a5a` on a 16-core AMD EPYC 9555P against 
 ## Build
 
 ```sh
-build/build.sh        # needs Blood 0.0.22, clang, lld and LLVM 18 or newer, Python 3 and binutils
+build/build.sh        # needs Blood 0.0.28, clang, lld and LLVM 18 or newer, Python 3 and binutils
 ```
 
 [Linking a program with it](docs/guide.md#build)
