@@ -97,6 +97,20 @@ renames = [l.split() for f in aliases.split(',') for l in open(f) if l.strip() a
 families = [n for l in renames if l[0] == '@types' for n in l[1:]]
 renames = [l for l in renames if l[0] != '@types']
 real_name = {a[0]: a[1] for a in renames}
+
+
+def loops(lines, i):
+    """Whether the function that begins at line `i` jumps back to a label it has passed."""
+    passed = set()
+    for l in lines[i + 1:]:
+        if l == '}':
+            return False
+        if m := re.match(r'(\w+):', l):
+            passed.add(m[1])
+        elif ' label %' in l and any(t in passed for t in re.findall(r'label %(\w+)', l)):
+            return True
+
+
 extra = []
 for f in sorted(os.listdir(src)):
     if not f.endswith('.ll') or f.endswith('-rt.ll'):
@@ -115,6 +129,9 @@ for f in sorted(os.listdir(src)):
         d = re.match(r'^define .*@"?blood\$[^"(]*libc\.(\w+)\$', l)
         if d and l.endswith('{') and d[1] not in EARLY:
             l = l[:-1] + 'sspstrong {'
+        # A function with a loop starts a cache line. Blood did this up to 0.0.28, and the short searches with a pattern are slower without
+        if l.startswith('define ') and l.endswith('{') and ' align 64 ' not in l and ' cold ' not in l and loops(lines, i):
+            l = l[:-1] + 'align 64 {'
         m = define.match(l)
         if not m:
             new.append(l)
